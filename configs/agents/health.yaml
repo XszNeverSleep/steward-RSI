@@ -1,0 +1,4 @@
+agent_id: health
+model_role: sub_agent
+policy_overrides: {}
+allowed_tools: null   # null = all tools owned by this agent

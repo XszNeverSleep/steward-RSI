@@ -1,0 +1,20 @@
+# Secrets
+.env
+.env.*
+!.env.example
+
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+*.egg-info/
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
+
+# Local run data (never commit)
+artifacts/*
+!artifacts/.gitkeep
+
+# Optimizer candidate worktrees (should live outside the repo; guard just in case)
+.worktrees/

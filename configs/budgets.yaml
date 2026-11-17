@@ -1,0 +1,9 @@
+# Default runtime policy; per-agent overrides in configs/agents/<agent>.yaml. Values are placeholders.
+default:
+  max_steps: 20
+  max_model_retries: 2
+  max_tool_retries: 1
+  default_timeout_s: 120
+  max_cost_usd_per_task: 1.0
+  max_image_pixels: 4194304   # 2048x2048
+  max_pdf_pages: 20

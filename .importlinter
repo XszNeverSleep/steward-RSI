@@ -1,0 +1,21 @@
+[importlinter]
+root_package = personal_agent
+
+[importlinter:contract:layers]
+name = Layered architecture (ARCHITECTURE.md §3)
+type = layers
+layers =
+    personal_agent.cli
+    personal_agent.optimization
+    personal_agent.evaluation
+    personal_agent.verification | personal_agent.agents
+    personal_agent.runtime
+    personal_agent.contracts
+
+[importlinter:contract:domain-independence]
+name = Domain agents are mutually independent and do not depend on steward
+type = independence
+modules =
+    personal_agent.agents.steward
+    personal_agent.agents.financial
+    personal_agent.agents.health

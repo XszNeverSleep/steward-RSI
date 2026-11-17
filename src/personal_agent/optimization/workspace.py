@@ -1,0 +1,13 @@
+from pathlib import Path
+
+
+class CandidateWorkspace:
+    """git worktree under PA_WORKTREE_DIR on branch rsi/<iter>/<candidate>, from an approved tag."""
+
+    def __init__(self, repo: Path, baseline_ref: str, candidate_id: str) -> None: ...
+
+    def create(self) -> Path: ...
+
+    def changed_paths(self) -> list[str]: ...
+
+    def discard(self) -> None: ...

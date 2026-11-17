@@ -1,0 +1,9 @@
+# Agent-declared lifecycle stages. Each stage must map to >=1 regression test.
+# Adjust freely: the loop is owned by this agent, only the declaration is mandatory.
+stages:
+  - {stage_id: financial.parse, description: parse sub-task and inputs (incl. media), test_ids: []}
+  - {stage_id: financial.retrieve, description: fetch data via tools, test_ids: []}
+  - {stage_id: financial.plan, description: domain plan, test_ids: []}
+  - {stage_id: financial.execute, description: tool execution, test_ids: []}
+  - {stage_id: financial.reflect, description: self-check, test_ids: []}
+  - {stage_id: financial.finalize, description: build AgentResult, test_ids: []}

@@ -1,0 +1,26 @@
+# Code references model ROLES only; concrete models are bound here.
+providers:
+  tokenlink:
+    kind: openai_compat
+    base_url: https://tokenlink.woa.com/openapi/v1
+    api_key_env: TOKENLINK_API_KEY
+    timeout_s: 120
+    max_retries: 2
+
+roles:
+  steward:
+    provider: tokenlink
+    model: hy4
+    modalities: [text, image]
+    params: {temperature: 0.2}
+  sub_agent:
+    provider: tokenlink
+    model: hy4-flash
+    modalities: [text, image]
+    params: {temperature: 0.2}
+  judge:
+    # Same model family as steward -> self-preference risk; swap to a heterogeneous judge when available.
+    provider: tokenlink
+    model: hy4
+    modalities: [text, image]
+    params: {temperature: 0.0}

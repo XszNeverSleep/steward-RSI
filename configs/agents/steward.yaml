@@ -1,0 +1,4 @@
+agent_id: steward
+model_role: steward
+policy_overrides: {}
+allowed_tools: null   # null = all tools owned by this agent

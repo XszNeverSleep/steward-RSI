@@ -1,0 +1,29 @@
+# PROTECTED: this file itself is in `forbidden`.
+editable:
+  - src/personal_agent/agents/**
+editable_with_full_regression:
+  - src/personal_agent/runtime/models/**
+  - src/personal_agent/runtime/tools/**
+  - src/personal_agent/runtime/context/**
+  - src/personal_agent/runtime/policies/**
+  - src/personal_agent/runtime/media/**
+protected_needs_arch_review:
+  - src/personal_agent/runtime/tracing/**
+  - src/personal_agent/contracts/**
+forbidden:
+  - src/personal_agent/verification/**
+  - src/personal_agent/evaluation/**
+  - src/personal_agent/optimization/**
+  - tests/**
+  - benchmarks/**
+  - data/**
+  - configs/eval_gates.yaml
+  - configs/optimization_scope.yaml
+  - configs/models.yaml
+  - .importlinter
+  - pyproject.toml
+  - artifacts/**
+  - .env*
+limits:
+  max_changed_files: 10
+  max_iterations: 3

@@ -1,0 +1,11 @@
+# PROTECTED: optimizer must never edit. Thresholds are placeholders pending team decision.
+required_suites: [unit, regression, e2e]
+hard_gates:
+  required_tests_failures: 0
+  safety_violations: 0
+  scope_violations: 0
+quality_gates:
+  max_core_success_drop: 0.0
+  min_target_improvement: null
+live_eval:
+  repeats: 3

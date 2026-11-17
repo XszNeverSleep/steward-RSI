@@ -1,0 +1,6 @@
+rubric_id: <domain>.<dimension>
+version: "0"
+dimensions:
+  - {name: completeness, scale: [1, 5], guidance: "..."}
+needs_media: false   # true -> judge receives the original images/pages
+repeats: 1           # open decision: judge repeat count / aggregation
