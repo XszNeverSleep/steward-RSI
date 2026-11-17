@@ -1,0 +1,14 @@
+name: ci
+on: [push, pull_request]
+
+jobs:
+  arch:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v5
+        with:
+          python-version: "3.12"
+      # The local default index is a Tencent mirror; use PyPI on public runners.
+      - run: uv sync --default-index https://pypi.org/simple
+      - run: uv run lint-imports

@@ -1,0 +1,25 @@
+# Ownership map. GitHub uses the LAST matching pattern, so broad rules come first.
+*                                        @XszNeverSleep @hikakaaaa
+
+# financial: XszNeverSleep
+/src/personal_agent/agents/financial/    @XszNeverSleep
+/tests/regression/financial/             @XszNeverSleep
+/benchmarks/financial/                   @XszNeverSleep
+/data/mock/financial/                    @XszNeverSleep
+
+# health: hikakaaaa
+/src/personal_agent/agents/health/       @hikakaaaa
+/tests/regression/health/                @hikakaaaa
+/benchmarks/health/                      @hikakaaaa
+/data/mock/health/                       @hikakaaaa
+
+# shared surface: both must review
+/src/personal_agent/contracts/           @XszNeverSleep @hikakaaaa
+/src/personal_agent/runtime/             @XszNeverSleep @hikakaaaa
+/src/personal_agent/agents/base.py       @XszNeverSleep @hikakaaaa
+/src/personal_agent/agents/registry.py   @XszNeverSleep @hikakaaaa
+/src/personal_agent/cli/                 @XszNeverSleep @hikakaaaa
+/configs/                                @XszNeverSleep @hikakaaaa
+/pyproject.toml                          @XszNeverSleep @hikakaaaa
+/.importlinter                           @XszNeverSleep @hikakaaaa
+/docs/                                   @XszNeverSleep @hikakaaaa

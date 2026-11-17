@@ -28,9 +28,10 @@
 | 13 | 受保护范围补充配置文件和 Mock 数据；明确测试由人编写 | 防止评测投机 |
 | 14 | 新增 §9.1 Git 分支/Tag 约定 | PRD §9.7 要求“使用上一轮已批准的版本”，但没有给出约定 |
 | 15 | 依赖方向用 import-linter 强制 | v0.1 §3 只是“建议” |
-| 18 | 数据统一用 JSONL，配置用 YAML；首版去掉 SQLite 索引 | 格式统一，便于流式处理和 diff |
 | 16 | 新增 §4.5 多模态（图片/PDF） | PRD/v0.1 都没有覆盖 |
 | 17 | 新增 §12 待决问题 | 汇总 PRD §13 和本次新发现的问题 |
+| 18 | 数据统一用 JSONL，配置用 YAML；首版去掉 SQLite 索引 | 格式统一，便于流式处理和 diff |
+| 19 | 新增 §9.2 P1 两人并行约定；`CODEOWNERS` 与 `lint-imports` CI | v0.1 没有覆盖两人并行的分支流程 |
 
 ## 1. 顶层目录
 
@@ -287,6 +288,15 @@ VerificationReport 分三层：
 - 优化候选使用分支 `rsi/<iteration>/<candidate>`，对应的 worktree 建在 `PA_WORKTREE_DIR` 下。
 - 人工批准并合并后打 tag `rsi-v<n>`。下一轮以最新的 `rsi-v<n>` 为基线，而不是未审核的工作树。
 - 被拒绝的候选：删除 worktree 和分支，报告保留在 artifacts。
+
+### 9.2 P1 两人并行约定
+
+- **分支**：`fin/<capability>`、`health/<capability>`、`shared/<topic>`，PR 回 `main`，至少 1 人 review 后合并。
+- **目录所有权**见 `.github/CODEOWNERS`：
+  - financial / health 各自独占其 Agent 目录，以及对应的 `tests/regression/*`、`benchmarks/*`、`data/mock/*`；
+  - 其余路径属于共享层，改动需双方评审。
+- **共享层**（`contracts/`、`runtime/`、`agents/base.py`、`agents/registry.py`、`configs/`、`.importlinter`）的改动单独开 `shared/` 分支，尽快合并，不要压在能力分支里。
+- **不受约束**：各 sub-agent 的内部实现——Loop 结构、文件划分、Prompt 组织、辅助函数、测试写法——由 Owner 自主决定，本架构不做规定。
 
 ## 10. 技术选型（定稿）
 
