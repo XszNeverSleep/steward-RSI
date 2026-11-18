@@ -1,6 +1,11 @@
 from personal_agent.contracts.agent import Budget, Usage
 
 
+class BudgetExhausted(Exception):
+    """Raised by runtime helpers that refuse to call a model on an exhausted budget -> AgentStatus.BLOCKED."""
+
+
+
 class BudgetTracker:
     """Child budgets are carved out of the parent; exhaustion -> AgentStatus.BLOCKED."""
 
