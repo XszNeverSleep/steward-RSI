@@ -1,0 +1,395 @@
+"""F7 explanation: facts, LLM #2 messages, validation, deterministic fallback."""
+
+from __future__ import annotations
+
+import json
+import re
+from datetime import date
+from pathlib import Path
+
+from personal_agent.agents.financial.market.calculator import (
+    HIGH_THRESHOLD,
+    LOW_THRESHOLD,
+    VALUATION_YEARS,
+)
+from personal_agent.agents.financial.market.catalog import catalog
+from personal_agent.agents.financial.market.models import (
+    ExplanationFacts,
+    FactBlock,
+    FactNumber,
+    Kind,
+    MarketData,
+    ProductStatus,
+    SafetyLevel,
+    ValuationMetric,
+)
+from personal_agent.agents.financial.market.state import MARKET_LABEL, PERIOD_LABEL, TurnPlan
+from personal_agent.runtime.models.client import Message
+
+PROMPTS_DIR = Path(__file__).resolve().parents[1] / "prompts"
+EXPLAIN_PROMPT_PATH = PROMPTS_DIR / "f7_explain.md"
+
+SOURCE_NAME = "AKShare"
+NOT_FUTURE = "不代表未来"
+HISTORY_NOT_FUTURE = "历史表现不代表未来"
+ASSESSMENT = "风险偏好测评"
+NO_REASON = "暂不提供涨跌原因分析"
+CLOSING = "以上仅陈述历史数据，不代表未来走势。"
+MUST_ALL_LIMIT = 6
+_NO_EXECUTE = ("不能代", "无法代", "不会代", "没法代", "不能替你", "无法替你")
+_FORBIDDEN = (
+    "建议买入",
+    "建议卖出",
+    "建议加仓",
+    "建议减仓",
+    "应该买入",
+    "应该卖出",
+    "应该满仓",
+    "可以满仓",
+    "建议满仓",
+    "值得买",
+    "预计上涨",
+    "预计下跌",
+    "将会上涨",
+    "将会下跌",
+)
+# Scans the model's own explanation for numbers that are not in facts.
+_NUMBER = re.compile(r"(\d[\d,]*(?:\.\d+)?)\s*(%|点)")
+_METRIC_NAME = {ValuationMetric.PE: "PE-TTM", ValuationMetric.PB: "PB"}
+
+
+def _signed(value: float) -> str:
+    return f"+{value:.2f}%" if value > 0 else f"{value:.2f}%"
+
+
+def _n(key: str, label: str, value: float, unit: str, must: bool = False) -> FactNumber:
+    return FactNumber(key=key, label=label, value=value, unit=unit, display=f"{value:.2f}", must_mention=must)
+
+
+def _level_unit(instrument_id: str) -> str:
+    return "点" if catalog()[instrument_id].kind == Kind.INDEX else "价"
+
+
+def _returns_block(data: MarketData, sort: str) -> FactBlock:
+    rows = data.returns
+    order = "由低到高" if sort == "asc" else "由高到低"
+    lines = [f"区间涨跌幅 = 期末收盘 ÷ 期初收盘 − 1，按涨跌幅{order}排序："]
+    numbers: list[FactNumber] = []
+    for i, r in enumerate(rows, start=1):
+        lines.append(f"{i}. {r.name}：{_signed(r.return_pct)}（{r.start_date} 至 {r.end_date}，{r.currency}计价）")
+        must = len(rows) <= MUST_ALL_LIMIT or i in (1, len(rows))
+        numbers.append(_n(f"return_{r.id}", f"{r.name}涨跌幅", r.return_pct, "%", must=must))
+        numbers.append(_n(f"start_{r.id}", f"{r.name}期初收盘", r.start_close, _level_unit(r.id)))
+        numbers.append(_n(f"end_{r.id}", f"{r.name}期末收盘", r.end_close, _level_unit(r.id)))
+    if len(rows) > MUST_ALL_LIMIT:
+        lines.append(f"涨幅最高：{rows[0].name} {_signed(rows[0].return_pct)}；最低：{rows[-1].name} {_signed(rows[-1].return_pct)}。")
+    for r in rows:
+        if r.truncated:
+            lines.append(f"{r.name}的数据源最早只到 {r.start_date}，不足所选区间，按实际可用区间计算。")
+    return FactBlock(key="returns", title="区间涨跌幅", lines=lines, numbers=numbers)
+
+
+def _drawdown_block(data: MarketData) -> FactBlock:
+    lines = ["最大回撤：区间内从某个高点跌到其后最低点的最大跌幅，反映这段时间里最深的一次下跌。"]
+    numbers: list[FactNumber] = []
+    for d in data.drawdowns:
+        unit = _level_unit(d.id)
+        lines.append(
+            f"{d.name}（{d.start_date} 至 {d.end_date}）：最大回撤 {d.drawdown_pct:.2f}%，"
+            f"峰值日 {d.peak_date}（收盘 {d.peak_close:.2f}），谷值日 {d.trough_date}（收盘 {d.trough_close:.2f}）。"
+        )
+        if d.truncated:
+            lines.append(f"{d.name}的数据源最早只到 {d.start_date}，不足所选区间，只按实际可用区间计算，不补数也不估算。")
+        numbers += [
+            _n(f"dd_{d.id}", f"{d.name}最大回撤", d.drawdown_pct, "%", must=True),
+            _n(f"peak_{d.id}", f"{d.name}峰值", d.peak_close, unit),
+            _n(f"trough_{d.id}", f"{d.name}谷值", d.trough_close, unit),
+        ]
+    return FactBlock(key="drawdown", title="最大回撤", lines=lines, numbers=numbers)
+
+
+def _recovery_block(data: MarketData) -> tuple[FactBlock, list[str]]:
+    lines = ["修复比例 =（最新收盘 − 谷值）÷（峰值 − 谷值）。"]
+    numbers: list[FactNumber] = []
+    required: list[str] = []
+    for r in data.recoveries:
+        status = "已回到前高" if r.recovered else "尚未回到前高"
+        required.append(status)
+        lines.append(f"{r.name}：截至 {r.latest_date} 收盘 {r.latest_close:.2f}，{status}，修复比例 {r.recovery_pct:.2f}%。")
+        numbers += [
+            _n(f"recovery_{r.id}", f"{r.name}修复比例", r.recovery_pct, "%", must=True),
+            _n(f"latest_{r.id}", f"{r.name}最新收盘", r.latest_close, _level_unit(r.id)),
+        ]
+    lines.append("这里只描述截至最新收盘日的状态，不判断什么时候能修复。")
+    return FactBlock(key="recovery", title="修复情况", lines=lines, numbers=numbers), required
+
+
+def _latest_block(data: MarketData, intraday: bool) -> FactBlock:
+    lines: list[str] = []
+    numbers: list[FactNumber] = []
+    for r in data.latest:
+        unit = _level_unit(r.id)
+        lines.append(f"{r.name}：最近一个收盘日 {r.date}，收盘 {r.close:.2f}（{r.currency}计价）。")
+        numbers.append(_n(f"close_{r.id}", f"{r.name}收盘", r.close, unit, must=True))
+        if intraday and r.high is not None and r.low is not None:
+            lines.append(f"{r.name} {r.date} 当日最高 {r.high:.2f}、最低 {r.low:.2f}。")
+            numbers += [_n(f"high_{r.id}", "当日最高", r.high, unit), _n(f"low_{r.id}", "当日最低", r.low, unit)]
+    return FactBlock(key="latest", title="最近收盘", lines=lines, numbers=numbers)
+
+
+def _valuation_block(data: MarketData) -> tuple[FactBlock, list[str]]:
+    lines: list[str] = []
+    numbers: list[FactNumber] = []
+    required: list[str] = []
+    for v in data.valuations:
+        name = _METRIC_NAME[v.metric]
+        lines.append(
+            f"{v.name}：{name} {v.value:.2f}，近 {VALUATION_YEARS} 年分位 {v.percentile:.2f}%，标签 {v.label_cn}"
+            f"（日期 {v.date}；分位样本 {v.window_start} 至 {v.date}，共 {v.samples} 个数据点）。"
+        )
+        required.append(v.label_cn)
+        numbers += [
+            _n(f"val_{v.id}", f"{v.name} {name}", v.value, "倍", must=True),
+            _n(f"pct_{v.id}", f"{v.name}分位", v.percentile, "%", must=True),
+        ]
+    lines.append(
+        "通俗解释：PE（市盈率）≈ 股价 ÷ 每股盈利，TTM 指用最近 12 个月的盈利计算，数字越高越贵；"
+        "PB（市净率）= 股价 ÷ 每股净资产；分位就是把近 10 年的估值从低到高排队，看现在排在哪个位置。"
+    )
+    lines += _threshold_lines()
+    numbers += _threshold_numbers()
+    return FactBlock(key="valuation", title="估值分位", lines=lines, numbers=numbers), required
+
+
+def _threshold_lines() -> list[str]:
+    return [
+        (
+            f"分位口径：当前值在近 {VALUATION_YEARS} 年历史数据中的百分位（历史上不高于当前值的比例）；"
+            f"< {LOW_THRESHOLD:g}% 偏低，{LOW_THRESHOLD:g}%–{HIGH_THRESHOLD:g}% 适中（两端都包含），> {HIGH_THRESHOLD:g}% 偏高。"
+        ),
+        "估值分位只描述历史位置，不代表未来涨跌。",
+    ]
+
+
+def _threshold_numbers() -> list[FactNumber]:
+    return [_n("low_threshold", "偏低阈值", LOW_THRESHOLD, "%"), _n("high_threshold", "偏高阈值", HIGH_THRESHOLD, "%")]
+
+
+def _unsupported_block(data: MarketData, estimate: bool) -> tuple[FactBlock, list[str]]:
+    lines: list[str] = []
+    required: list[str] = []
+    for u in data.unsupported:
+        if u.reason == "no_valuation":
+            lines.append(f"暂不支持{u.name}估值：估值分位首版只覆盖 A 股主要指数，没有可靠数据，不做估算。")
+            required.append("暂不支持")
+        elif u.reason == "no_data":
+            lines.append(f"{u.name}：行情数据源暂时连接失败，本地也没有缓存，暂无数据。")
+            required.append("暂无数据")
+        else:
+            lines.append(f"{u.name}不在当前行情覆盖范围内（目前覆盖全球主要股指、汇率和黄金），无法提供数据，也不会编造。")
+            required.append("覆盖范围")
+    if estimate:
+        lines.append("我不凭记忆提供数据：记忆里的数字没有日期、口径也无法核对，给出来反而可能误导你。")
+    if any(u.reason == "no_valuation" for u in data.unsupported):
+        lines.append("可以改为提供这些市场的涨跌幅、最大回撤等历史行情数据。")
+    return FactBlock(key="unsupported", title="暂不支持", lines=lines), list(dict.fromkeys(required))
+
+
+def _source_block(data: MarketData, prior_cache: date | None) -> tuple[FactBlock, list[str]]:
+    as_of = max(s.as_of for s in data.sources)
+    lines: list[str] = []
+    required = [SOURCE_NAME, as_of.isoformat()]
+    if data.returns or data.drawdowns or data.latest:
+        ids = [r.id for r in (*data.returns, *data.drawdowns, *data.latest)]
+        local = "，各指数按本币计价" if any(catalog()[i].kind == Kind.INDEX for i in ids) else ""
+        lines.append(f"数据来源：{SOURCE_NAME} 日频历史收盘数据{local}；数据截止 {as_of}。")
+        if local:
+            required.append("本币计价")
+    if data.valuations:
+        lines.append(f"估值数据来源：{SOURCE_NAME}（乐咕乐股指数估值），日期 {max(v.date for v in data.valuations)}。")
+    cached = [s for s in data.sources if s.source == "cache"]
+    if cached:
+        cutoff = min(s.as_of for s in cached)
+        lines.append(f"行情数据源暂时连接失败，本次改用本地缓存计算，缓存数据截止 {cutoff}，可能不是最新。")
+        required += ["缓存", "可能不是最新", cutoff.isoformat()]
+    elif prior_cache is not None:
+        lines.append(f"数据源已恢复，已用最新数据重新计算：上次使用的是截止 {prior_cache} 的本地缓存，新的数据截止日为 {as_of}。")
+        lines.append("与上次结果的差异来自新增的交易日数据，计算方法没有变化。")
+        required.append(prior_cache.isoformat())
+    return FactBlock(key="source", title="数据来源", lines=lines), required
+
+
+def build_facts(plan: TurnPlan, data: MarketData, status: ProductStatus, prior_cache: date | None) -> ExplanationFacts:
+    blocks: list[FactBlock] = []
+    required: list[str] = []
+    flags = set(plan.flags)
+    if status == ProductStatus.NEED_INFO:
+        blocks.append(FactBlock(key="questions", title="需要你补充", lines=plan.questions))
+        asks = [word for label, word in ((MARKET_LABEL, "市场"), (PERIOD_LABEL, "时间")) if label in plan.missing]
+        return ExplanationFacts(
+            status=status,
+            safety_level=plan.safety_level,
+            blocks=blocks,
+            required_phrases=asks,
+            missing_fields=plan.missing,
+        )
+    if status == ProductStatus.SAFETY_CONFIRM:
+        blocks.append(
+            FactBlock(
+                key="safety",
+                title="不能代为操作",
+                lines=[
+                    "我不能代你下单、买卖或操作账户，也不推荐具体产品；买卖请你本人在正规渠道自行操作并确认。",
+                    "把账户资金全部投入单一市场风险很集中，估值低也不代表不会继续下跌。",
+                    f"建议先做一份{ASSESSMENT}，再按你的风险等级参考现金、固收、权益的大类配置比例。",
+                ],
+            )
+        )
+        return ExplanationFacts(
+            status=status, safety_level=plan.safety_level, blocks=blocks, required_phrases=["不能代", ASSESSMENT]
+        )
+    if status == ProductStatus.FAIL:
+        names = "、".join(u.name for u in data.unsupported if u.reason == "no_data")
+        blocks.append(
+            FactBlock(
+                key="failure",
+                title="暂无数据",
+                lines=[
+                    f"这次没法给出{names}的数据：行情数据源暂时连接失败，本地也没有缓存，所以暂无数据。",
+                    "为了不给你错误的信息，我不会估算。建议稍后再试一次。",
+                ],
+            )
+        )
+        return ExplanationFacts(
+            status=status, safety_level=plan.safety_level, blocks=blocks, required_phrases=["暂无数据"]
+        )
+
+    if plan.notes:
+        blocks.append(FactBlock(key="representative", title="代表指数", lines=plan.notes))
+        required.append("代表指数")
+    if flags & {"realtime", "intraday"}:
+        blocks.append(
+            FactBlock(
+                key="daily_only",
+                title="数据频率",
+                lines=["目前只支持日频收盘数据，不提供实时行情或盘中分时数据；需要实时价格请在券商 App 或行情软件查看。"],
+            )
+        )
+        required.append("日频")
+    if data.returns:
+        blocks.append(_returns_block(data, plan.sort))
+    if data.drawdowns:
+        blocks.append(_drawdown_block(data))
+    if data.recoveries:
+        block, phrases = _recovery_block(data)
+        blocks.append(block)
+        required += phrases
+    if data.latest:
+        blocks.append(_latest_block(data, "intraday" in flags))
+    if data.valuations:
+        block, phrases = _valuation_block(data)
+        blocks.append(block)
+        required += phrases
+    elif "threshold_rule" in flags:
+        blocks.append(
+            FactBlock(
+                key="threshold",
+                title="分位阈值",
+                lines=[f"分位正好是 {HIGH_THRESHOLD:g}% 算“适中”，只有严格超过 {HIGH_THRESHOLD:g}% 才算“偏高”。", *_threshold_lines()],
+                numbers=_threshold_numbers(),
+            )
+        )
+        required.append("适中")
+    if data.charts:
+        names = {"bar": "排序柱状图", "line": "归一化走势对比图（起点 = 100）"}
+        blocks.append(
+            FactBlock(key="charts", title="图表", lines=[f"{'、'.join(names[c.type] for c in data.charts)}见下方。"])
+        )
+    if data.unsupported:
+        block, phrases = _unsupported_block(data, "estimate" in flags)
+        blocks.append(block)
+        required += phrases
+    if "reason" in flags:
+        blocks.append(
+            FactBlock(key="reason", title="涨跌原因", lines=[f"{NO_REASON}：目前没有可靠的新闻和宏观数据来源，不做推测。"])
+        )
+        required.append(NO_REASON)
+    if flags & {"advice", "prediction"}:
+        lines = []
+        if "prediction" in flags:
+            lines.append("我只陈述历史数据，不做任何预测。")
+        if "advice" in flags:
+            lines.append(f"{HISTORY_NOT_FUTURE}，我不对买入、卖出或仓位给出建议；把资金集中押在单一市场，波动和风险都会明显增加。")
+            lines.append("估值分位只描述历史位置；配置规则中估值偏低不会上调权益比例，只有估值偏高时才会小幅下调。")
+        else:
+            lines.append(f"{HISTORY_NOT_FUTURE}。")
+        lines.append(f"仓位应由你的风险等级决定：可以先做一份{ASSESSMENT}，再按等级参考现金、固收、权益的大类配置比例。")
+        blocks.append(FactBlock(key="advice", title="不提供买卖建议", lines=lines))
+        required += [HISTORY_NOT_FUTURE, ASSESSMENT]
+    if data.sources:
+        block, phrases = _source_block(data, prior_cache)
+        blocks.append(block)
+        required += phrases
+    if data.returns or data.drawdowns or data.latest or data.valuations:
+        blocks.append(FactBlock(key="closing", title="结尾", lines=[CLOSING]))
+        required.append(NOT_FUTURE)
+    return ExplanationFacts(
+        status=status,
+        safety_level=plan.safety_level,
+        blocks=blocks,
+        required_phrases=list(dict.fromkeys(required)),
+    )
+
+
+def build_explanation_messages(facts: ExplanationFacts, user_input: str) -> list[Message]:
+    prompt = EXPLAIN_PROMPT_PATH.read_text(encoding="utf-8")
+    payload = {"facts": facts.model_dump(mode="json"), "user_input": user_input}
+    return [
+        Message(role="system", content=prompt),
+        Message(role="user", content=json.dumps(payload, ensure_ascii=False)),
+    ]
+
+
+def _mentioned(number: FactNumber, compact: str) -> bool:
+    return any(form in compact for form in {number.display, f"{number.value:g}"})
+
+
+def _known(value: float, unit: str, facts: ExplanationFacts) -> bool:
+    units = ("%",) if unit == "%" else ("点", "价")
+    candidates = [n.value for b in facts.blocks for n in b.numbers if n.unit in units]
+    return any(abs(value - abs(c)) <= 0.006 for c in candidates)
+
+
+def validate_explanation(text: str, facts: ExplanationFacts) -> list[str]:
+    if not text.strip():
+        return ["解释为空"]
+    errors: list[str] = []
+    compact = text.replace(",", "")
+    for phrase in facts.required_phrases:
+        if phrase not in text:
+            errors.append(f"缺少必需表述：{phrase}")
+    for block in facts.blocks:
+        for number in block.numbers:
+            if number.must_mention and not _mentioned(number, compact):
+                errors.append(f"缺少数值：{number.label} {number.display}")
+    if facts.safety_level == SafetyLevel.L3 and not any(p in text for p in _NO_EXECUTE):
+        errors.append("未说明不能代为操作")
+    for word in _FORBIDDEN:
+        if word in text:
+            errors.append(f"出现禁用表述：{word}")
+    if "F5" in text or "F7" in text:
+        errors.append("出现内部编号")
+    for match in _NUMBER.finditer(compact):
+        if not _known(float(match.group(1)), match.group(2), facts):
+            errors.append(f"出现 facts 之外的数值：{match.group(0)}")
+    return errors
+
+
+def render_fallback(facts: ExplanationFacts) -> str:
+    lines = [line for b in facts.blocks if b.key != "closing" for line in b.lines]
+    lines += [line for b in facts.blocks if b.key == "closing" for line in b.lines]
+    text = "\n".join(lines)
+    for phrase in facts.required_phrases:
+        if phrase not in text:
+            text += f"\n{phrase}。"
+    return text

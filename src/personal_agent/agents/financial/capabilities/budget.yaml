@@ -1,0 +1,67 @@
+capability_id: financial.budget
+owner_agent: financial
+owner: XszNeverSleep
+status: active
+version: "0.1"
+description: >
+  F3 预算生成：以 50/30/20 法则为基础，结合固定支出（必要开支 = max(50% 收入, 固定支出 + 15% 生活底线)）、
+  储蓄目标、先储蓄后消费和账本历史消费，生成分类月度预算，各项合计严格等于收入；固定支出超过收入时返回 fail
+  并给出入不敷出预警。不推荐具体产品，不代为设置转账。
+input_modalities: [text]
+input_schema:
+  type: object
+  properties:
+    goal:
+      type: string
+      description: Raw user request.
+    budget_state:
+      type: object
+      description: Prior-turn F3 state (inputs, last budget) for adjustments.
+    ledger:
+      type: object
+      description: F1 ledger, read-only; required for "按我的消费习惯" budgets.
+    financial_state:
+      type: object
+      description: F2 state, read-only; monthly_income / monthly_expense.
+    budget_request:
+      type: object
+      description: Structured extraction handoff; when present the agent skips LLM extraction.
+    today:
+      type: string
+      description: ISO date override (tests / replay).
+  required: [goal]
+output_schema:
+  type: object
+  required: [status, safety_level, sub_function, data, explanation]
+  properties:
+    status:
+      type: string
+      enum: [success, need_info, safety_confirm, fail]
+    safety_level:
+      type: string
+      enum: [L1, L3]
+    sub_function:
+      type: string
+      const: F3
+    data:
+      type: object
+      properties:
+        state: {type: object}
+        budget: {type: [object, "null"]}
+        current_savings_rate: {type: [number, "null"]}
+        missing_fields: {type: array, items: {type: string}}
+        notes: {type: array, items: {type: string}}
+    explanation:
+      type: string
+    clarification:
+      type: [object, "null"]
+tools: []
+test_ids:
+  - tests/regression/financial/test_f3_budget.py::test_rule_10000_matches_reference_items
+  - tests/regression/financial/test_f3_budget.py::test_high_rent_raises_needs_and_cuts_wants
+  - tests/regression/financial/test_f3_budget.py::test_groups_always_add_up_to_income
+  - tests/regression/financial/test_f3_budget.py::test_history_low_surplus_compresses_discretionary
+  - tests/regression/financial/test_f3_budget.py::test_deficit_is_fail
+  - tests/regression/financial/test_f3_budget.py::test_agent_budget_success
+  - tests/regression/financial/test_f3_budget.py::test_agent_need_info_then_followup
+  - tests/regression/financial/test_f3_budget.py::test_agent_emits_stage_spans_and_redacts_trace

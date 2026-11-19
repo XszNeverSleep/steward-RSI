@@ -1,0 +1,98 @@
+capability_id: financial.planning_calculator
+owner_agent: financial
+owner: XszNeverSleep
+status: active
+version: "0.1"
+description: >
+  F4 财务规划计算器：储蓄目标测算（F4.1）、贷款与提前还款测算（F4.2）、
+  人生大事费用测算（F4.3，首版只支持养育孩子），以及首付+房贷、教育金+月存、
+  车贷+储蓄三类同轮衔接。只做测算和风险提示，不推荐产品、不代办申请或交易。
+input_modalities: [text, image]  # image: F4.2 repayment-plan screenshots via M0
+input_schema:
+  type: object
+  properties:
+    goal:
+      type: string
+      description: Raw user request.
+    planning_state:
+      type: object
+      description: Prior-turn F4 state; extraction still runs to catch deltas.
+    planning_calculator:
+      type: object
+      description: |
+        Explicit structured handoff; when present the agent skips LLM extraction.
+        Accepts {state, patches, sub_functions, handoff} or flat section patches.
+    financial_state:
+      type: object
+      description: F2 prior state, used read-only for monthly surplus and liquid savings.
+  required: [goal]
+output_schema:
+  type: object
+  required: [status, safety_level, sub_function, data, explanation]
+  properties:
+    status:
+      type: string
+      enum: [success, need_info, safety_confirm, fail]
+    safety_level:
+      type: string
+      enum: [L0, L1, L2, L3]
+    sub_function:
+      type: string
+      description: F4.1 / F4.2 / F4.3 for a single sub-function, F4 for a handoff.
+    data:
+      type: object
+      properties:
+        state:
+          type: object
+        sub_functions:
+          type: array
+          items: {type: string}
+        savings:
+          type: [object, "null"]
+        loan:
+          type: [object, "null"]
+        life_event:
+          type: [object, "null"]
+        handoff:
+          type: [object, "null"]
+        missing_fields:
+          type: array
+          items: {type: string}
+        unsupported_events:
+          type: array
+          items: {type: string}
+        notes:
+          type: array
+          items: {type: string}
+    explanation:
+      type: string
+    assumptions:
+      type: array
+      items: {type: string}
+    data_sources:
+      type: array
+      items: {type: string}
+    charts:
+      type: array
+      items: {type: object}
+    risk_disclosures:
+      type: array
+      items: {type: string}
+    clarification:
+      type: [object, "null"]
+tools: []
+test_ids:
+  - tests/regression/financial/test_f4_planning_calculator.py::test_savings_solve_deposit_matches_training_cases
+  - tests/regression/financial/test_f4_planning_calculator.py::test_savings_solve_horizon
+  - tests/regression/financial/test_f4_planning_calculator.py::test_savings_future_value_three_tiers
+  - tests/regression/financial/test_f4_planning_calculator.py::test_equal_payment_and_equal_principal
+  - tests/regression/financial/test_f4_planning_calculator.py::test_prepayment_reduce_payment_and_shorten_term
+  - tests/regression/financial/test_f4_planning_calculator.py::test_life_event_baseline_and_stage_totals
+  - tests/regression/financial/test_f4_planning_calculator.py::test_partial_age_prorata
+  - tests/regression/financial/test_f4_planning_calculator.py::test_agent_handoff_savings_loan
+  - tests/regression/financial/test_f4_planning_calculator.py::test_agent_savings_success
+  - tests/regression/financial/test_f4_planning_calculator.py::test_agent_safety_confirm_trade
+  - tests/regression/financial/test_f4_planning_calculator.py::test_agent_result_schema
+  - tests/regression/financial/test_f4_planning_calculator.py::test_agent_emits_stage_spans
+  - tests/regression/financial/test_f4_planning_calculator.py::test_agent_screenshot_needs_confirmation
+  - tests/regression/financial/test_f4_planning_calculator.py::test_agent_screenshot_confirmation_followup

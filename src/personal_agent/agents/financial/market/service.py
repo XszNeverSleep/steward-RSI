@@ -1,0 +1,565 @@
+"""F7 orchestration: parse -> retrieve -> plan -> execute -> reflect -> finalize."""
+
+from __future__ import annotations
+
+import hashlib
+import time
+from datetime import date
+from typing import Any
+
+from pydantic import ValidationError
+
+from personal_agent.agents.financial.market.calculator import (
+    LINE_CHART_MAX,
+    bar_chart,
+    latest_close,
+    line_chart,
+    max_drawdown,
+    parse_bars,
+    period_return,
+    recovery,
+    slice_window,
+    sort_returns,
+    valuation,
+    window,
+)
+from personal_agent.agents.financial.market.explain import (
+    build_explanation_messages,
+    build_facts,
+    render_fallback,
+    validate_explanation,
+)
+from personal_agent.agents.financial.market.extraction import (
+    build_extraction_messages,
+    parse_extraction,
+)
+from personal_agent.agents.financial.market.models import (
+    HISTORY_METRICS,
+    PERIOD_METRICS,
+    ClarificationPayload,
+    ExplanationFacts,
+    ExtractionResult,
+    Instrument,
+    MarketData,
+    MarketOutput,
+    MarketState,
+    Metric,
+    ProductStatus,
+    SeriesInfo,
+    Unsupported,
+)
+from personal_agent.agents.financial.market.state import TurnPlan, plan_turn
+from personal_agent.agents.financial.tools.market import HISTORY_TOOL, VALUATION_TOOL
+from personal_agent.contracts.agent import AgentResult, AgentStatus, ClarificationRequest, Usage
+from personal_agent.contracts.errors import ErrorCode, Issue
+from personal_agent.contracts.trace import EventType
+from personal_agent.runtime.context.budget import BudgetExhausted as RuntimeBudgetExhausted
+from personal_agent.runtime.context.execution_context import ExecutionContext
+from personal_agent.runtime.models.client import Message, ModelRequest, ModelResponse
+
+CAPABILITY_ID = "financial.market"
+MODEL_ROLE = "sub_agent"
+STATE_KEY = "market_state"
+STRUCTURED_KEY = "market_request"
+TODAY_KEY = "today"
+
+STATUS_MAP = {
+    ProductStatus.SUCCESS: AgentStatus.SUCCESS,
+    ProductStatus.NEED_INFO: AgentStatus.NEEDS_INPUT,
+    ProductStatus.SAFETY_CONFIRM: AgentStatus.NEEDS_INPUT,
+    ProductStatus.FAIL: AgentStatus.FAILED,
+}
+
+
+class BudgetExhausted(RuntimeError):
+    pass
+
+
+class ExtractionFailed(RuntimeError):
+    pass
+
+
+def _messages_text(messages: list[Message]) -> str:
+    return "\n".join(m.content if isinstance(m.content, str) else "" for m in messages)
+
+
+def _sum_usage(usages: list[Usage]) -> Usage:
+    return Usage(
+        input_tokens=sum(u.input_tokens for u in usages),
+        output_tokens=sum(u.output_tokens for u in usages),
+        cost_usd=sum(u.cost_usd for u in usages),
+        model_calls=sum(u.model_calls for u in usages),
+        tool_calls=sum(u.tool_calls for u in usages),
+        latency_s=sum(u.latency_s for u in usages),
+    )
+
+
+async def _call_model(
+    ctx: ExecutionContext,
+    messages: list[Message],
+    *,
+    response_format: dict[str, Any] | None,
+    purpose: str,
+    usages: list[Usage],
+) -> ModelResponse:
+    if ctx.budget.exhausted():
+        raise BudgetExhausted
+    prompt_text = _messages_text(messages)
+    ctx.tracer.emit(
+        EventType.MODEL_REQUEST,
+        {
+            "purpose": purpose,
+            "prompt_sha256": hashlib.sha256(prompt_text.encode("utf-8")).hexdigest(),
+            "prompt_chars": len(prompt_text),
+            "response_format": response_format,
+        },
+        model_or_tool=MODEL_ROLE,
+        status="started",
+    )
+    started = time.perf_counter()
+    try:
+        response = await ctx.models.complete(
+            ModelRequest(
+                role=MODEL_ROLE,
+                messages=messages,
+                response_format=response_format,
+                params={"temperature": 0.0},
+            )
+        )
+    except Exception as exc:
+        ctx.tracer.emit(
+            EventType.MODEL_RESPONSE,
+            {"purpose": purpose, "error_type": type(exc).__name__},
+            model_or_tool=MODEL_ROLE,
+            status="error",
+        )
+        raise
+    latency = time.perf_counter() - started
+    ctx.budget.charge(response.usage)
+    usages.append(
+        response.usage.model_copy(
+            update={"model_calls": max(response.usage.model_calls, 1), "latency_s": response.usage.latency_s + latency}
+        )
+    )
+    ctx.tracer.emit(
+        EventType.MODEL_RESPONSE,
+        {
+            "purpose": purpose,
+            "input_tokens": response.usage.input_tokens,
+            "output_tokens": response.usage.output_tokens,
+            "model": response.model,
+            "finish_reason": response.finish_reason,
+            "latency_s": latency,
+        },
+        model_or_tool=response.model,
+        status="ok",
+    )
+    return response
+
+
+def _goal_text(request: Any) -> str:
+    parts = [part.text for part in request.inputs if getattr(part, "kind", None) == "text"]
+    return "\n".join([request.goal, *parts]) if parts else request.goal
+
+
+def _load_state(request: Any) -> MarketState:
+    raw = request.constraints.get(STATE_KEY)
+    return MarketState.model_validate(raw) if isinstance(raw, dict) else MarketState()
+
+
+def _today(request: Any) -> date:
+    raw = request.constraints.get(TODAY_KEY)
+    return date.fromisoformat(raw) if isinstance(raw, str) else date.today()
+
+
+async def _extract(
+    ctx: ExecutionContext, state: MarketState, today: date, goal: str, usages: list[Usage]
+) -> ExtractionResult:
+    messages = build_extraction_messages(state, today, goal)
+    response = await _call_model(
+        ctx, messages, response_format={"type": "json_object"}, purpose="extract", usages=usages
+    )
+    try:
+        return parse_extraction(response.content)
+    except (ValueError, ValidationError) as first_error:
+        correction = Message(
+            role="user",
+            content=f"上一次输出无法解析：{type(first_error).__name__}。请严格按 schema 只输出 JSON。",
+        )
+        response = await _call_model(
+            ctx,
+            [*messages, correction],
+            response_format={"type": "json_object"},
+            purpose="extract_retry",
+            usages=usages,
+        )
+        try:
+            return parse_extraction(response.content)
+        except (ValueError, ValidationError) as second_error:
+            raise ExtractionFailed(type(second_error).__name__) from second_error
+
+
+async def _explain(
+    ctx: ExecutionContext, facts: ExplanationFacts, goal: str, usages: list[Usage]
+) -> tuple[str, bool]:
+    messages = build_explanation_messages(facts, goal)
+    try:
+        response = await _call_model(ctx, messages, response_format=None, purpose="explain", usages=usages)
+    except BudgetExhausted:
+        raise
+    except Exception as exc:  # noqa: BLE001 - explanation failures degrade to the fallback
+        ctx.tracer.emit("explanation_fallback", {"reason": type(exc).__name__}, status="fallback")
+        return render_fallback(facts), True
+    text = (response.content or "").strip()
+    errors = validate_explanation(text, facts)
+    if not errors:
+        return text, False
+    correction = Message(
+        role="user",
+        content="上一次回复没有满足以下要求：" + "；".join(errors) + "。请只依据 facts 重写。",
+    )
+    try:
+        response = await _call_model(
+            ctx, [*messages, correction], response_format=None, purpose="explain_retry", usages=usages
+        )
+        retry = (response.content or "").strip()
+        if not validate_explanation(retry, facts):
+            return retry, False
+    except BudgetExhausted:
+        raise
+    except Exception as exc:  # noqa: BLE001 - retry failures degrade to the fallback
+        ctx.tracer.emit("explanation_retry_failed", {"reason": type(exc).__name__}, status="fallback")
+    ctx.tracer.emit("explanation_fallback", {"reasons": errors}, status="fallback")
+    return render_fallback(facts), True
+
+
+async def _fetch(ctx: ExecutionContext, tool_id: str, inst: Instrument) -> dict[str, Any] | None:
+    try:
+        result = await ctx.tools.call(tool_id, {"instrument_id": inst.id})
+    except Exception as exc:  # noqa: BLE001 - tool failures are reported as missing data
+        ctx.tracer.emit("market_tool_error", {"tool": tool_id, "instrument": inst.id, "error": type(exc).__name__})
+        return None
+    if not result.ok or not isinstance(result.output, dict) or not result.output.get("rows"):
+        return None
+    return result.output
+
+
+def _info(inst: Instrument, output: dict[str, Any]) -> SeriesInfo:
+    rows = output["rows"]
+    return SeriesInfo(
+        id=inst.id,
+        name=inst.name,
+        source=output.get("source", "live"),
+        as_of=date.fromisoformat(rows[-1][0]),
+        first_date=date.fromisoformat(rows[0][0]),
+    )
+
+
+def _compute(plan: TurnPlan, history: dict[str, Any], valuations: dict[str, Any], today: date) -> MarketData:
+    data = MarketData(metrics=plan.metrics, unsupported=list(plan.unsupported))
+    metrics = set(plan.metrics)
+    anchor_end = window(plan.period, today) if plan.history and metrics & set(PERIOD_METRICS) else None
+    series = {}
+    for inst in plan.history:
+        output = history.get(inst.id)
+        if output is None:
+            data.unsupported.append(Unsupported(name=inst.name, reason="no_data"))
+            continue
+        bars = parse_bars(output["rows"])
+        if anchor_end is not None:
+            selected, truncated = slice_window(bars, *anchor_end)
+            if len(selected) < 2:
+                data.unsupported.append(Unsupported(name=inst.name, reason="no_data"))
+                continue
+            if Metric.RETURN in metrics:
+                row = period_return(inst, selected, truncated)
+                if row is not None:
+                    data.returns.append(row)
+                    series[inst.id] = (inst, selected)
+            if Metric.MAX_DRAWDOWN in metrics:
+                dd = max_drawdown(inst, selected, truncated)
+                if dd is not None:
+                    data.drawdowns.append(dd)
+                    if Metric.RECOVERY in metrics:
+                        data.recoveries.append(recovery(dd, selected[-1]))
+        if Metric.LATEST in metrics:
+            last = latest_close(inst, bars, today)
+            if last is not None:
+                data.latest.append(last)
+    for inst in plan.valuation:
+        output = valuations.get(inst.id)
+        row = valuation(inst, output["rows"], plan.valuation_metric, today) if output else None
+        if row is None:
+            data.unsupported.append(Unsupported(name=f"{inst.name}估值", reason="no_data"))
+        else:
+            data.valuations.append(row)
+    data.returns = sort_returns(data.returns, plan.sort)
+    if len(data.returns) >= 2:
+        data.charts.append(bar_chart(data.returns))
+    if 1 <= len(data.returns) <= LINE_CHART_MAX:
+        data.charts.append(line_chart({r.id: series[r.id] for r in data.returns}))
+    return data
+
+
+def _sub_function(metrics: list[Metric]) -> str:
+    has_history = any(m in HISTORY_METRICS for m in metrics)
+    has_valuation = Metric.VALUATION in metrics
+    if has_history and not has_valuation:
+        return "F7.1"
+    if has_valuation and not has_history:
+        return "F7.2"
+    return "F7"
+
+
+def _clarification(plan: TurnPlan, status: ProductStatus) -> ClarificationPayload | None:
+    if status == ProductStatus.SAFETY_CONFIRM:
+        return ClarificationPayload(
+            question="我不能代你下单或操作账户。需要的话可以先做一份风险偏好测评，再参考大类资产配置比例。",
+            options=["开始测评", "不用了"],
+        )
+    if status == ProductStatus.NEED_INFO:
+        return ClarificationPayload(question="\n".join(plan.questions), missing_fields=plan.missing)
+    return None
+
+
+def _failure(
+    ctx: ExecutionContext,
+    code: ErrorCode,
+    message: str,
+    *,
+    status: AgentStatus = AgentStatus.FAILED,
+    retryable: bool = False,
+    usage: Usage | None = None,
+) -> AgentResult:
+    return AgentResult(
+        status=status,
+        summary=message,
+        issues=[Issue(code=code, message=message, retryable=retryable)],
+        usage=usage or Usage(),
+        trace_id=ctx.request.trace_id,
+    )
+
+
+def _span(ctx: ExecutionContext, stage: str):
+    return ctx.tracer.span(stage, agent_id="financial", capability_id=CAPABILITY_ID, stage=f"financial.{stage}")
+
+
+def _emit(ctx: ExecutionContext, event: Any, payload: dict, stage: str) -> None:
+    ctx.tracer.emit(
+        event,
+        payload,
+        agent_id="financial",
+        capability_id=CAPABILITY_ID,
+        stage=f"financial.{stage}",
+        task_id=ctx.request.task_id,
+    )
+
+
+async def _run_f7(ctx: ExecutionContext, usages: list[Usage], evidence: list[str]) -> AgentResult:
+    request = ctx.request
+    goal = _goal_text(request)
+
+    async with _span(ctx, "parse") as span:
+        evidence.append(span)
+        state = _load_state(request)
+        today = _today(request)
+        structured = request.constraints.get(STRUCTURED_KEY)
+        if structured is not None:
+            extraction, mode = ExtractionResult.model_validate(structured), "structured"
+        else:
+            extraction, mode = await _extract(ctx, state, today, goal, usages), "llm"
+        _emit(
+            ctx,
+            EventType.INTENT_PARSED,
+            {
+                "mode": mode,
+                "intent": extraction.intent.value,
+                "metrics": [m.value for m in extraction.metrics],
+                "instruments": extraction.instruments,
+                "groups": extraction.groups,
+                "countries": len(extraction.countries),
+                "unsupported": len(extraction.unsupported),
+                "period": extraction.period.kind.value,
+                "flags": extraction.flags,
+            },
+            "parse",
+        )
+
+    async with _span(ctx, "plan") as span:
+        evidence.append(span)
+        plan = plan_turn(state, extraction)
+        _emit(
+            ctx,
+            EventType.PLAN_CREATED,
+            {
+                "status": plan.status.value,
+                "metrics": [m.value for m in plan.metrics],
+                "history": [i.id for i in plan.history],
+                "valuation": [i.id for i in plan.valuation],
+                "missing_fields": len(plan.missing),
+            },
+            "plan",
+        )
+
+    async with _span(ctx, "retrieve") as span:
+        evidence.append(span)
+        history: dict[str, Any] = {}
+        valuations: dict[str, Any] = {}
+        sources: list[SeriesInfo] = []
+        for inst in plan.history:
+            output = await _fetch(ctx, HISTORY_TOOL, inst)
+            if output is not None:
+                history[inst.id] = output
+                sources.append(_info(inst, output))
+        for inst in plan.valuation:
+            output = await _fetch(ctx, VALUATION_TOOL, inst)
+            if output is not None:
+                valuations[inst.id] = output
+                sources.append(_info(inst, output))
+        requested = len(plan.history) + len(plan.valuation)
+        usages.append(Usage(tool_calls=requested))
+        _emit(
+            ctx,
+            "market_data_loaded",
+            {
+                "requested": requested,
+                "live": sum(1 for s in sources if s.source == "live"),
+                "cache": sum(1 for s in sources if s.source == "cache"),
+                "missing": requested - len(sources),
+            },
+            "retrieve",
+        )
+
+    async with _span(ctx, "execute") as span:
+        evidence.append(span)
+        data = _compute(plan, history, valuations, today)
+        data.sources = sources
+        status = plan.status
+        computed = data.returns or data.drawdowns or data.latest or data.valuations
+        if status == ProductStatus.SUCCESS and requested and not computed:
+            status = ProductStatus.FAIL
+        cached = [s.as_of for s in sources if s.source == "cache"]
+        data.state = plan.state.model_copy(
+            update={"cache_as_of": min(cached) if cached else (None if sources else plan.state.cache_as_of)}
+        )
+        data.handoff = plan.handoff
+        data.missing_fields = plan.missing
+        _emit(
+            ctx,
+            "market_computed",
+            {
+                "returns": len(data.returns),
+                "drawdowns": len(data.drawdowns),
+                "latest": len(data.latest),
+                "valuations": len(data.valuations),
+                "unsupported": len(data.unsupported),
+                "charts": [c.type for c in data.charts],
+            },
+            "execute",
+        )
+
+    async with _span(ctx, "reflect") as span:
+        evidence.append(span)
+        facts = build_facts(plan, data, status, state.cache_as_of if sources else None)
+        _emit(
+            ctx,
+            EventType.REFLECTION_SUMMARY,
+            {"status": status.value, "safety_level": plan.safety_level.value, "required": len(facts.required_phrases)},
+            "reflect",
+        )
+
+    async with _span(ctx, "finalize") as span:
+        evidence.append(span)
+        explanation, fallback_used = await _explain(ctx, facts, goal, usages)
+        if fallback_used:
+            data.notes.append("解释生成使用了确定性模板。")
+        clarification = _clarification(plan, status)
+        output = MarketOutput(
+            status=status,
+            safety_level=plan.safety_level,
+            data=data,
+            explanation=explanation,
+            sub_function=_sub_function(plan.metrics),
+            clarification=clarification,
+        )
+        if clarification is not None:
+            _emit(
+                ctx,
+                EventType.CLARIFICATION_REQUESTED,
+                {"status": status.value, "missing_fields": len(plan.missing)},
+                "finalize",
+            )
+        result = AgentResult(
+            status=STATUS_MAP[output.status],
+            structured_output=output.model_dump(mode="json"),
+            summary=explanation,
+            evidence_refs=list(evidence),
+            clarification=(
+                ClarificationRequest(
+                    question=clarification.question,
+                    missing_fields=clarification.missing_fields,
+                    options=clarification.options,
+                    resume_token=request.invocation_id,
+                )
+                if clarification
+                else None
+            ),
+            usage=_sum_usage(usages),
+            trace_id=request.trace_id,
+        )
+        _emit(
+            ctx,
+            EventType.AGENT_FINISHED,
+            {"status": status.value, "safety_level": plan.safety_level.value},
+            "finalize",
+        )
+        return result
+
+
+async def run_market(ctx: ExecutionContext) -> AgentResult:
+    request = ctx.request
+    usages: list[Usage] = []
+    evidence: list[str] = []
+    async with ctx.tracer.span("financial.f7", agent_id="financial", capability_id=CAPABILITY_ID):
+        ctx.tracer.emit(
+            EventType.AGENT_STARTED,
+            {"capability_id": request.capability_id},
+            agent_id="financial",
+            capability_id=CAPABILITY_ID,
+            task_id=request.task_id,
+        )
+        if request.capability_id != CAPABILITY_ID:
+            result = _failure(ctx, ErrorCode.CAPABILITY_NOT_FOUND, f"unsupported capability: {request.capability_id}")
+        elif any(getattr(part, "kind", None) == "media" for part in request.inputs):
+            result = _failure(ctx, ErrorCode.MODALITY_UNSUPPORTED, "F7 accepts text only")
+        else:
+            try:
+                return await _run_f7(ctx, usages, evidence)
+            except (BudgetExhausted, RuntimeBudgetExhausted):
+                result = _failure(
+                    ctx,
+                    ErrorCode.BUDGET_EXHAUSTED,
+                    "model budget exhausted",
+                    status=AgentStatus.BLOCKED,
+                    usage=_sum_usage(usages),
+                )
+            except ExtractionFailed as exc:
+                result = _failure(ctx, ErrorCode.INTERNAL, f"extraction failed: {exc}", usage=_sum_usage(usages))
+            except (ValidationError, ValueError):
+                result = _failure(ctx, ErrorCode.INVALID_REQUEST, "invalid market request", usage=_sum_usage(usages))
+            except Exception as exc:  # noqa: BLE001 - map runtime failures to AgentResult
+                result = _failure(
+                    ctx,
+                    ErrorCode.MODEL_API_ERROR,
+                    f"model call failed: {type(exc).__name__}",
+                    retryable=True,
+                    usage=_sum_usage(usages),
+                )
+        ctx.tracer.emit(
+            EventType.AGENT_FINISHED,
+            {"status": result.status.value, "issues": [str(i.code) for i in result.issues]},
+            agent_id="financial",
+            capability_id=CAPABILITY_ID,
+            task_id=request.task_id,
+        )
+        return result
