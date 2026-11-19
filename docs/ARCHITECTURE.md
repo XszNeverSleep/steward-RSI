@@ -193,6 +193,37 @@ Agent 只能通过这些对象访问外部世界，因此每次调用都会被�
   - Rubric 可声明 `needs_media: true`，让 Judge 查看原图或原页；
   - 新增故障类型 `perception_error` 和 `media_access_error`。
 
+#### 4.5.1 M0 多模态解析层（使用约定）
+
+对应产品共享层 M0：图片 → 结构化字段 + 置信度。**机制在 runtime，模板在各 Agent**：共享代码不含任何财务/健康字段，各 Agent 在自己目录（如 `agents/health/media_templates.py`）定义 `ParseTemplate`，调用时传入。
+
+```python
+from personal_agent.runtime.media.parser import FieldSpec, ParseTemplate, parse_media
+
+LAB_REPORT = ParseTemplate(
+    doc_type="lab_report",
+    description="血常规/体检报告",
+    record_fields=[
+        FieldSpec(name="item", label="项目名称"),
+        FieldSpec(name="value", label="结果", kind="number", key=True),
+        FieldSpec(name="unit", label="单位"),
+        FieldSpec(name="reference", label="参考范围"),
+    ],
+)
+result = await parse_media(ctx, ref, templates=[LAB_REPORT], agent_id="health")
+```
+
+- **输入**：`ref` 来自 `AgentRequest.inputs` 里的 `MediaPart`。`ref.media_id` 必须同时在 `request.media_scope` 中、且已通过 `MediaAccessPolicy.grant` 授权给该 agent，否则抛 `MediaAccessDenied`（→ `MEDIA_NOT_ACCESSIBLE`）。
+- **输出**：`contracts.media.MediaParseResult`，`status` 为：
+  - `success`：所有字段置信度 ≥ 0.85 且无关键字段；
+  - `need_confirm`：存在 `needs_confirmation=True` 的字段（置信度 < 0.85，或模板里 `key=True`）。下游**不得直接用这些值计算**，先向用户确认（例如“利率是 3.9% 吗？”）；
+  - `fail`：`doc_type="other"` 或没有可用字段，告知“未识别到可处理的内容”，不要强行解析。
+- **列表类图片**：用 `record_fields`，每行一个 `ParsedRecord`，不合并。
+- **打码**：所有字符串值经 `runtime.tracing.redaction.mask_pii` 处理（身份证前 3 后 4、银行卡前 4 后 4、手机号 `138****5678`）；`sensitive=True` 的字段整体打码。下游和日志只能看到打码后的值。
+- **原图不保留**：`InMemoryMediaStore` 只在进程内存中存图，解析结束后 `discard`；trace 只发 `media_parsed` 事件（字段名、状态、`media_ids`），不含字段值。
+- **模型**：一次 VLM 调用（默认 role `sub_agent`，JSON 输出），非法 JSON 重试一次；预算耗尽抛 `BudgetExhausted`（→ `BLOCKED`）。`OpenAICompatClient` 负责把 `MediaPart` 转成 `image_url` data URL，并按 role 的 `modalities` 校验。
+- **类型**：目前只支持 `image/png|jpeg|webp`；PDF 抛 `ModalityUnsupportedError`（PDF 策略仍待决，见 §12）。
+- **测试**：`tests/unit/test_m0_multimodal.py`；`-m live` 用一张生成的纯色图验证 tokenlink 图片通道。
 ## 5. Tracing 与实验管理
 
 每个用户任务有唯一的 `trace_id`。Agent、LLM、Tool、Handoff、媒体转换都用 `span_id` / `parent_span_id` 组成调用树。每条事件至少带：
