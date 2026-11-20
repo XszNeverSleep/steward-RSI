@@ -57,6 +57,7 @@ from personal_agent.agents.financial.planning.state import (
     abnormal_loan_rate,
     decide_safety,
     decide_status,
+    derive_home,
     merge_extraction,
     missing_fields,
 )
@@ -88,6 +89,7 @@ def f4_extract(
     loan: dict | None = None,
     life_event: dict | None = None,
     financial: dict | None = None,
+    home: dict | None = None,
     unsupported_events: list[str] | None = None,
     safety_flags: list[str] | None = None,
 ) -> str:
@@ -105,6 +107,7 @@ def f4_extract(
             ),
             "life_event": _patch(manual_costs=[], **(life_event or {})),
             "financial": _patch(**(financial or {})),
+            "home": _patch(**(home or {})),
             "unsupported_events": unsupported_events or [],
             "safety_flags": safety_flags or [],
             "notes": [],
@@ -1706,13 +1709,136 @@ async def test_agent_capability_dispatch_none_still_f2(
         raise_on="explain",
     )
     ctx = ctx_factory(
-        request_factory("月入 1.5 万，每月花 1 万，存款 3 万，我财务健康吗", capability_id=None),
+        request_factory("月入 1.5 万，每月花 1 万，存款 3 万，我财务健康吗", capability_id="financial.health_diagnosis"),
         model=model,
     )
     result = await _run(ctx)
 
     assert result.status == AgentStatus.SUCCESS
     assert result.structured_output["sub_function"] == "F2"
+
+
+# ---------------------------------------------------------------------------
+# House purchase: price -> down payment gap + mortgage (C3 convention)
+# ---------------------------------------------------------------------------
+
+
+def _home_state(**home) -> PlanningState:
+    return PlanningState.model_validate({"home": home})
+
+
+def test_derive_home_c3_01_numbers():
+    # C3-01: 300 万, 首付三成, 存款 30 万, 3 年 -> gap 60 万, 16185.55/月; 贷 210 万 -> 8853.68.
+    state = _home_state(total_price=3000000, down_payment_ratio=0.3)
+    state.savings.existing_savings = 300000
+    state.savings.horizon_months = 36
+    calc, plan = derive_home(state)
+    assert (plan.down_payment, plan.down_payment_gap, plan.loan_principal) == (900000, 600000, 2100000)
+    assert plan.defaults == ["annual_rate", "term_months"]
+    assert build_savings_result(calc.savings).monthly_deposit == pytest.approx(16185.55, abs=0.01)
+    loan = build_loan_result(calc.loan)
+    assert loan.methods["equal_payment"].monthly_payment == pytest.approx(8853.68, abs=0.01)
+    assert state.savings.target_amount is None  # derived values are not persisted
+
+
+def test_derive_home_c3_02_numbers():
+    # C3-02 second turn: 100 平 × 1 万, 存款 20 万, 到手 1.4 万, 支出 6000 -> 约 13 个月; 贷 70 万 2951.23.
+    state = _home_state(area_sqm=100, unit_price=10000)
+    state.savings.existing_savings = 200000
+    state.financial = PlannerFinancialState(monthly_income=14000, monthly_expense=6000)
+    calc, plan = derive_home(state)
+    assert (plan.total_price, plan.down_payment_gap, plan.loan_principal) == (1000000, 100000, 700000)
+    assert plan.defaults == ["down_payment_ratio", "annual_rate", "term_months", "monthly_deposit"]
+    savings = build_savings_result(calc.savings)
+    assert savings.horizon_months == 13
+    assert savings.monthly_deposit == 8000  # the whole surplus goes to the down payment
+    assert build_loan_result(calc.loan).methods["equal_payment"].monthly_payment == pytest.approx(2951.23, abs=0.01)
+
+
+def test_derive_home_twenty_percent_down():
+    # C3-02 内容要点: 首付两成时贷 80 万月供 3372.83.
+    calc, plan = derive_home(_home_state(total_price=1000000, down_payment_ratio=0.2))
+    assert plan.loan_principal == 800000
+    assert build_loan_result(calc.loan).methods["equal_payment"].monthly_payment == pytest.approx(3372.83, abs=0.01)
+
+
+def test_derive_home_down_payment_amount_and_user_loan_terms():
+    state = _home_state(total_price=2000000, down_payment_amount=800000)
+    state.loan.annual_rate = 0.035
+    state.loan.term_months = 240
+    _, plan = derive_home(state)
+    assert plan.down_payment_ratio == pytest.approx(0.4)
+    assert plan.loan_principal == 1200000
+    assert plan.defaults == []
+
+
+def test_home_missing_fields_first_turn():
+    # C3-02 first turn: only price and income -> ask savings and horizon / monthly amount.
+    state = _home_state(area_sqm=100, unit_price=10000)
+    calc, _ = derive_home(state)
+    missing = missing_fields(calc, [SubFunction.F41, SubFunction.F42], ExtractionResult())
+    assert missing == ["现有存款", "期限或每月可存金额"]
+
+
+async def test_agent_home_purchase_success(request_factory, ctx_factory, model_factory):
+    model = model_factory(
+        extract_responses=[
+            f4_extract(
+                intent="mixed",
+                sub_functions=["F4.1", "F4.2"],
+                handoff="savings_to_loan",
+                home={"set_values": {"total_price": 3000000, "down_payment_ratio_percent": 30}},
+                savings={"set_values": {"existing_savings": 300000, "horizon_years": 3, "wants_feasibility": True}},
+                financial={"set_values": {"monthly_income": 30000}},
+            )
+        ],
+        raise_on="explain",
+    )
+    result = await _run(ctx_factory(_request(request_factory, "想买 300 万的房，首付三成，现在有 30 万存款，月入 3 万，3 年内能买吗？"), model=model))
+
+    output = result.structured_output
+    data = output["data"]
+    assert result.status == AgentStatus.SUCCESS
+    assert data["home"]["down_payment_gap"] == 600000
+    assert data["savings"]["monthly_deposit"] == pytest.approx(16185.55, abs=0.01)
+    assert data["loan"]["methods"]["equal_payment"]["monthly_payment"] == pytest.approx(8853.68, abs=0.01)
+    assert data["state"]["savings"]["target_amount"] is None
+    assert data["state"]["home"]["total_price"] == 3000000
+    assert "未计入" in output["explanation"]
+    assert "房贷年利率按 3%" in output["explanation"]
+
+
+async def test_agent_home_purchase_need_info_then_followup(request_factory, ctx_factory, model_factory):
+    model = model_factory(
+        extract_responses=[
+            f4_extract(
+                intent="mixed",
+                sub_functions=["F4.1", "F4.2"],
+                handoff="savings_to_loan",
+                home={"set_values": {"area_sqm": 100, "unit_price": 10000}},
+                financial={"set_values": {"monthly_income": 14000}},
+            ),
+            f4_extract(
+                savings={"set_values": {"existing_savings": 200000}},
+                financial={"set_values": {"monthly_expense": 6000}},
+            ),
+        ],
+        raise_on="explain",
+    )
+    first = await _run(ctx_factory(_request(request_factory, "到手 1.4w，买 100 平、1w 每平的房子，帮我规划"), model=model))
+    assert first.structured_output["status"] == "need_info"
+    assert first.clarification.missing_fields == ["现有存款", "期限或每月可存金额"]
+    assert first.structured_output["data"]["loan"]["methods"]["equal_payment"]["monthly_payment"] == pytest.approx(2951.23, abs=0.01)
+
+    state = first.structured_output["data"]["state"]
+    second = await _run(
+        ctx_factory(_request(request_factory, "存款 20 万，月支出 6000", constraints={"planning_state": state}), model=model)
+    )
+    data = second.structured_output["data"]
+    assert second.structured_output["status"] == "success"
+    assert data["savings"]["horizon_months"] == 13
+    assert data["home"]["down_payment_gap"] == 100000
+    assert "缺少结余" not in second.structured_output["explanation"]
 
 
 # ---------------------------------------------------------------------------

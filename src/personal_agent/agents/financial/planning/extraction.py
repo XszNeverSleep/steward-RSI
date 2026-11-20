@@ -8,11 +8,13 @@ from typing import Any
 
 from personal_agent.agents.financial.planning.models import (
     FINANCIAL_FIELDS,
+    HOME_FIELDS,
     LIFE_FIELDS,
     LOAN_FIELDS,
     SAVINGS_FIELDS,
     ExtractionResult,
     FinancialPatch,
+    HomePatch,
     Intent,
     LifeEventPatch,
     LoanComponentState,
@@ -109,6 +111,8 @@ def _normalize_patch(
         patch.set_values["annual_rate"] = _rate(patch.set_values["annual_rate"])
     if "inflation_rate" in patch.set_values:
         patch.set_values["inflation_rate"] = _rate(patch.set_values["inflation_rate"])
+    if "down_payment_ratio" in patch.set_values:
+        patch.set_values["down_payment_ratio"] = _rate(patch.set_values["down_payment_ratio"])
     if "prepayment_penalty_rate" in patch.set_values:
         patch.set_values["prepayment_penalty_rate"] = _rate(
             patch.set_values["prepayment_penalty_rate"]
@@ -134,6 +138,10 @@ def normalize_extraction(extraction: ExtractionResult) -> ExtractionResult:
         rate_keys=(("inflation_rate_percent", "inflation_rate"),),
     )
     _normalize_patch(extraction.financial)
+    _normalize_patch(
+        extraction.home,
+        rate_keys=(("down_payment_ratio_percent", "down_payment_ratio"),),
+    )
     if extraction.loan.components is not None:
         extraction.loan.components = [
             LoanComponentState(
@@ -222,6 +230,8 @@ def _section_for_key(key: str) -> str | None:
         return "life_event"
     if key in FINANCIAL_FIELDS:
         return "financial"
+    if key in HOME_FIELDS:
+        return "home"
     return None
 
 
@@ -276,28 +286,25 @@ def extraction_from_structured_inputs(raw: Any) -> ExtractionResult:
     loan_raw: dict[str, Any] = {}
     life_raw: dict[str, Any] = {}
     financial_raw: dict[str, Any] = {}
+    home_raw: dict[str, Any] = {}
+    raws = {
+        "savings": savings_raw,
+        "loan": loan_raw,
+        "life_event": life_raw,
+        "financial": financial_raw,
+        "home": home_raw,
+    }
 
     state = data.pop("state", None)
     if isinstance(state, dict):
-        for section_name, section in (
-            ("savings", savings_raw),
-            ("loan", loan_raw),
-            ("life_event", life_raw),
-            ("financial", financial_raw),
-        ):
+        for section_name, section in raws.items():
             nested = state.get(section_name)
             if isinstance(nested, dict):
                 section.update(nested)
         for key, value in state.items():
             section = _section_for_key(key)
-            if section == "savings":
-                savings_raw.setdefault("set_values", {})[key] = value
-            elif section == "loan":
-                loan_raw.setdefault("set_values", {})[key] = value
-            elif section == "life_event":
-                life_raw.setdefault("set_values", {})[key] = value
-            elif section == "financial":
-                financial_raw.setdefault("set_values", {})[key] = value
+            if section is not None:
+                raws[section].setdefault("set_values", {})[key] = value
 
     patches = data.pop("patches", None)
     if isinstance(patches, dict):
@@ -308,38 +315,18 @@ def extraction_from_structured_inputs(raw: Any) -> ExtractionResult:
                 continue
             for key, value in patch.items():
                 section = _section_for_key(key)
-                if section == "savings":
-                    savings_raw.setdefault("set_values", {})[key] = value
-                elif section == "loan":
-                    loan_raw.setdefault("set_values", {})[key] = value
-                elif section == "life_event":
-                    life_raw.setdefault("set_values", {})[key] = value
-                elif section == "financial":
-                    financial_raw.setdefault("set_values", {})[key] = value
+                if section is not None:
+                    raws[section].setdefault("set_values", {})[key] = value
 
-    for name, target in (
-        ("savings", savings_raw),
-        ("loan", loan_raw),
-        ("life_event", life_raw),
-        ("financial", financial_raw),
-    ):
+    for name, target in raws.items():
         nested = data.pop(name, None)
         if isinstance(nested, dict):
             target.update(nested)
 
     for key, value in list(data.items()):
         section = _section_for_key(key)
-        if section == "savings":
-            savings_raw.setdefault("set_values", {})[key] = value
-            data.pop(key)
-        elif section == "loan":
-            loan_raw.setdefault("set_values", {})[key] = value
-            data.pop(key)
-        elif section == "life_event":
-            life_raw.setdefault("set_values", {})[key] = value
-            data.pop(key)
-        elif section == "financial":
-            financial_raw.setdefault("set_values", {})[key] = value
+        if section is not None:
+            raws[section].setdefault("set_values", {})[key] = value
             data.pop(key)
 
     savings_patch = SavingsPatch(
@@ -407,6 +394,13 @@ def extraction_from_structured_inputs(raw: Any) -> ExtractionResult:
     financial_patch = FinancialPatch(
         **_patch_from_mapping(financial_raw, FINANCIAL_FIELDS)
     )
+    home_patch = HomePatch(
+        **_patch_from_mapping(
+            home_raw,
+            HOME_FIELDS,
+            rate_keys=(("down_payment_ratio_percent", "down_payment_ratio"),),
+        )
+    )
 
     return normalize_extraction(
         ExtractionResult(
@@ -417,6 +411,7 @@ def extraction_from_structured_inputs(raw: Any) -> ExtractionResult:
             loan=loan_patch,
             life_event=life_patch,
             financial=financial_patch,
+            home=home_patch,
             unsupported_events=unsupported_events,
             safety_flags=safety_flags,
             notes=notes,

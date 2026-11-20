@@ -176,6 +176,17 @@ uv run pytest tests/regression/financial/test_f4_planning_calculator.py -m live
 - 截图里所有贷款参数都要用户确认一次才计算（产品要求“关键数字必须经用户确认”），不仅是低置信字段。
 - 截图识别准确率只用合成的清晰截图做过 live 验证；真实银行 App 截图（多页、表格式还款计划）尚未覆盖。
 
+### F4 买房（房价 → 首付 + 房贷）
+
+用户给房价（总价，或面积 × 单价）时，模型填 `home`（`total_price` / `area_sqm` + `unit_price` / `down_payment_ratio_percent` / `down_payment_amount`），由 `planning/state.py::derive_home` 推出：
+
+- 首付 = 总价 × 首付比例；贷款 = 总价 − 首付；首付缺口 = 首付 − 现有存款。
+- **口径（C3）**：首付缺口按 2% 月存，现有存款不计增值（C3-01 16185.55 元 / 月）。普通储蓄测算（F4-35 等）仍让现有存款按 2% 增值，两种口径并存，待产品确认。
+- **默认值**（用户确认 2026-11-20）：没说首付比例按三成、年限按 30 年、利率按 3%，回复里逐条注明“以银行审批为准”。
+- 没给期限也没给月存时，用每月结余全部存首付，求需要几个月（C3-02 约 13 个月）。
+- 不知道现有存款时追问“现有存款”；推导出的目标金额和贷款金额每轮重算，不写回 `data.state`。
+- 契税、维修基金、中介费、装修未计入（回复里必须说明）。
+
 ## 已实现：F5 风险测评与资产配置
 
 `capability_id: financial.risk_allocation`，代码在 `allocation/`，测试 `tests/regression/financial/test_f5_risk_allocation.py`。
@@ -413,4 +424,65 @@ uv run pytest tests/regression/financial/test_f6_fraud.py -m live   # 16 条文�
 ```bash
 uv run pytest tests/regression/financial/test_f7_market.py -q -m "not live"
 uv run pytest tests/regression/financial/test_f7_market.py -m live   # 真实 AKShare + 15 条训练集用例，约 6 分钟
+```
+
+## 已实现：金融 Agent 主干（Plan & Execute + ReAct）
+
+`agents/financial/orchestrator/`，`capability_id` 为空或 `financial.orchestrator` 时进入；指定具体原子能力 id 时仍直接分发到该能力。
+
+**图结构（LangGraph `StateGraph`）**
+
+```
+plan ──┬─ direct_reply ─────────────────────────────→ finalize
+       └→ act ─┬─ 还有 todo、无信号 ──────────────────→ act
+               ├─ 有信号（不可行 / 风险 / 失败 / 部分缺信息 / handoff）→ reflect → act | finalize
+               ├─ L3 / 预算耗尽 / 复盘决定追问 ─────────→ finalize（中断）
+               └─ todo 全部完成 ───────────────────────→ finalize
+```
+
+- **plan**（hy4-flash，JSON）：输出 `todos[{capability: F1–F7, goal, core}]`、`resume` 或 `direct_reply`。`goal` 是交给原子能力的子指令，原样带上用户原话里的数字；Python 校验能力编号和步数（≤ 6），非法重试一次。
+- **act**：用 `dataclasses.replace(ctx, request=…)` 构造子上下文（共享 tracer / budget / tools；`ExecutionContext.child()` 仍是 stub），截图只交给第一个能处理截图的能力（F1 / F4 / F6）。
+- **reflect**（JSON）：只看各步的状态、安全等级和信号（不含原文），输出 `continue | revise | finish`；最多 3 次，失败时默认继续（有被卡住的步骤时默认停下追问）。
+- **finalize**：单步直接用该能力的 explanation；多步时 LLM 写一段总结论放在最前面，后面原样附各步结果。结论校验：数字必须来自各步结果、禁用词、无内部编号、有 L2 步骤时必须有风险提示；失败重试一次，再失败用模板。
+
+**能力衔接（`handoff.py`，确定性）**
+
+| 来源 | 去向 | 方式 |
+|---|---|---|
+| F2 `data.state` | F3 / F4 / F5 | 作为 `financial_state`（裸 dict） |
+| F1 `data.stats`（有数据时） | F2 / F3 | 收入、支出写进 `financial_state`；`data.ledger` 作为 `ledger` |
+| F4 `data.financial_context` / `data.state.financial` / 现有存款 | F2 / F3 | 写进 `financial_state`；计划贷款的等额本息月供只在缺失时写进 `monthly_debt_payment` |
+| F5 `data.state.assessment` | F5（下一步） | `risk_assessment` |
+| F7 `data.valuations` | F5 | 沪深 300 的 label（没有就取第一条）作为 `valuation_label`；F7 失败时不传 |
+| 各能力 `data.state` | 同一能力的下一次调用 | 对应 `*_state` 键 |
+
+**状态**
+
+| 情况 | status | safety_level |
+|---|---|---|
+| 各步完成 | `success`，`sub_function` 为实际路径如 `F2→F4.1→F3` | 各步最高 |
+| 某步 L3 安全闸 | `safety_confirm`，原样返回该步结果，后续步骤 `skipped` | L3 |
+| 某步缺信息 | 复盘决定立即停下追问，或继续执行后续步骤（该步记为 `partial`，追问保留在结果里） | — |
+| 结束时**核心步骤**（规划器标 `core`，默认最后一步）仍缺信息 | `need_info`，返回该步的追问；`data.state` 保存断点，下一轮续跑 `blocked` / `partial` 步骤 | 各步最高 |
+| 只有辅助步骤缺信息（如理财前的健康诊断缺收入） | `success`，辅助步骤的追问保留在结果里 | 各步最高 |
+| 闲聊 / 超范围 | `success` / `fail`，`sub_function: none` | L0 |
+| 预算耗尽 | `BLOCKED` | — |
+
+多轮：调用方把 `data.state` 放回 `constraints["orchestrator_state"]`。规划器判断本轮是在回答上一轮的追问时输出 `resume`，系统把用户的补充信息追加到所有未完成步骤的子指令后（`补充信息：…`）再续跑。
+
+**LangFuse（可选）**：`.env` 里同时配置 `LANGFUSE_PUBLIC_KEY`、`LANGFUSE_SECRET_KEY`、`LANGFUSE_HOST`（或 `LANGFUSE_BASE_URL`）才上报；否则 no-op。每次运行一个 agent 根节点，下挂 plan / reflect / summary 的 generation（模型、token、prompt sha）和每步原子能力的 tool 节点（能力、状态、安全等级、信号）。不上报用户原文、子指令、金额和 key；SDK 报错时自动停用，不影响结果。
+
+**待产品确认 / 已知缺口**
+
+1. 买房规划依赖 F4 的 `home`（见 F4 一节）；F4 计划贷款的月供会作为 `monthly_debt_payment` 传给 F2，用来算买房后的负债收入比（C3）。
+2. 估值 label 取沪深 300（没有就取第一条）传给 F5。
+3. 步数上限 8（且不超过 `policy.max_steps`），每次规划 ≤ 6 步，复盘 ≤ 3 次。
+4. 多步结果的格式：总结论 + 各步原文。
+5. C10（依赖 R1 定时触发）未覆盖。
+
+**测试**
+
+```bash
+uv run pytest tests/regression/financial/test_financial_agent.py -q -m "not live"
+uv run pytest tests/regression/financial/test_financial_agent.py -m live   # 真实 hy4-flash + 真实原子能力，约 15 分钟
 ```

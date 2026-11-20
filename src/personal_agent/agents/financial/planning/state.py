@@ -6,9 +6,11 @@ from personal_agent.agents.financial.planning.media import MEDIA_CONFIRM_LABEL
 from personal_agent.agents.financial.planning.models import (
     ExtractionResult,
     Feasibility,
+    HomePlan,
     LifeEvent,
     LifeTarget,
     LoanState,
+    LoanType,
     PlannerFinancialState,
     PlanningData,
     PlanningState,
@@ -30,6 +32,7 @@ FIELD_LABELS = {
     "hong_kong": "香港当地费用假设",
     "college": "大专学制/费用假设",
     "third_child": "三孩年度成本假设",
+    "home_savings": "现有存款",
 }
 
 QUESTION_BY_FIELD = {
@@ -45,6 +48,7 @@ QUESTION_BY_FIELD = {
     FIELD_LABELS["hong_kong"]: "香港不在内地成本基准覆盖范围内，请提供当地学费和生活费假设。",
     FIELD_LABELS["college"]: "大专读几年？每年学费和生活费大约多少？",
     FIELD_LABELS["third_child"]: "三孩没有可靠基准，请提供每年养育成本假设。",
+    FIELD_LABELS["home_savings"]: "你现在有多少存款可以用于首付？",
 }
 
 _PRIOR_INVALIDATING_SAVINGS = {
@@ -67,7 +71,7 @@ def merge_extraction(prior: PlanningState, extraction: ExtractionResult) -> Plan
     """Apply semantic patches deterministically; the LLM never does arithmetic."""
     data = prior.model_dump()
 
-    for section_name in ("savings", "loan", "life_event", "financial"):
+    for section_name in ("savings", "loan", "life_event", "financial", "home"):
         patch = getattr(extraction, section_name)
         section = data[section_name]
         for key, amount in patch.add_values.items():
@@ -102,11 +106,81 @@ def merge_extraction(prior: PlanningState, extraction: ExtractionResult) -> Plan
     data["life_event"]["unsupported_events"] = unsupported
     data["notes"] = list(dict.fromkeys([*prior.notes, *extraction.notes]))
 
-    changed = {*extraction.savings.set_values, *extraction.loan.set_values}
+    changed = {*extraction.savings.set_values, *extraction.loan.set_values, *extraction.home.set_values}
     if changed & (_PRIOR_INVALIDATING_SAVINGS | _PRIOR_INVALIDATING_LOAN):
         data["prior"] = None
 
     return PlanningState.model_validate(data)
+
+
+def has_home(state: PlanningState) -> bool:
+    return state.home.price is not None
+
+
+DEFAULT_DOWN_PAYMENT_RATIO = 0.3
+DEFAULT_MORTGAGE_RATE = 0.03
+DEFAULT_MORTGAGE_MONTHS = 360
+
+
+def derive_home(
+    state: PlanningState,
+    financial: PlannerFinancialState | None = None,
+) -> tuple[PlanningState, HomePlan | None]:
+    """Turn house price inputs into a down-payment savings goal and a mortgage.
+
+    Purchase convention (C3): gap = down payment - existing savings, and the gap is
+    saved at 2%; existing savings do not compound. The returned state is for
+    calculation only and is not persisted.
+    """
+    home = state.home
+    price = home.price
+    if price is None:
+        return state, None
+    existing = state.savings.existing_savings
+    if existing is None and financial is not None:
+        existing = financial.liquid_savings
+    defaults: list[str] = []
+    if home.down_payment_amount is not None:
+        down_payment = min(home.down_payment_amount, price)
+        ratio = down_payment / price
+    else:
+        ratio = home.down_payment_ratio
+        if ratio is None:
+            ratio = DEFAULT_DOWN_PAYMENT_RATIO
+            defaults.append("down_payment_ratio")
+        down_payment = round(price * ratio, 2)
+    calc = state.model_copy(deep=True)
+    loan = calc.loan
+    if loan.principal is None and not loan.components:
+        loan.principal = round(price - down_payment, 2)
+    if loan.annual_rate is None and not loan.components:
+        loan.annual_rate = DEFAULT_MORTGAGE_RATE
+        defaults.append("annual_rate")
+    if loan.term_months is None and not loan.components:
+        loan.term_months = DEFAULT_MORTGAGE_MONTHS
+        defaults.append("term_months")
+    if loan.loan_type == LoanType.UNKNOWN:
+        loan.loan_type = LoanType.MORTGAGE
+    plan = HomePlan(
+        total_price=round(price, 2),
+        down_payment_ratio=ratio,
+        down_payment=down_payment,
+        loan_principal=loan.principal if loan.principal is not None else 0.0,
+        existing_savings=existing or 0.0,
+        down_payment_gap=round(max(0.0, down_payment - (existing or 0.0)), 2),
+        defaults=defaults,
+    )
+    savings = calc.savings
+    surplus = effective_surplus(state, financial)
+    if savings.monthly_surplus is None and surplus is not None:
+        savings.monthly_surplus = surplus
+    if existing is not None and plan.down_payment_gap > 0:
+        savings.target_amount = plan.down_payment_gap
+        savings.existing_savings = 0.0
+        if savings.horizon_months is None and savings.monthly_deposit is None and surplus and surplus > 0:
+            savings.monthly_deposit = surplus
+            plan.defaults.append("monthly_deposit")
+    return calc, plan
 
 
 def _has_savings(state: PlanningState) -> bool:
@@ -156,6 +230,10 @@ def route_sub_functions(state: PlanningState, extraction: ExtractionResult) -> l
     for item in extraction.sub_functions or inferred:
         if item not in ordered:
             ordered.append(item)
+    if has_home(state):
+        ordered = _ordered_subset(
+            [*ordered, SubFunction.F41, SubFunction.F42], [SubFunction.F41, SubFunction.F42]
+        )
 
     if extraction.handoff == "life_to_savings":
         ordered = _ordered_subset(ordered, [SubFunction.F43, SubFunction.F41])
@@ -296,19 +374,25 @@ def missing_fields(
 ) -> list[str]:
     missing: list[str] = []
 
+    home = has_home(state)
+    if home and state.savings.existing_savings is None and (
+        financial is None or financial.liquid_savings is None
+    ):
+        missing.append(FIELD_LABELS["home_savings"])
     if SubFunction.F41 in sub_functions:
         savings = state.savings
-        if savings.target_amount is None and not (
+        if not home and savings.target_amount is None and not (
             savings.monthly_deposit is not None and savings.horizon_months is not None
         ):
             missing.append(FIELD_LABELS["target"])
         if (
-            savings.target_amount is not None
+            (savings.target_amount is not None or home)
             and savings.horizon_months is None
             and savings.monthly_deposit is None
         ):
             missing.append(FIELD_LABELS["horizon"])
-        if savings.wants_feasibility and effective_surplus(state, financial) is None:
+        # For a house purchase, affordability is judged later by F2, not by asking here.
+        if savings.wants_feasibility and not home and effective_surplus(state, financial) is None:
             missing.append(FIELD_LABELS["surplus"])
 
     if SubFunction.F42 in sub_functions:

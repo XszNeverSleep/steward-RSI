@@ -19,6 +19,7 @@ stages:
       - tests/regression/financial/test_f6_fraud.py::test_agent_screenshot_flow
       - tests/regression/financial/test_f7_market.py::test_agent_need_info_then_followup
       - tests/regression/financial/test_f7_market.py::test_agent_structured_input_skips_extraction
+      - tests/regression/financial/test_financial_agent.py::test_screenshots_go_to_first_media_step_only
   - stage_id: financial.retrieve
     description: fetch data via tools
     test_ids:
@@ -30,6 +31,7 @@ stages:
       - tests/regression/financial/test_f6_fraud.py::test_agent_no_tool_calls
       - tests/regression/financial/test_f7_market.py::test_agent_cache_fallback_then_refresh
       - tests/regression/financial/test_f7_market.py::test_agent_all_sources_fail
+      - tests/regression/financial/test_financial_agent.py::test_need_info_then_resume
   - stage_id: financial.plan
     description: domain plan
     test_ids:
@@ -42,6 +44,8 @@ stages:
       - tests/regression/financial/test_f3_budget.py::test_agent_history_budget_reads_ledger
       - tests/regression/financial/test_f6_fraud.py::test_risk_levels
       - tests/regression/financial/test_f7_market.py::test_plan_follow_up_inherits_instruments_and_period
+      - tests/regression/financial/test_financial_agent.py::test_unknown_capability_is_retried
+      - tests/regression/financial/test_financial_agent.py::test_direct_reply
   - stage_id: financial.execute
     description: tool execution
     test_ids:
@@ -60,6 +64,8 @@ stages:
       - tests/regression/financial/test_f6_fraud.py::test_amount_ratios
       - tests/regression/financial/test_f7_market.py::test_max_drawdown_and_recovery
       - tests/regression/financial/test_f7_market.py::test_valuation_percentile_uses_ten_years
+      - tests/regression/financial/test_financial_agent.py::test_sub_request_is_scoped
+      - tests/regression/financial/test_financial_agent.py::test_c2_savings_plan_chains_real_capabilities
   - stage_id: financial.reflect
     description: self-check
     test_ids:
@@ -75,6 +81,8 @@ stages:
       - tests/regression/financial/test_f3_budget.py::test_agent_safety_confirm
       - tests/regression/financial/test_f6_fraud.py::test_agent_safety_confirm
       - tests/regression/financial/test_f7_market.py::test_agent_advice_is_l2_with_handoff
+      - tests/regression/financial/test_financial_agent.py::test_reflect_revise_replaces_remaining_todos
+      - tests/regression/financial/test_financial_agent.py::test_reflect_finish_skips_remaining
   - stage_id: financial.finalize
     description: build AgentResult
     test_ids:
@@ -87,3 +95,5 @@ stages:
       - tests/regression/financial/test_f3_budget.py::test_agent_emits_stage_spans_and_redacts_trace
       - tests/regression/financial/test_f6_fraud.py::test_agent_emits_stage_spans_and_redacts_trace
       - tests/regression/financial/test_f7_market.py::test_agent_emits_stage_spans_and_redacts_trace
+      - tests/regression/financial/test_financial_agent.py::test_multi_step_summary_is_validated
+      - tests/regression/financial/test_financial_agent.py::test_safety_confirm_stops_immediately

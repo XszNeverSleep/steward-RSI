@@ -72,11 +72,23 @@ FINANCIAL_FIELDS = frozenset(
     }
 )
 
+HOME_FIELDS = frozenset(
+    {
+        "total_price",
+        "area_sqm",
+        "unit_price",
+        "down_payment_ratio",
+        "down_payment_ratio_percent",
+        "down_payment_amount",
+    }
+)
+
 PATCH_FIELDS = {
     "savings": SAVINGS_FIELDS,
     "loan": LOAN_FIELDS,
     "life_event": LIFE_FIELDS,
     "financial": FINANCIAL_FIELDS,
+    "home": HOME_FIELDS,
 }
 
 
@@ -298,6 +310,44 @@ class LifeEventState(BaseModel):
         return self
 
 
+class HomeState(BaseModel):
+    """House purchase inputs; Python derives the down-payment target and loan principal."""
+
+    total_price: float | None = None
+    area_sqm: float | None = None
+    unit_price: float | None = None
+    down_payment_ratio: float | None = None
+    down_payment_amount: float | None = None
+
+    @model_validator(mode="after")
+    def _validate_values(self) -> "HomeState":
+        for name in ("total_price", "area_sqm", "unit_price", "down_payment_amount"):
+            value = getattr(self, name)
+            if value is not None and value <= 0:
+                raise ValueError(f"{name} must be positive")
+        if self.down_payment_ratio is not None and not 0 < self.down_payment_ratio < 1:
+            raise ValueError("down_payment_ratio must be between 0 and 1")
+        return self
+
+    @property
+    def price(self) -> float | None:
+        if self.total_price is not None:
+            return self.total_price
+        if self.area_sqm is not None and self.unit_price is not None:
+            return self.area_sqm * self.unit_price
+        return None
+
+
+class HomePlan(BaseModel):
+    total_price: float
+    down_payment_ratio: float
+    down_payment: float
+    loan_principal: float
+    existing_savings: float
+    down_payment_gap: float
+    defaults: list[str] = Field(default_factory=list)  # parameters filled with defaults
+
+
 class PriorResultSnapshot(BaseModel):
     sub_function: str
     monthly_deposit: float | None = None
@@ -328,6 +378,7 @@ class PlanningState(BaseModel):
     loan: LoanState = Field(default_factory=LoanState)
     life_event: LifeEventState = Field(default_factory=LifeEventState)
     financial: PlannerFinancialState = Field(default_factory=PlannerFinancialState)
+    home: HomeState = Field(default_factory=HomeState)
     media_pending: list[MediaFieldCandidate] = Field(default_factory=list)
     prior: PriorResultSnapshot | None = None
     pending: list[str] = Field(default_factory=list)
@@ -381,6 +432,13 @@ def _check_keys(patch: _PatchBase, allowed: frozenset[str]) -> None:
             raise ValueError(f"unknown patch field: {key}")
 
 
+class HomePatch(_PatchBase):
+    @model_validator(mode="after")
+    def _validate_field_names(self) -> "HomePatch":
+        _check_keys(self, HOME_FIELDS)
+        return self
+
+
 class ExtractionResult(BaseModel):
     """LLM #1 output: semantic updates, never arithmetic."""
 
@@ -391,6 +449,7 @@ class ExtractionResult(BaseModel):
     loan: LoanPatch = Field(default_factory=LoanPatch)
     life_event: LifeEventPatch = Field(default_factory=LifeEventPatch)
     financial: FinancialPatch = Field(default_factory=FinancialPatch)
+    home: HomePatch = Field(default_factory=HomePatch)
     unsupported_events: list[str] = Field(default_factory=list)
     safety_flags: list[str] = Field(default_factory=list)
     media_confirmation: Literal["confirm", "deny"] | None = None  # reply to pending screenshot fields
@@ -574,6 +633,7 @@ class PlanningData(BaseModel):
     loan: LoanResult | None = None
     life_event: LifeEventResult | None = None
     handoff: HandoffResult | None = None
+    home: HomePlan | None = None
     missing_fields: list[str] = Field(default_factory=list)
     unsupported_events: list[str] = Field(default_factory=list)
     notes: list[str] = Field(default_factory=list)

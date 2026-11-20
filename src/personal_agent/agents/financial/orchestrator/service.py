@@ -1,0 +1,222 @@
+"""Financial agent backbone: load state, run the LangGraph loop, map to AgentResult."""
+
+from __future__ import annotations
+
+from typing import Any
+
+from pydantic import ValidationError
+
+from personal_agent.agents.financial.orchestrator import handoff
+from personal_agent.agents.financial.orchestrator.graph import (
+    CAPABILITY_ID,
+    BudgetExhausted,
+    GraphState,
+    PlanningFailed,
+    Run,
+    build_graph,
+)
+from personal_agent.agents.financial.orchestrator.models import (
+    ClarificationPayload,
+    OrchestratorData,
+    OrchestratorOutput,
+    OrchestratorState,
+    ProductStatus,
+    max_safety,
+)
+from personal_agent.agents.financial.orchestrator.observability import Observer, client_from_env
+from personal_agent.agents.financial.orchestrator.registry import DEFAULT_RUNNERS, Runner
+from personal_agent.contracts.agent import AgentResult, AgentStatus, ClarificationRequest, Usage
+from personal_agent.contracts.errors import ErrorCode, Issue
+from personal_agent.contracts.trace import EventType
+from personal_agent.runtime.context.budget import BudgetExhausted as RuntimeBudgetExhausted
+from personal_agent.runtime.context.execution_context import ExecutionContext
+
+STATE_KEY = "orchestrator_state"
+RECURSION_LIMIT = 60
+CHITCHAT_REPLY = (
+    "我是你的金融助手，可以帮你记账和统计收支、做财务健康诊断、生成预算、测算储蓄和贷款、"
+    "做风险测评和大类资产配置、识别诈骗风险，以及查询主要市场行情和估值。有什么想算的可以直接告诉我。"
+)
+OUT_OF_SCOPE_REPLY = "这个问题超出了金融助手目前能处理的范围，我暂时没法回答，也不会编造答案。"
+
+STATUS_MAP = {
+    ProductStatus.SUCCESS: AgentStatus.SUCCESS,
+    ProductStatus.NEED_INFO: AgentStatus.NEEDS_INPUT,
+    ProductStatus.SAFETY_CONFIRM: AgentStatus.NEEDS_INPUT,
+    ProductStatus.FAIL: AgentStatus.FAILED,
+}
+
+
+def _sum_usage(usages: list[Usage]) -> Usage:
+    return Usage(
+        input_tokens=sum(u.input_tokens for u in usages),
+        output_tokens=sum(u.output_tokens for u in usages),
+        cost_usd=sum(u.cost_usd for u in usages),
+        model_calls=sum(u.model_calls for u in usages),
+        tool_calls=sum(u.tool_calls for u in usages),
+        latency_s=sum(u.latency_s for u in usages),
+    )
+
+
+def _goal_text(request: Any) -> str:
+    parts = [part.text for part in request.inputs if getattr(part, "kind", None) == "text"]
+    return "\n".join([request.goal, *parts]) if parts else request.goal
+
+
+def _load_state(request: Any) -> OrchestratorState:
+    raw = request.constraints.get(STATE_KEY)
+    return OrchestratorState.model_validate(raw) if isinstance(raw, dict) else OrchestratorState()
+
+
+def _failure(ctx: ExecutionContext, code: ErrorCode, message: str, *, status: AgentStatus, usage: Usage) -> AgentResult:
+    return AgentResult(
+        status=status,
+        summary=message,
+        issues=[Issue(code=code, message=message, retryable=False)],
+        usage=usage,
+        trace_id=ctx.request.trace_id,
+    )
+
+
+def _build_output(final: GraphState, context: dict[str, Any], notes: list[str]) -> OrchestratorOutput:
+    todos, steps = final.get("todos", []), final.get("steps", [])
+    outcome = final.get("outcome")
+    data = OrchestratorData(
+        todos=todos, steps=steps, reply_kind=final.get("reply_kind"), state=OrchestratorState(todos=todos, context=context)
+    )
+    data.notes = notes
+    if outcome == "direct":
+        chitchat = final.get("reply_kind") == "chitchat"
+        return OrchestratorOutput(
+            status=ProductStatus.SUCCESS if chitchat else ProductStatus.FAIL,
+            safety_level="L0",
+            sub_function="none",
+            data=data,
+            explanation=CHITCHAT_REPLY if chitchat else OUT_OF_SCOPE_REPLY,
+        )
+    if not steps:
+        return OrchestratorOutput(
+            status=ProductStatus.FAIL, safety_level="L0", sub_function="none", data=data, explanation=OUT_OF_SCOPE_REPLY
+        )
+    path = "→".join(s.sub_function or s.capability for s in steps)
+    safety = max_safety([s.safety_level for s in steps])
+    last = steps[-1]
+    blocked = next((t for t in todos if t.status == "blocked"), None)
+    if outcome == "need_info" and blocked is not None:
+        last = next((s for s in reversed(steps) if s.todo_id == blocked.id), last)
+    if outcome in ("need_info", "safety_confirm"):
+        explanation = last.explanation if outcome == "safety_confirm" else "\n\n".join(
+            s.explanation for s in steps if s.explanation
+        )
+        clarification = ClarificationPayload.model_validate(last.clarification) if last.clarification else None
+        return OrchestratorOutput(
+            status=ProductStatus(outcome),
+            safety_level=safety,
+            sub_function=path,
+            data=data,
+            explanation=explanation,
+            clarification=clarification,
+        )
+    if final.get("summary_fallback"):
+        data.notes.append("汇总结论使用了确定性模板。")
+    bodies = [s.explanation for s in steps if s.explanation]
+    explanation = "\n\n".join([final["summary"], *bodies] if final.get("summary") else bodies)
+    status = ProductStatus.SUCCESS if any(s.status == ProductStatus.SUCCESS for s in steps) else ProductStatus.FAIL
+    return OrchestratorOutput(status=status, safety_level=safety, sub_function=path, data=data, explanation=explanation)
+
+
+async def _run(ctx: ExecutionContext, run: Run, state: OrchestratorState) -> AgentResult:
+    request = ctx.request
+    async with run.span("parse") as span:
+        run.evidence.append(span)
+        run.media_parts = [p for p in request.inputs if getattr(p, "kind", None) == "media"]
+        run.emit(
+            EventType.INTENT_PARSED,
+            {"screenshots": len(run.media_parts), "resumable": len([t for t in state.todos if t.status == "blocked"])},
+            "parse",
+        )
+    async with run.span("retrieve") as span:
+        run.evidence.append(span)
+        context = handoff.initial_context(request.constraints, state.context)
+        run.emit("context_loaded", {"keys": sorted(context)}, "retrieve")
+
+    final: GraphState = await build_graph(run).ainvoke(
+        {"todos": [], "steps": [], "context": context, "reflections": 0}, config={"recursion_limit": RECURSION_LIMIT}
+    )
+    if final.get("outcome") == "blocked":
+        raise BudgetExhausted
+    notes = [f"主干提示：{issue}" for issue in run.issues]
+    output = _build_output(final, context, notes)
+    clarification = output.clarification
+    result = AgentResult(
+        status=STATUS_MAP[output.status],
+        structured_output=output.model_dump(mode="json"),
+        summary=output.explanation,
+        evidence_refs=list(dict.fromkeys(run.evidence)),
+        clarification=(
+            ClarificationRequest(
+                question=clarification.question,
+                missing_fields=clarification.missing_fields,
+                options=clarification.options,
+                resume_token=request.invocation_id,
+            )
+            if clarification
+            else None
+        ),
+        usage=_sum_usage(run.usages),
+        trace_id=request.trace_id,
+    )
+    run.observer.finish(
+        {"status": output.status.value, "safety_level": output.safety_level, "path": output.sub_function}
+    )
+    return result
+
+
+async def run_orchestrator(
+    ctx: ExecutionContext, *, runners: dict[str, Runner] | None = None, langfuse_client: Any | None = None
+) -> AgentResult:
+    request = ctx.request
+    observer = Observer(langfuse_client if langfuse_client is not None else client_from_env())
+    observer.begin("financial.orchestrator", {"task_id": request.task_id, "trace_id": request.trace_id})
+    run = Run(ctx=ctx, runners=runners or DEFAULT_RUNNERS, observer=observer, goal=_goal_text(request), prior_todos=[])
+    async with ctx.tracer.span("financial.orchestrator", agent_id="financial", capability_id=CAPABILITY_ID):
+        ctx.tracer.emit(
+            EventType.AGENT_STARTED,
+            {"capability_id": request.capability_id},
+            agent_id="financial",
+            capability_id=CAPABILITY_ID,
+            task_id=request.task_id,
+        )
+        try:
+            state = _load_state(request)
+            run.prior_todos = state.todos
+            result = await _run(ctx, run, state)
+        except (BudgetExhausted, RuntimeBudgetExhausted):
+            result = _failure(
+                ctx, ErrorCode.BUDGET_EXHAUSTED, "model budget exhausted", status=AgentStatus.BLOCKED, usage=_sum_usage(run.usages)
+            )
+        except PlanningFailed as exc:
+            result = _failure(ctx, ErrorCode.INTERNAL, f"planning failed: {exc}", status=AgentStatus.FAILED, usage=_sum_usage(run.usages))
+        except ValidationError:
+            result = _failure(
+                ctx, ErrorCode.INVALID_REQUEST, "invalid orchestrator state", status=AgentStatus.FAILED, usage=_sum_usage(run.usages)
+            )
+        except Exception as exc:  # noqa: BLE001 - map runtime failures to AgentResult
+            result = _failure(
+                ctx,
+                ErrorCode.MODEL_API_ERROR,
+                f"model call failed: {type(exc).__name__}",
+                status=AgentStatus.FAILED,
+                usage=_sum_usage(run.usages),
+            )
+        if result.structured_output is None:
+            observer.finish({"status": result.status.value, "issues": [str(i.code) for i in result.issues]})
+        ctx.tracer.emit(
+            EventType.AGENT_FINISHED,
+            {"status": result.status.value, "issues": [str(i.code) for i in result.issues]},
+            agent_id="financial",
+            capability_id=CAPABILITY_ID,
+            task_id=request.task_id,
+        )
+        return result
+

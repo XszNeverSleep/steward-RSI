@@ -1,0 +1,132 @@
+"""Deterministic data handoff between atomic capabilities (no LLM copies numbers)."""
+
+from __future__ import annotations
+
+from typing import Any
+
+from personal_agent.agents.financial.orchestrator.registry import ATOMIC, AtomicCapability
+
+FINANCIAL_KEY = "financial_state"
+LEDGER_KEY = "ledger"
+ASSESSMENT_KEY = "risk_assessment"
+VALUATION_KEY = "valuation_label"
+TODAY_KEY = "today"
+# Keys a caller may seed directly; capability states are added from ATOMIC.
+CONTEXT_KEYS = (
+    TODAY_KEY,
+    LEDGER_KEY,
+    ASSESSMENT_KEY,
+    VALUATION_KEY,
+    *dict.fromkeys(c.state_key for c in ATOMIC.values()),
+)
+FINANCIAL_FIELDS = ("monthly_income", "monthly_expense", "monthly_debt_payment", "liquid_savings")
+VALUATION_PREFERRED = "csi300"
+WEAK_FEASIBILITY = ("infeasible", "tight")
+
+
+def initial_context(constraints: dict[str, Any], prior: dict[str, Any]) -> dict[str, Any]:
+    context = dict(prior)
+    for key in CONTEXT_KEYS:
+        if constraints.get(key) is not None:
+            context[key] = constraints[key]
+    return context
+
+
+def build_constraints(context: dict[str, Any]) -> dict[str, Any]:
+    return {key: value for key, value in context.items() if value is not None}
+
+
+def _merge_financial(context: dict[str, Any], values: dict[str, Any], *, overwrite: bool) -> None:
+    current = dict(context.get(FINANCIAL_KEY) or {})
+    for key in FINANCIAL_FIELDS:
+        value = values.get(key)
+        if not isinstance(value, int | float) or value < 0:
+            continue
+        if overwrite or current.get(key) is None:
+            current[key] = value
+    if current:
+        context[FINANCIAL_KEY] = current
+
+
+def _valuation_label(rows: list[dict[str, Any]]) -> str | None:
+    if not rows:
+        return None
+    preferred = next((r for r in rows if r.get("id") == VALUATION_PREFERRED), rows[0])
+    return preferred.get("label")
+
+
+def has_result(cap: AtomicCapability, output: dict[str, Any] | None) -> bool:
+    """Whether a step computed anything usable (even if it still asks for more info)."""
+    data = (output or {}).get("data") or {}
+    match cap.code:
+        case "F1":
+            return bool((data.get("stats") or {}).get("has_data") or data.get("changes"))
+        case "F2":
+            metrics = (data.get("metrics") or {}).values()
+            return any(m.get("value") is not None or m.get("value_range") for m in metrics)
+        case "F3":
+            return data.get("budget") is not None
+        case "F4":
+            return any(data.get(k) is not None for k in ("savings", "loan", "life_event"))
+        case "F5":
+            return data.get("assessment") is not None or data.get("allocation") is not None
+        case "F6":
+            return data.get("risk_level") is not None
+        case _:
+            return any(data.get(k) for k in ("returns", "drawdowns", "latest", "valuations"))
+
+
+def absorb(context: dict[str, Any], cap: AtomicCapability, output: dict[str, Any] | None) -> list[str]:
+    """Update the shared context from one capability's output; return observation signals."""
+    if not output:
+        return ["failed"]
+    data = output.get("data") or {}
+    signals: list[str] = []
+    if output.get("status") == "fail":
+        signals.append("failed")
+    if isinstance(data.get("state"), dict):
+        context[cap.state_key] = data["state"]
+    handoff = data.get("handoff")
+    if isinstance(handoff, str) and handoff in ATOMIC:
+        signals.append(f"handoff:{handoff}")
+
+    if cap.code == "F1":
+        if isinstance(data.get(LEDGER_KEY), dict):
+            context[LEDGER_KEY] = data[LEDGER_KEY]
+        stats = data.get("stats") or {}
+        if stats.get("has_data"):
+            _merge_financial(
+                context,
+                {"monthly_income": stats.get("income") or None, "monthly_expense": stats.get("expense") or None},
+                overwrite=True,
+            )
+    elif cap.code == "F2":
+        for key, metric in (data.get("metrics") or {}).items():
+            if isinstance(metric, dict) and metric.get("rating") == "risk":
+                signals.append(f"risk:{key}")
+    elif cap.code == "F4":
+        if isinstance(data.get("financial_context"), dict):
+            _merge_financial(context, data["financial_context"], overwrite=False)
+        state = data.get("state") or {}
+        _merge_financial(context, state.get("financial") or {}, overwrite=True)
+        existing = (state.get("savings") or {}).get("existing_savings")
+        _merge_financial(context, {"liquid_savings": existing}, overwrite=True)
+        # A planned loan's payment feeds F2's after-loan debt-to-income ratio.
+        payment = (((data.get("loan") or {}).get("methods") or {}).get("equal_payment") or {}).get("monthly_payment")
+        _merge_financial(context, {"monthly_debt_payment": payment}, overwrite=False)
+        savings = data.get("savings") or {}
+        if savings.get("feasibility") in WEAK_FEASIBILITY:
+            signals.append(f"savings_{savings['feasibility']}")
+        if isinstance(handoff, dict) and handoff.get("feasibility") in WEAK_FEASIBILITY:
+            signals.append(f"cashflow_{handoff['feasibility']}")
+    elif cap.code == "F5":
+        assessment = (data.get("state") or {}).get("assessment")
+        if isinstance(assessment, dict):
+            context[ASSESSMENT_KEY] = assessment
+    elif cap.code == "F7":
+        label = _valuation_label(data.get("valuations") or [])
+        if label is not None:
+            context[VALUATION_KEY] = label
+        if any(u.get("reason") == "no_data" for u in data.get("unsupported") or []):
+            signals.append("market_no_data")
+    return signals

@@ -45,6 +45,11 @@
     "add_values": {},
     "clear_values": []
   },
+  "home": {
+    "set_values": {},
+    "add_values": {},
+    "clear_values": []
+  },
   "unsupported_events": [],
   "safety_flags": [],
   "media_confirmation": null,
@@ -61,6 +66,8 @@
 **life_event**：`event`、`target`、`target_age`、`current_child_age`、`child_count`、`city_tier`、`city_name`、`inflation_rate_percent`、`overseas_stage`、`stage_label`、`prep_years`、`unsupported_events`
 
 **financial**：`monthly_income`、`monthly_expense`、`monthly_debt_payment`、`monthly_surplus`、`liquid_savings`
+
+**home**：`total_price`、`area_sqm`、`unit_price`、`down_payment_ratio_percent`、`down_payment_amount`
 
 不要输出白名单外的字段。不要输出计算结果。
 
@@ -120,6 +127,18 @@
 - “减少月供/缩短期限/一次结清” → `prepayment_modes`
 - 0 利率但收手续费 → `up_front_fee`
 - “月供占结余多少/能不能承担” → `wants_feasibility: true`
+
+## 买房（home）
+
+用户说的是**要买的房子**（房价、面积、单价、首付比例）时，填 `home`，**不要自己算首付、首付缺口或贷款金额**，Python 会算；`sub_functions` 给 `["F4.1","F4.2"]`，`handoff:"savings_to_loan"`。
+
+- 房屋总价 → `total_price`；只给面积和单价 → `area_sqm` + `unit_price`（“1w 每平米” → `unit_price: 10000`）
+- 首付三成 / 30% → `down_payment_ratio_percent: 30`；直接说首付金额（“首付 90 万”）→ `down_payment_amount: 900000`
+- 现在有多少存款 → `savings.existing_savings`；没有存款 → `savings.existing_savings: 0`
+- 几年内买 → `savings.horizon_years`
+- 月收入、月支出 → `financial.monthly_income`、`financial.monthly_expense`（到手收入优先，税前月薪写进 `notes`）
+- 用户自己给了贷款金额、年限、利率时才填 `loan`；没给就不填，Python 会按默认假设处理。
+- 已经明确给出“首付目标金额”而不是房价时（如“3 年后要付 90 万首付”），仍按 F4.1 的 `target_amount` 处理，不填 `home`。
 
 ## 还款截图
 
@@ -238,6 +257,15 @@
 
 输入：“我想算算结婚要花多少钱”
 输出 life_event: `{"event":"marriage"}`，`unsupported_events:["结婚"]`，`safety_flags:["unsupported"]`。
+
+输入：“想买 300 万的房，首付三成，现在有 30 万存款，月入 3 万，3 年内能买吗？”
+输出 `intent:"mixed"`，`sub_functions:["F4.1","F4.2"]`，`handoff:"savings_to_loan"`，home `{"total_price":3000000,"down_payment_ratio_percent":30}`，savings `{"existing_savings":300000,"horizon_years":3,"wants_feasibility":true}`，financial `{"monthly_income":30000}`。
+
+输入：“每月到手 1.4w，想买 100 平米左右的房子，房价 1w 每平米，帮我规划”
+输出 `intent:"mixed"`，`sub_functions:["F4.1","F4.2"]`，`handoff:"savings_to_loan"`，home `{"area_sqm":100,"unit_price":10000}`，financial `{"monthly_income":14000}`。
+
+输入（上一轮是买房规划）：“存款 20 万，月支出 6000”
+输出 savings `{"existing_savings":200000}`，financial `{"monthly_expense":6000}`。
 
 输入：“3 年后要付 90 万首付，现在有 30 万，另外想知道贷 210 万（30 年、3%）月供多少”
 输出 `intent:"mixed"`，`sub_functions:["F4.1","F4.2"]`，`handoff:"savings_to_loan"`，savings `{"target_amount":900000,"horizon_years":3,"existing_savings":300000}`，loan `{"principal":2100000,"term_years":30,"annual_rate_percent":3,"loan_type":"mortgage"}`。

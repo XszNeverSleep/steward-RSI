@@ -8,6 +8,7 @@ from personal_agent.agents.financial.diagnosis.service import run_health_diagnos
 from personal_agent.agents.financial.fraud.service import run_fraud
 from personal_agent.agents.financial.ledger.service import run_ledger
 from personal_agent.agents.financial.market.service import run_market
+from personal_agent.agents.financial.orchestrator.service import run_orchestrator
 from personal_agent.agents.financial.planning.service import run_planning_calculator
 from personal_agent.contracts.agent import AgentResult
 from personal_agent.contracts.capability import CapabilitySpec, StageSpec
@@ -53,6 +54,8 @@ class FinancialAgent:
         return _load_stages(self.package_dir, self.agent_id)
 
     async def run(self, ctx: ExecutionContext) -> AgentResult:
+        if ctx.request.capability_id in (None, "financial.orchestrator"):
+            return await run_orchestrator(ctx)
         if ctx.request.capability_id == "financial.planning_calculator":
             return await run_planning_calculator(ctx)
         if ctx.request.capability_id == "financial.risk_allocation":

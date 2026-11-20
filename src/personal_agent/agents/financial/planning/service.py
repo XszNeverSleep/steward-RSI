@@ -64,6 +64,7 @@ from personal_agent.agents.financial.planning.state import (
     clarification_question,
     decide_safety,
     decide_status,
+    derive_home,
     merge_extraction,
     missing_fields,
     route_sub_functions,
@@ -1056,6 +1057,42 @@ def _handoff_block(data: PlanningData) -> FactBlock | None:
     )
 
 
+HOME_DEFAULT_TEXT = {
+    "down_payment_ratio": "首付比例按三成",
+    "annual_rate": "房贷年利率按 3%",
+    "term_months": "贷款期限按 30 年",
+    "monthly_deposit": "每月结余全部用于首付储蓄",
+}
+
+
+def _home_block(data: PlanningData) -> FactBlock | None:
+    home = data.home
+    if home is None:
+        return None
+    ratio_percent = home.down_payment_ratio * 100
+    numbers = [
+        _number("home_price", "房屋总价", home.total_price, "元", f"{home.total_price:.2f}"),
+        _number("down_payment_ratio", "首付比例", ratio_percent, "%", f"{ratio_percent:g}%"),
+        _number("down_payment", "首付金额", home.down_payment, "元", f"{home.down_payment:.2f}"),
+        _number("existing_savings_home", "现有存款", home.existing_savings, "元", f"{home.existing_savings:.2f}", must=False),
+        _number("down_payment_gap", "首付缺口", home.down_payment_gap, "元", f"{home.down_payment_gap:.2f}"),
+        _number("loan_principal", "贷款金额", home.loan_principal, "元", f"{home.loan_principal:.2f}"),
+    ]
+    lines = [
+        "首付金额 = 总价 × 首付比例；贷款金额 = 总价 − 首付；首付缺口 = 首付 − 现有存款，缺口部分按 2% 稳健档月存测算。",
+        "契税、维修基金、中介费、装修等费用未计入；交完首付后需要重新留出应急金。",
+    ]
+    if home.defaults:
+        lines.append(
+            "以下参数用户未提供，按默认假设测算（以银行审批为准，可告诉我实际数字重新算）："
+            + "；".join(HOME_DEFAULT_TEXT[item] for item in home.defaults)
+            + "。"
+        )
+    if home.down_payment_gap == 0:
+        lines.append("现有存款已经够付首付，不需要额外储蓄。")
+    return FactBlock(key="home", title="买房首付与贷款", numbers=numbers, lines=lines)
+
+
 def _rate_check_block(data: PlanningData) -> FactBlock | None:
     loan = data.state.loan
     rate = loan.annual_rate
@@ -1246,8 +1283,16 @@ def _build_facts(
     rate_check = _rate_check_block(data)
     if rate_check is not None:
         blocks.append(rate_check)
+    home = _home_block(data)
+    if home is not None:
+        blocks.append(home)
+        required_phrases.append("未计入")
     if data.savings is not None:
-        blocks.append(_savings_block(data.savings))
+        savings_block = _savings_block(data.savings)
+        if data.home is not None and data.savings.mode == "solve_horizon":
+            # Saving the whole surplus: the answer is the month count, not a feasibility verdict.
+            savings_block.feasibility = None
+        blocks.append(savings_block)
         required_phrases.extend(_savings_required_phrases(data.savings))
     if data.loan is not None:
         blocks.append(_loan_block(data.loan))
@@ -1289,6 +1334,9 @@ def _build_facts(
             "missing_cash",
             "present_total",
             "education_target",
+            "down_payment",
+            "down_payment_gap",
+            "loan_principal",
         }
         for block in blocks:
             for number in block.numbers:
@@ -1533,8 +1581,14 @@ async def _run_f4(
         "execute", agent_id="financial", capability_id=CAPABILITY_ID, stage="financial.execute"
     ) as execute_span:
         evidence.append(execute_span)
-        data = _execute_plan(state, sub_functions, financial, extraction)
-        data, state = data
+        calc_state, home_plan = derive_home(state, financial)
+        if home_plan is not None and home_plan.down_payment_gap == 0 and SubFunction.F41 in sub_functions:
+            sub_functions.remove(SubFunction.F41)
+        data, calc_state = _execute_plan(calc_state, sub_functions, financial, extraction)
+        # Derived home values are recomputed each turn; persist only what the user said.
+        state = state.model_copy(update={"prior": calc_state.prior})
+        data.state = state
+        data.home = home_plan
         if media_refs and not candidates:
             data.notes.append(
                 "截图中未识别到贷款参数，可以重新截图，或直接告诉我贷款金额、期限和年利率。"
@@ -1558,7 +1612,7 @@ async def _run_f4(
         "reflect", agent_id="financial", capability_id=CAPABILITY_ID, stage="financial.reflect"
     ) as reflect_span:
         evidence.append(reflect_span)
-        missing = missing_fields(state, sub_functions, extraction, financial)
+        missing = missing_fields(calc_state, sub_functions, extraction, financial)
         forced_status, safety_level = decide_safety(state, extraction)
         status = decide_status(
             state, extraction, data, missing, forced_status, safety_level

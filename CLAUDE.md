@@ -85,11 +85,12 @@ contracts
 | F4 财务规划计算器 | ✅ 已实现 | `agents/financial/planning/`；测试 `tests/regression/financial/test_f4_planning_calculator.py`；含还款截图（M0） |
 | F5 风险测评与资产配置 | ✅ 已实现 | `agents/financial/allocation/`；测试 `tests/regression/financial/test_f5_risk_allocation.py`；问卷题库/分档待产品确认 |
 | F6 诈骗风险识别 | ✅ 已实现 | `agents/financial/fraud/`；测试 `tests/regression/financial/test_f6_fraud.py`；话术规则库 `fraud/rules.yaml` 为工程补齐版，待产品确认 |
+| 主干（编排） | ✅ 已实现 | `agents/financial/orchestrator/`（LangGraph Plan & Execute + ReAct，可选 LangFuse）；测试 `tests/regression/financial/test_financial_agent.py`；langgraph / langfuse 依赖在本地 `shared/orchestrator-deps`（未推送），fin 分支未提交 |
 | F7 市场行情与估值 | ✅ 已实现 | `agents/financial/market/` + `tools/market.py`；测试 `tests/regression/financial/test_f7_market.py`；akshare 依赖已随 F1–F7 一起提交在 `fin/sub-agent`；`shared/akshare-dep` 暂不推送 |
 
 每完成一个能力，更新这张表、`agents/financial/README.md`、capability YAML 的 `test_ids` 和 `stages.yaml` 的 `test_ids`。
 
-**最近完成（2026-11-19）**：F7 市场行情与估值（金融侧 F1–F7 全部完成）。全量确定性测试 630 条通过；`ruff` / `lint-imports` 通过；F7 live（真实 AKShare + 15 条训练集用例）通过。
+**最近完成（2026-11-20）**：金融 Agent 主干（`capability_id` 为空时的默认入口）。全量确定性测试通过；主干 live（C1-02 / C2-01 / C5-01 / C6-02 / C7-01 / C8-01 / 闲聊 + C3-02 两轮续跑）通过。F1–F7 于 2026-11-19 完成。
 
 ## 通用原则：用户输入不用正则
 
@@ -151,6 +152,15 @@ contracts
 - 标的目录 `market/catalog.yaml` 渲染进抽取 prompt，模型只输出 id / 分组 / 国家名；只收录实测能取到数据的标的。东方财富接口限流，全部走新浪 / 外汇局 / 上金所 / 乐咕乐股。
 - akshare 依赖（`pyproject.toml` / `uv.lock`）与 F1–F7 合并为一个提交，在 `fin/sub-agent` 上；`shared/akshare-dep`（worktree `../steward-RSI-akshare`）按用户要求暂不推送、不开 PR。
 - F7 的 held-out 族是 F7-07 / F7-08 / F7-10（及 C7-01-D5、C7-02-D5）；治理测试只检查这些族的特征短语（“抄底”“止盈”“比特币”等），不要把训练集通用说法放进去。
+
+## 主干的实现经验
+
+- 原子能力当函数用：主干只调 `run_*(ctx)`，不改原子能力代码；子上下文用 `dataclasses.replace(ctx, request=…)`。
+- 数据衔接全部在 `orchestrator/handoff.py` 里确定性完成，LLM 只写子指令，不搬数字。
+- `capability_id=None` 现在进主干（以前默认 F2）；各能力测试里的 dispatch 用例已改成显式 `financial.health_diagnosis`。
+- 规划器给每步标 `core`（直接回答用户问题的步骤）。缺信息时由复盘决定继续还是追问；结束时核心步骤仍缺信息就整体 `need_info`（C3-02），只有辅助步骤缺信息仍是 `success`（C5-01 的 F2 缺收入不影响配置）。不要用“这一步有没有算出结果”做硬规则——C5-01 会被误拦。续跑时把用户补充追加到所有未完成步骤的子指令后，不能替换原子指令（否则会丢原始条件）。
+- C3 买房：F4 用 `home` 段把房价换算成首付缺口和贷款（C3 口径：现有存款不增值；默认三成 / 30 年 / 3%）；F4 月供经 handoff 写进 F2 的 `monthly_debt_payment`。最后一步是辅助步骤且只缺信息时仍是 success。
+- 测试用 `RoutingModel` 按 system prompt 首行路由所有 LLM 调用（主干 + 原子能力），可以真实串联原子能力。
 
 ## 添加一个能力的流程
 

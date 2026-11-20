@@ -634,7 +634,7 @@ async def test_agent_dispatch_keeps_f2(request_factory, ctx_factory, model_facto
         ],
         raise_on="explain",
     )
-    result = await _run(ctx_factory(request_factory("月入 1.5 万，每月花 1 万，存款 3 万", capability_id=None), model=model))
+    result = await _run(ctx_factory(request_factory("月入 1.5 万，每月花 1 万，存款 3 万", capability_id="financial.health_diagnosis"), model=model))
     assert result.structured_output["sub_function"] == "F2"
 
 
