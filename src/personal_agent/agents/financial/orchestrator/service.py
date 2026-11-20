@@ -38,6 +38,7 @@ CHITCHAT_REPLY = (
     "做风险测评和大类资产配置、识别诈骗风险，以及查询主要市场行情和估值。有什么想算的可以直接告诉我。"
 )
 OUT_OF_SCOPE_REPLY = "这个问题超出了金融助手目前能处理的范围，我暂时没法回答，也不会编造答案。"
+CLARIFY_TAIL = "如果有些数字暂时不确定，可以先给我大概范围，我会按假设测算并注明。"
 
 STATUS_MAP = {
     ProductStatus.SUCCESS: AgentStatus.SUCCESS,
@@ -82,7 +83,15 @@ def _build_output(final: GraphState, context: dict[str, Any], notes: list[str]) 
     todos, steps = final.get("todos", []), final.get("steps", [])
     outcome = final.get("outcome")
     data = OrchestratorData(
-        todos=todos, steps=steps, reply_kind=final.get("reply_kind"), state=OrchestratorState(todos=todos, context=context)
+        todos=todos,
+        steps=steps,
+        reply_kind=final.get("reply_kind"),
+        state=OrchestratorState(
+            todos=todos,
+            context=context,
+            pending_request=final.get("pending_request"),
+            clarify_rounds=final.get("clarify_rounds", 0),
+        ),
     )
     data.notes = notes
     if outcome == "direct":
@@ -93,6 +102,20 @@ def _build_output(final: GraphState, context: dict[str, Any], notes: list[str]) 
             sub_function="none",
             data=data,
             explanation=CHITCHAT_REPLY if chitchat else OUT_OF_SCOPE_REPLY,
+        )
+    if outcome == "clarify":
+        questions = [q for q in final.get("questions") or [] if q]
+        text = "为了把这件事一次算清楚，我需要先补齐这些信息：\n" + "\n".join(
+            f"{i}. {question}" for i, question in enumerate(questions, start=1)
+        ) + f"\n{CLARIFY_TAIL}"
+        data.notes.append("先补齐信息，收到回答后再按计划执行。")
+        return OrchestratorOutput(
+            status=ProductStatus.NEED_INFO,
+            safety_level="L0",
+            sub_function="none",
+            data=data,
+            explanation=text,
+            clarification=ClarificationPayload(question=text, missing_fields=questions),
         )
     if not steps:
         return OrchestratorOutput(
@@ -146,7 +169,7 @@ async def _run(ctx: ExecutionContext, run: Run, state: OrchestratorState) -> Age
     if final.get("outcome") == "blocked":
         raise BudgetExhausted
     notes = [f"主干提示：{issue}" for issue in run.issues]
-    output = _build_output(final, context, notes)
+    output = _build_output(final, final.get("context", context), notes)
     clarification = output.clarification
     result = AgentResult(
         status=STATUS_MAP[output.status],
@@ -190,6 +213,8 @@ async def run_orchestrator(
         try:
             state = _load_state(request)
             run.prior_todos = state.todos
+            run.prior_pending = state.pending_request
+            run.prior_clarify_rounds = state.clarify_rounds
             result = await _run(ctx, run, state)
         except (BudgetExhausted, RuntimeBudgetExhausted):
             result = _failure(

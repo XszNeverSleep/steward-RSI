@@ -222,6 +222,9 @@ function onTraceItem(item) {
       card("span", `模型调用 · ${esc(p.purpose)} <span class="muted">${esc((p.prompt_sha256 || "").slice(0, 8))}</span>`);
     } else if (item.event_type === "model_response") {
       card("span", `模型返回 · ${esc(p.purpose)} <span class="muted">${esc(p.model || "")} · ${esc(p.input_tokens ?? 0)}+${esc(p.output_tokens ?? 0)} tok · ${Math.round(p.latency_s ?? 0)}s</span>`);
+    } else if (item.event_type === "tool_call" || item.event_type === "tool_retry" || item.event_type === "tool_result") {
+      const cls = item.event_type === "tool_result" && p.status === "failed" ? "error" : "span";
+      card(cls, `工具 · ${esc(p.tool)} <span class="muted">第 ${esc(p.attempt)} 次 · ${esc(p.status || item.event_type)}${p.error ? " · " + esc(p.error) : ""}${p.latency_ms ? " · " + esc(p.latency_ms) + " ms" : ""}${p.backoff_s ? " · 退避 " + esc(p.backoff_s) + "s" : ""}</span>`);
     } else if (item.event_type === "clarification_requested") {
       card("plan", `<b>向用户追问</b> <span class="muted">${esc((p.missing_fields || []).join("、"))}</span>`);
     } else if (item.event_type === "step_finished") {
@@ -284,7 +287,8 @@ function renderFinal(final) {
   card("final", `<div class="head"><b>本轮结果</b>${statusBadge(product.status)}${safetyBadge(product.safety_level)}
       ${product.sub_function ? `<span class="path">${esc(product.sub_function)}</span>` : ""}
       <span class="muted">${esc(final.agent_status)} · ${esc(final.latency_ms)} ms ·
-      ${esc((final.usage || {}).input_tokens ?? 0)}+${esc((final.usage || {}).output_tokens ?? 0)} tok</span></div>
+      ${esc((final.usage || {}).input_tokens ?? 0)}+${esc((final.usage || {}).output_tokens ?? 0)} tok ·
+      工具 ${esc((final.tool_stats || {}).calls ?? 0)} 次 / 重试 ${esc((final.tool_stats || {}).retries ?? 0)} 次</span></div>
     ${data.todos && data.todos.length ? `<div class="muted">计划</div>${todoList(data.todos)}` : ""}
     ${tiles}
     ${(data.notes || []).length ? `<div class="muted">备注：${esc((data.notes || []).join("；"))}</div>` : ""}
@@ -305,7 +309,8 @@ async function health() {
     const res = await fetch("/api/health");
     const data = await res.json();
     $("conn").className = "dot ok";
-    $("connText").textContent = data.has_key ? "服务正常" : "缺少 TOKENLINK_API_KEY";
+    $("connText").textContent = (data.has_key ? "服务正常" : "缺少 TOKENLINK_API_KEY") +
+      (data.tool_attempts ? ` · 工具重试 ${data.tool_attempts} 次 / 每轮 ${data.max_tool_calls} 次` : "");
     const select = $("capability");
     select.innerHTML = `<option value="">自动（主干）</option>` +
       (data.capabilities || []).map((c) => {

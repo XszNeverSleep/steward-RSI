@@ -13,7 +13,6 @@ import pytest
 from personal_agent.agents.financial.devtools.budget import SimpleBudget
 from personal_agent.agents.financial.devtools.runtime import ChatTurn, DevRuntime, build_media_parts
 from personal_agent.agents.financial.devtools.server import make_server
-from personal_agent.agents.financial.devtools.tools import LocalToolExecutor
 from personal_agent.agents.financial.devtools.tracer import StreamingTracer
 from personal_agent.contracts.agent import AgentResult, AgentStatus, Budget, Usage
 from personal_agent.runtime.media.errors import ModalityUnsupportedError
@@ -99,21 +98,6 @@ def test_tracer_is_thread_safe():
         thread.join()
     span_ids = [i["span_id"] for i in items if i["type"] == "span" and i["phase"] == "start"]
     assert len(span_ids) == len(set(span_ids)) == 20
-
-
-async def test_tool_executor_success_and_failures():
-    executor = LocalToolExecutor({"demo.ok": lambda x: {"value": x}, "demo.boom": _boom})
-    ok = await executor.call("demo.ok", {"x": 3})
-    assert ok.ok and ok.output == {"value": 3}
-    bad = await executor.call("demo.boom", {})
-    assert not bad.ok and bad.issue.code == "tool_execution_failed"
-    unknown = await executor.call("demo.missing", {})
-    assert not unknown.ok and unknown.issue.code == "tool_not_permitted"
-    assert executor.calls == [("demo.ok", {"x": 3}), ("demo.boom", {}), ("demo.missing", {})]
-
-
-def _boom() -> None:
-    raise RuntimeError("boom")
 
 
 def test_build_media_parts_stores_and_grants():
@@ -272,3 +256,21 @@ def test_http_rejects_bad_requests():
         server.shutdown()
         server.server_close()
         thread.join(timeout=5)
+
+
+def test_tracer_stamps_span_ids_on_events():
+    items: list[dict] = []
+    tracer = StreamingTracer(items.append)
+
+    async def run() -> None:
+        async with tracer.span("execute"):
+            tracer.emit("tool_call", {"tool": "demo"})
+            async with tracer.span("inner"):
+                tracer.emit("tool_result", {"tool": "demo"})
+        tracer.emit("outside")
+
+    asyncio.run(run())
+    calls = [i for i in items if i["type"] == "event"]
+    assert calls[0]["span_id"] == "s1" and "parent_span_id" not in calls[0]
+    assert calls[1]["span_id"] == "s2" and calls[1]["parent_span_id"] == "s1"
+    assert "span_id" not in calls[2]

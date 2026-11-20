@@ -129,9 +129,16 @@ class Handler(BaseHTTPRequestHandler):
         if path in ("/", "/index.html"):
             return self._static()
         if path == "/api/health":
+            tools = self.app.runtime.tools
             return self._send_json(
                 HTTPStatus.OK,
-                {"ok": True, "has_key": bool(ensure_api_key()), "capabilities": self._capability_list()},
+                {
+                    "ok": True,
+                    "has_key": bool(ensure_api_key()),
+                    "capabilities": self._capability_list(),
+                    "tool_attempts": tools.max_attempts,
+                    "max_tool_calls": tools.max_calls,
+                },
             )
         if path.startswith("/api/events/"):
             return self._stream(path.rsplit("/", 1)[-1])
@@ -249,16 +256,22 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--host", default="127.0.0.1")
     parser.add_argument("--port", type=int, default=8765)
     parser.add_argument("--open", action="store_true", help="open the browser after starting")
+    parser.add_argument("--tool-retries", type=int, default=3, help="max attempts per tool call (default 3)")
+    parser.add_argument("--max-tool-calls", type=int, default=40, help="max tool calls per turn (default 40)")
     args = parser.parse_args(argv)
 
     key = ensure_api_key()
     if not key:
         print("警告：没有找到 TOKENLINK_API_KEY（.env 或环境变量），模型调用会失败。")
 
-    server = make_server(args.host, args.port, DevRuntime())
+    runtime = DevRuntime(tool_attempts=args.tool_retries, max_tool_calls=args.max_tool_calls)
+    server = make_server(args.host, args.port, runtime)
     host, port = server.server_address[:2]
     url = f"http://{host}:{port}/"
-    print(f"金融 Agent 测试界面：{url}  （Ctrl+C 退出，trace 写入 {TRACE_DIR}）")
+    print(
+        f"金融 Agent 测试界面：{url}  （工具每次最多 {args.tool_retries} 次尝试、每轮最多 "
+        f"{args.max_tool_calls} 次调用；Ctrl+C 退出，trace 写入 {TRACE_DIR}）"
+    )
     if args.open:
         threading.Thread(target=lambda: (time.sleep(0.6), webbrowser.open(url)), daemon=True).start()
     try:

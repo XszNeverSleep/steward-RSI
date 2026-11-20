@@ -21,7 +21,11 @@ from personal_agent.agents.financial.allocation.models import (
     RiskState,
     SafetyLevel,
 )
-from personal_agent.agents.financial.allocation.questionnaire import QUESTION_COUNT, age_option
+from personal_agent.agents.financial.allocation.questionnaire import (
+    QUESTION_COUNT,
+    age_option,
+    remaining_numbers,
+)
 
 RETEST_LABEL = "重新测评"
 
@@ -135,8 +139,10 @@ def decide_turn(state: RiskState, extraction: ExtractionResult, today: date) -> 
             current = assessment_status(state.assessment, today)
             valid = True
         else:
-            outcome.next_question = next_unanswered(state)
-            outcome.missing.append(f"第 {outcome.next_question} 题")
+            # Ask everything that is still missing in one message instead of one question per turn.
+            remaining = remaining_numbers(state.answers)
+            outcome.next_question = remaining[0] if remaining else None
+            outcome.missing.extend(f"第 {number} 题" for number in remaining)
     elif extraction.intent in (Intent.QUERY_ASSESSMENT, Intent.ASSESS) or extraction.confirm_answers:
         outcome.sub_functions.append("F5.1")
         if extraction.confirm_answers:

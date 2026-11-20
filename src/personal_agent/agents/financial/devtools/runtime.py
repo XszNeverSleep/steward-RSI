@@ -12,9 +12,9 @@ from typing import Any
 
 from personal_agent.agents.financial.agent import FinancialAgent
 from personal_agent.agents.financial.devtools.budget import SimpleBudget
-from personal_agent.agents.financial.devtools.tools import LocalToolExecutor
 from personal_agent.agents.financial.devtools.tracer import StreamingTracer
 from personal_agent.agents.financial.orchestrator.registry import ATOMIC
+from personal_agent.agents.financial.tools.executor import RetryingToolExecutor
 from personal_agent.contracts.agent import AgentRequest, Budget
 from personal_agent.contracts.media import MediaPart, TextPart
 from personal_agent.runtime.config import Settings
@@ -87,9 +87,16 @@ def build_media_parts(images: list[tuple[str, bytes]], store: InMemoryMediaStore
 class DevRuntime:
     """Holds the model client, media store and tools; one budget/tracer per turn."""
 
-    def __init__(self, model: Any | None = None, agent: Any | None = None) -> None:
+    def __init__(
+        self,
+        model: Any | None = None,
+        agent: Any | None = None,
+        *,
+        tool_attempts: int = 3,
+        max_tool_calls: int = 40,
+    ) -> None:
         self.media = InMemoryMediaStore()
-        self.tools = LocalToolExecutor()
+        self.tools = RetryingToolExecutor(max_attempts=tool_attempts, max_calls=max_tool_calls)
         self.agent = agent or FinancialAgent()
         self.model = model or self._build_model()
         self.sessions: dict[str, DevSession] = {}
@@ -111,6 +118,9 @@ class DevRuntime:
         """Run one turn, streaming trace items through `emit`; returns the final payload."""
         session = self.session(turn.session_id)
         tracer = StreamingTracer(emit)
+        self.tools.reset_turn()
+        # Route tool events through the tracer so they carry span ids for Verifier attribution.
+        self.tools.bind(lambda item: tracer.emit(item["event_type"], item.get("payload")))
         budget = SimpleBudget(Budget(max_tokens=400_000, max_cost_usd=1.0, timeout_s=600))
         inputs: list[Any] = []
         if turn.text.strip():
@@ -143,7 +153,12 @@ class DevRuntime:
             policy=self.policy,
         )
         started = time.perf_counter()
-        result = await self.agent.run(ctx)
+        try:
+            result = await self.agent.run(ctx)
+        finally:
+            tool_stats = self.tools.stats()
+            tool_audit = list(self.tools.audit)
+            self.tools.bind(None)
         latency_ms = round((time.perf_counter() - started) * 1000, 1)
         output = result.structured_output or {}
         self._remember(session, turn, result, output)
@@ -158,6 +173,8 @@ class DevRuntime:
             "issues": [issue.model_dump(mode="json") for issue in result.issues],
             "usage": result.usage.model_dump(mode="json"),
             "state_saved": bool(session.constraints),
+            "tool_stats": tool_stats,
+            "tool_audit": tool_audit,
         }
         emit(final)
         return final

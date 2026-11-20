@@ -7,6 +7,7 @@
 ```bash
 # 需要 .env 或环境变量里有 TOKENLINK_API_KEY
 uv run python -m personal_agent.agents.financial.devtools.server --port 8765 --open
+# 可选：--tool-retries 3（每次工具调用最多尝试几次） --max-tool-calls 40（每轮最多几次工具调用）
 ```
 
 打开 <http://127.0.0.1:8765/>。`--open` 会自动开浏览器；端口被占用就换一个 `--port`。
@@ -46,5 +47,7 @@ uv run python -m personal_agent.agents.financial.devtools.server --port 8765 --o
 - 这是开发工具，不属于产品交付；产品侧仍然只通过 CLI / Steward 入口调用，PRD 明确不做 Web UI。
 - 单轮直接调用的能力参数（如 `market_state`）会按能力自己的键保存在会话里，下一轮自动带上；主干的断点保存在 `orchestrator_state`。
 - 行情工具真实访问 AKShare，失败会读 `artifacts/market_cache/` 缓存（首次运行会慢一些）。
+- 工具调用失败会重试（默认 3 次尝试、指数退避），每次尝试都在右侧时间线里；超过每轮上限（默认 40 次）后该工具返回失败，能力按“暂无数据”处理。失败事件带归因标签（`infra_or_api_error` / `tool_execution_error` 等）和 span id，可直接给 Verifier 用。
+- 复杂问题会先收到一轮“一次性补齐”的追问（最多 3 个问题），答完再执行计划；风险测评会一次列出全部 8 题，可以按 `1B 2C 3D` 一次答完。
 - 同一会话同时只能跑一条消息；每条消息一个 request_id，事件以 SSE 推送。
 - 没有配置 LangFuse 时不会上报；要看 LangFuse，在 `.env` 里配好 `LANGFUSE_PUBLIC_KEY` / `LANGFUSE_SECRET_KEY` / `LANGFUSE_HOST`。

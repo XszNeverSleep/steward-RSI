@@ -8,6 +8,16 @@ from typing import Any, Literal
 from pydantic import BaseModel, Field, field_validator, model_validator
 
 MAX_TODOS = 6
+MAX_QUESTIONS = 3
+# Financial slots the clarify step may fill from the user's own words.
+PROFILE_FIELDS = (
+    "monthly_income",
+    "monthly_expense",
+    "monthly_debt_payment",
+    "liquid_savings",
+    "total_assets",
+    "total_debt",
+)
 
 
 class ProductStatus(StrEnum):
@@ -47,9 +57,11 @@ class Todo(TodoDraft):
 
 
 class PlanDecision(BaseModel):
-    mode: Literal["new", "resume", "direct_reply"] = "new"
+    mode: Literal["new", "resume", "direct_reply", "clarify"] = "new"
     reply_kind: Literal["chitchat", "out_of_scope"] | None = None
     todos: list[TodoDraft] = Field(default_factory=list)
+    questions: list[str] = Field(default_factory=list)  # clarify: everything to ask, at once
+    profile: dict[str, Any] = Field(default_factory=dict)  # financial numbers the user already gave
 
     @model_validator(mode="after")
     def _check(self) -> PlanDecision:
@@ -59,7 +71,29 @@ class PlanDecision(BaseModel):
             self.todos[-1].core = True
         if self.mode == "direct_reply" and self.reply_kind is None:
             self.reply_kind = "out_of_scope"
+        if self.mode == "clarify":
+            if not 1 <= len(self.questions) <= MAX_QUESTIONS:
+                raise ValueError(f"clarify needs 1..{MAX_QUESTIONS} questions")
+            if self.todos:
+                raise ValueError("clarify must not include todos; plan after the answers arrive")
+        elif self.questions:
+            raise ValueError("questions are only allowed in clarify mode")
+        self.profile = _clean_profile(self.profile)
         return self
+
+
+def _clean_profile(profile: dict[str, Any]) -> dict[str, float]:
+    cleaned: dict[str, float] = {}
+    for key, value in profile.items():
+        if key not in PROFILE_FIELDS or isinstance(value, bool):
+            continue
+        try:
+            number = float(value)
+        except (TypeError, ValueError):
+            continue
+        if number >= 0:
+            cleaned[key] = number
+    return cleaned
 
 
 class ReflectDecision(BaseModel):
@@ -92,6 +126,8 @@ class OrchestratorState(BaseModel):
 
     todos: list[Todo] = Field(default_factory=list)
     context: dict[str, Any] = Field(default_factory=dict)  # constraint blackboard shared by capabilities
+    pending_request: str | None = None  # original question waiting for the user's answers
+    clarify_rounds: int = 0
 
     @property
     def blocked(self) -> Todo | None:

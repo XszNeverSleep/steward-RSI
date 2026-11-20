@@ -76,6 +76,10 @@ def plan(*todos: tuple, mode: str = "new", reply_kind: str | None = None) -> dic
     return {"mode": mode, "reply_kind": reply_kind, "todos": items}
 
 
+def clarify(*questions: str, profile: dict | None = None) -> dict:
+    return {"mode": "clarify", "questions": list(questions), "profile": profile or {}, "todos": []}
+
+
 def reflect(decision: str, *todos: tuple[str, str]) -> dict:
     return {"decision": decision, "todos": [{"capability": c, "goal": g} for c, g in todos]}
 
@@ -274,6 +278,101 @@ async def test_step_limit_stops_plan(ctx_factory, request_factory):
     assert _path(result) == ["F2", "F3"]
     assert _todo_status(result) == ["done", "done", "skipped"]
     assert "主干提示：step_limit" in result.structured_output["data"]["notes"]
+
+
+# ---------------------------------------------------------------------------
+# Clarify before planning (simulated Steward: ask for everything once)
+# ---------------------------------------------------------------------------
+
+
+QUESTIONS = ("你每月到手收入和每月支出大约各是多少？", "现在有多少存款？", "打算几年内完成、每月能存多少？")
+
+
+async def test_clarify_asks_everything_before_planning(ctx_factory, request_factory):
+    model = RoutingModel(orchestrator_plan=[clarify(*QUESTIONS, profile={"monthly_income": 15000})])
+    f2 = FakeRunner()
+    result = await _orchestrate(
+        _ctx(ctx_factory, request_factory, "月入大概 1 万多，想 2 年攒 20 万", model), {"F2": f2}
+    )
+    output = result.structured_output
+    assert result.status == AgentStatus.NEEDS_INPUT
+    assert output["status"] == "need_info" and output["sub_function"] == "none"
+    assert all(q in output["explanation"] for q in QUESTIONS)
+    assert result.clarification.missing_fields == list(QUESTIONS)
+    assert f2.requests == []  # nothing runs before the info is complete
+    state = output["data"]["state"]
+    assert state["pending_request"] == "月入大概 1 万多，想 2 年攒 20 万"
+    assert state["clarify_rounds"] == 1
+    assert state["context"]["financial_state"] == {"monthly_income": 15000.0}
+
+
+async def test_clarify_answers_merge_into_next_turn(ctx_factory, request_factory):
+    first_model = RoutingModel(orchestrator_plan=[clarify(*QUESTIONS, profile={"monthly_income": 15000})])
+    first = await _orchestrate(_ctx(ctx_factory, request_factory, "月入大概 1 万多，想 2 年攒 20 万", first_model))
+    state = first.structured_output["data"]["state"]
+
+    model = RoutingModel(
+        orchestrator_plan=[
+            plan(("F2", "月入 1.5 万、每月花 1 万，看看财务健康", False), ("F4", "2 年攒 20 万，每月要存多少", True))
+        ],
+        orchestrator_summary=["每月需存 8174.72 元。"],
+    )
+    runners = {"F2": FakeRunner(product("F2", F2_TEXT)), "F4": FakeRunner(product("F4.1", "每月需存 8174.72 元。"))}
+    second = await _orchestrate(
+        _ctx(ctx_factory, request_factory, "到手 1.5 万，每月花 1 万，存款 3 万", model, orchestrator_state=state),
+        runners,
+    )
+
+    output = second.structured_output
+    assert second.status == AgentStatus.SUCCESS
+    plan_payload = json.loads(model.requests[0].messages[1].content)
+    assert plan_payload["pending_request"] == "月入大概 1 万多，想 2 年攒 20 万"
+    assert plan_payload["known_financials"] == {"monthly_income": 15000.0}
+    assert output["data"]["state"]["pending_request"] is None
+    assert output["data"]["state"]["clarify_rounds"] == 0
+
+
+async def test_clarify_is_capped_after_two_rounds(ctx_factory, request_factory):
+    questions = ("还差一个数：你每月能存多少？",)
+    model = RoutingModel(
+        orchestrator_plan=[clarify(*QUESTIONS), clarify(*QUESTIONS), clarify(*questions), plan(("F2", "诊断"))]
+    )
+    runners = {"F2": FakeRunner(product("F2", F2_TEXT))}
+    ctx1 = _ctx(ctx_factory, request_factory, "想攒钱", model)
+    first = await _orchestrate(ctx1, runners)
+    second = await _orchestrate(
+        _ctx(ctx_factory, request_factory, "还没想好", model, orchestrator_state=first.structured_output["data"]["state"]),
+        runners,
+    )
+    assert second.structured_output["data"]["state"]["clarify_rounds"] == 2
+    third = await _orchestrate(
+        _ctx(ctx_factory, request_factory, "真的还没想好", model, orchestrator_state=second.structured_output["data"]["state"]),
+        runners,
+    )
+    assert third.status == AgentStatus.SUCCESS
+    assert model.calls.count("orchestrator_plan") == 4  # third turn retried the clarify decision
+    assert "already asked twice" in str(model.requests[-1].messages[-1].content)
+
+
+def test_plan_rejects_questions_outside_clarify():
+    from personal_agent.agents.financial.orchestrator.models import PlanDecision
+
+    with pytest.raises(ValueError):
+        PlanDecision.model_validate({"mode": "new", "questions": ["几岁？"], "todos": [{"capability": "F2", "goal": "x"}]})
+    with pytest.raises(ValueError):
+        PlanDecision.model_validate({"mode": "clarify", "questions": []})
+    with pytest.raises(ValueError):
+        PlanDecision.model_validate({"mode": "clarify", "questions": ["a", "b", "c", "d"]})
+    with pytest.raises(ValueError):
+        PlanDecision.model_validate({"mode": "clarify", "questions": ["a"], "todos": [{"capability": "F2", "goal": "x"}]})
+    ok = PlanDecision.model_validate({"mode": "clarify", "questions": ["收入和支出？"], "profile": {"monthly_income": "15000", "junk": 1}})
+    assert ok.profile == {"monthly_income": 15000.0}
+
+
+def test_merge_profile_keeps_known_numeric_fields():
+    context: dict = {"financial_state": {"monthly_income": 1}}
+    handoff.merge_profile(context, {"monthly_income": 15000, "monthly_expense": 10000, "bad": 5, "liquid_savings": -1})
+    assert context["financial_state"] == {"monthly_income": 15000.0, "monthly_expense": 10000.0}
 
 
 # ---------------------------------------------------------------------------

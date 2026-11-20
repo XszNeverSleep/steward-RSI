@@ -50,6 +50,7 @@ SUMMARY_PROMPT_PATH = PROMPTS_DIR / "orchestrator_summary.md"
 
 MAX_STEPS = 8
 MAX_REFLECTIONS = 3
+MAX_CLARIFY_ROUNDS = 2
 SUMMARY_MAX_CHARS = 400
 SMALL_INT_LIMIT = 10
 JSON_FORMAT = {"type": "json_object"}
@@ -88,6 +89,9 @@ class GraphState(TypedDict, total=False):
     route: str
     summary: str
     summary_fallback: bool
+    questions: list[str]
+    pending_request: str | None
+    clarify_rounds: int
 
 
 @dataclass
@@ -97,6 +101,8 @@ class Run:
     observer: Observer
     goal: str
     prior_todos: list[Todo]
+    prior_pending: str | None = None
+    prior_clarify_rounds: int = 0
     media_parts: list[Any] = field(default_factory=list)
     usages: list[Usage] = field(default_factory=list)
     evidence: list[str] = field(default_factory=list)
@@ -239,6 +245,9 @@ async def _plan(run: Run, state: GraphState) -> GraphState:
             "user_input": run.goal,
             "screenshots": len(run.media_parts),
             "unfinished_todos": _todo_view(open_todos),
+            "pending_request": run.prior_pending,
+            "known_financials": state.get("context", {}).get("financial_state", {}),
+            "clarify_rounds": run.prior_clarify_rounds,
         }
         messages = [
             Message(role="system", content=prompt),
@@ -250,9 +259,30 @@ async def _plan(run: Run, state: GraphState) -> GraphState:
             _check_codes(decision.todos)
             if decision.mode == "resume" and not open_todos:
                 raise ValueError("nothing to resume; output mode=new with todos")
+            if decision.mode == "clarify" and run.prior_clarify_rounds >= MAX_CLARIFY_ROUNDS:
+                raise ValueError("already asked twice; plan directly or explain what cannot be done")
             return decision
 
         decision = await _decide(run, messages, "plan", parse)
+        handoff.merge_profile(state.get("context", {}), decision.profile)
+        if decision.mode == "clarify":
+            run.emit(
+                EventType.PLAN_CREATED,
+                {"mode": "clarify", "todos": [], "questions": len(decision.questions), "reply_kind": None},
+                "plan",
+            )
+            run.observer.child(
+                "plan_created", as_type="event", metadata={"mode": "clarify", "questions": len(decision.questions)}
+            ).end()
+            return {
+                "context": state.get("context", {}),
+                "todos": [],
+                "outcome": "clarify",
+                "questions": decision.questions,
+                "pending_request": run.goal,
+                "clarify_rounds": run.prior_clarify_rounds + 1,
+                "route": "finalize",
+            }
         if decision.mode == "direct_reply":
             todos: list[Todo] = []
         elif decision.mode == "resume":
@@ -275,8 +305,16 @@ async def _plan(run: Run, state: GraphState) -> GraphState:
             "plan_created", as_type="event", metadata={"mode": decision.mode, "todos": [t.capability for t in todos]}
         ).end()
         if decision.mode == "direct_reply":
-            return {"todos": [], "outcome": "direct", "reply_kind": decision.reply_kind, "route": "finalize"}
-        return {"todos": todos, "route": "act"}
+            return {
+                "context": state.get("context", {}),
+                "todos": [],
+                "outcome": "direct",
+                "reply_kind": decision.reply_kind,
+                "pending_request": None,
+                "clarify_rounds": 0,
+                "route": "finalize",
+            }
+        return {"todos": todos, "pending_request": None, "clarify_rounds": 0, "context": state.get("context", {}), "route": "act"}
 
 
 def _blocked(todos: list[Todo]) -> Todo | None:

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import contextvars
 import threading
 import time
 from collections.abc import AsyncIterator, Callable
@@ -9,6 +10,8 @@ from contextlib import asynccontextmanager
 from typing import Any
 
 Emitter = Callable[[dict[str, Any]], None]
+# Innermost-first span stack; context-local so concurrent turns do not leak into each other.
+_SPANS: contextvars.ContextVar[tuple[str, ...]] = contextvars.ContextVar("dev_span_stack", default=())
 
 
 class StreamingTracer:
@@ -48,9 +51,11 @@ class StreamingTracer:
                 "ts": time.time(),
             }
         )
+        token = _SPANS.set((*_SPANS.get(), span_id))
         try:
             yield span_id
         finally:
+            _SPANS.reset(token)
             self._emit(
                 {
                     "type": "span",
@@ -64,11 +69,16 @@ class StreamingTracer:
             )
 
     def emit(self, event_type: Any, payload: Any = None, **fields: Any) -> None:
+        stack = _SPANS.get()
+        stamp = {"span_id": stack[-1]} if stack else {}
+        if len(stack) > 1:
+            stamp["parent_span_id"] = stack[-2]
         self._emit(
             {
                 "type": "event",
                 "event_type": getattr(event_type, "value", event_type),
                 "payload": payload,
+                **stamp,
                 **{key: value for key, value in fields.items() if value is not None},
                 "ts": time.time(),
             }

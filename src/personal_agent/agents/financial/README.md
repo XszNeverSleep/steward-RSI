@@ -187,6 +187,10 @@ uv run pytest tests/regression/financial/test_f4_planning_calculator.py -m live
 - 不知道现有存款时追问“现有存款”；推导出的目标金额和贷款金额每轮重算，不写回 `data.state`。
 - 契税、维修基金、中介费、装修未计入（回复里必须说明）。
 
+### F5 问卷：一次列出全部题目
+
+用户发起测评或缺测评时，回复里**一次性列出所有还没答的题和选项**（不是一题一问），并提示可以按题号一起回答（例如 `1B 2C 3D`）。模型从一条消息里解析多题答案；分多次答也可以，剩下没答的题会在下一轮继续列出。50 题以上的大规模问卷不在此列——首版固定 8 题。
+
 ## 已实现：F5 风险测评与资产配置
 
 `capability_id: financial.risk_allocation`，代码在 `allocation/`，测试 `tests/regression/financial/test_f5_risk_allocation.py`。
@@ -426,6 +430,15 @@ uv run pytest tests/regression/financial/test_f7_market.py -q -m "not live"
 uv run pytest tests/regression/financial/test_f7_market.py -m live   # 真实 AKShare + 15 条训练集用例，约 6 分钟
 ```
 
+## 工具执行：重试、调用上限与失败日志
+
+`agents/financial/tools/executor.py` 的 `RetryingToolExecutor` 实现 `ToolExecutor` 协议（runtime 里仍是 stub）：
+
+- **重试**：异常和空结果都会重试，默认最多 3 次尝试，指数退避 0.5s / 1s / 2s（上限 4s）。未知工具和超出调用上限不重试。
+- **每轮调用上限**：默认 40 次（F7 全球排序要拉约 30 个标的）；超过后返回 `ok=False`，能力按“暂无数据”处理，不会无限拉数据。
+- **失败日志（给 Verifier）**：每次尝试都发 `tool_call` / `tool_retry` / `tool_result` 事件（不带原始参数），失败事件带 `fault`、`error_type`、`retryable`、`call_index`；`fault` 对齐 PRD 的归因标签：网络/超时 → `infra_or_api_error`，参数类 → `tool_argument_error`，未知工具 → `tool_selection_error`，其余 → `tool_execution_error`。`executor.audit` 另外保留一份失败记录，便于汇总。
+- 测试台里事件经 tracer 发送，带 `span_id` / `parent_span_id`，Verifier 可以直接作为 `evidence_span_ids` 使用。
+
 ## 本地测试台（开发工具）
 
 `agents/financial/devtools/`：零依赖的本地网页，左边聊天、右边实时看调用了哪些原子能力。启动：
@@ -450,7 +463,7 @@ plan ──┬─ direct_reply ────────────────�
                └─ todo 全部完成 ───────────────────────→ finalize
 ```
 
-- **plan**（hy4-flash，JSON）：输出 `todos[{capability: F1–F7, goal, core}]`、`resume` 或 `direct_reply`。`goal` 是交给原子能力的子指令，原样带上用户原话里的数字；Python 校验能力编号和步数（≤ 6），非法重试一次。
+- **plan**（hy4-flash，JSON）：先判断信息够不够。要算钱但缺关键数字时输出 `mode: "clarify"` + 最多 3 个问题（一次性问完，含 `profile` 里用户已给的数字），这一轮不执行任何能力；用户答完下一轮再规划。够用则输出 `todos[{capability: F1–F7, goal, core}]`，同样可以带 `profile`，数字会写进 `financial_state` 传给后续能力，避免重复追问。全局最多追问 2 轮。、`resume` 或 `direct_reply`。`goal` 是交给原子能力的子指令，原样带上用户原话里的数字；Python 校验能力编号和步数（≤ 6），非法重试一次。
 - **act**：用 `dataclasses.replace(ctx, request=…)` 构造子上下文（共享 tracer / budget / tools；`ExecutionContext.child()` 仍是 stub），截图只交给第一个能处理截图的能力（F1 / F4 / F6）。
 - **reflect**（JSON）：只看各步的状态、安全等级和信号（不含原文），输出 `continue | revise | finish`；最多 3 次，失败时默认继续（有被卡住的步骤时默认停下追问）。
 - **finalize**：单步直接用该能力的 explanation；多步时 LLM 写一段总结论放在最前面，后面原样附各步结果。结论校验：数字必须来自各步结果、禁用词、无内部编号、有 L2 步骤时必须有风险提示；失败重试一次，再失败用模板。

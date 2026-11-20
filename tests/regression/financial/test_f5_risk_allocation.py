@@ -327,7 +327,8 @@ def test_partial_answers_stay_need_info():
     outcome = decide_turn(state, ExtractionResult(intent=Intent.ASSESS), TODAY)
     assert outcome.status == ProductStatus.NEED_INFO
     assert outcome.next_question == 6
-    assert outcome.missing == ["第 6 题"]
+    # Everything still missing is asked at once, not one question per turn.
+    assert outcome.missing == ["第 6 题", "第 7 题", "第 8 题"]
     assert outcome.assessment is None
 
 
@@ -542,7 +543,29 @@ async def test_agent_first_use_starts_questionnaire(request_factory, ctx_factory
     assert output["data"]["next_question"] == 1
     assert output["data"]["allocation"] is None
     assert result.clarification.question.startswith("第 1 题")
+    assert "第 8 题" in result.clarification.question
+    assert result.clarification.missing_fields == [f"第 {n} 题" for n in range(1, 9)]
     assert result.clarification.options == ["A", "B", "C", "D", "E"]
+
+
+async def test_agent_questionnaire_answered_in_one_message(request_factory, ctx_factory, model_factory):
+    first = model_factory(extract_responses=[f5_extract(intent="assess", start_questionnaire=True)], raise_on="explain")
+    output = (await _run(ctx_factory(_request(request_factory, "帮我做个风险测评"), model=first))).structured_output
+    state = output["data"]["state"]
+
+    model = model_factory(
+        extract_responses=[f5_extract(intent="assess", answers={str(n): "C" for n in range(1, 9)})],
+        explain_responses=["平衡型。"],
+    )
+    result = await _run(
+        ctx_factory(_request(request_factory, "1C 2C 3C 4C 5C 6C 7C 8C", risk_state=state), model=model)
+    )
+    output = result.structured_output
+    assert output["status"] == "success"
+    assert output["sub_function"] == "F5.1"
+    assert output["data"]["assessment"]["level"] == "balanced"
+    assert output["data"]["assessment"]["total_score"] == 24
+    assert output["data"]["next_question"] is None
 
 
 async def test_agent_questionnaire_multi_turn(request_factory, ctx_factory, model_factory):

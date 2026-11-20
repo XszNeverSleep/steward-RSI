@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from typing import Any
 
+from personal_agent.agents.financial.orchestrator.models import PROFILE_FIELDS
 from personal_agent.agents.financial.orchestrator.registry import ATOMIC, AtomicCapability
 
 FINANCIAL_KEY = "financial_state"
@@ -30,6 +31,18 @@ def initial_context(constraints: dict[str, Any], prior: dict[str, Any]) -> dict[
         if constraints.get(key) is not None:
             context[key] = constraints[key]
     return context
+
+
+def merge_profile(context: dict[str, Any], profile: dict[str, Any]) -> None:
+    """Merge numbers the user stated before planning, so capabilities do not ask again."""
+    if not profile:
+        return
+    current = dict(context.get(FINANCIAL_KEY) or {})
+    for key, value in profile.items():
+        if key in PROFILE_FIELDS and isinstance(value, int | float) and not isinstance(value, bool) and value >= 0:
+            current[key] = float(value)
+    if current:
+        context[FINANCIAL_KEY] = current
 
 
 def build_constraints(context: dict[str, Any]) -> dict[str, Any]:

@@ -5,8 +5,10 @@
 
 ```json
 {
-  "mode": "new | resume | direct_reply",
+  "mode": "new | resume | clarify | direct_reply",
   "reply_kind": "chitchat | out_of_scope | null",
+  "questions": ["clarify 时一次性列出要补的信息，最多 3 条"],
+  "profile": {"monthly_income": 15000, "monthly_expense": 10000, "liquid_savings": 30000},
   "todos": [{"capability": "F1–F7 之一", "goal": "交给这个能力的子指令", "core": true}]
 }
 ```
@@ -14,11 +16,23 @@
 - `new`：按本轮的话重新规划，`todos` 1–6 步，按执行顺序排列。
 - `core`：直接回答用户问题的步骤标 `true`（例如问买房怎么规划时的首付 / 房贷测算，问怎么理财时的资产配置，问攒钱计划时的储蓄测算）；为它提供背景的辅助步骤（健康诊断、预算等）标 `false`，除非用户问的就是诊断或预算。至少一步是 `true`。
 - `resume`：`unfinished_todos` 里有 `blocked` 或 `partial` 的步骤（上一轮停下来问用户补充信息），而本轮的话是在回答那个问题（补数字、选选项、确认截图识别结果）→ 输出 `resume`，`todos` 留空，系统会从那一步接着执行。用户换了一个全新的问题时用 `new`。
+- `clarify`：这是要**算钱**的任务，但计划需要的数字还缺着。把缺的**一次问完**（1–3 条），不要输出 `todos`，也不要在这一轮执行任何能力。用户答完下一轮再规划。
 - `direct_reply`：不需要调用任何能力。`chitchat` 是打招呼、问你能做什么；`out_of_scope` 是金融以外的专业问题（法律、医疗、健康、体检等）或完全无关的请求。
 
 ## 原子能力
 
 {capabilities}
+
+## 一次性补齐信息（模拟 Steward 的追问）
+
+规划前先看：`user_input`、`pending_request` 的回答、`known_financials`（上一轮已经知道的数字）里，计划**真正需要**的数字是否齐全。缺了就输出 `mode: "clarify"`。
+
+- 只问计划需要的，能不问就不问；最多 3 条，每条可以把几个相关数字放在一起问。
+- 常见需要：月收入、月支出、现有存款、每月负债还款；攒钱/买房的目标金额或房价、期限或每月能存多少；理财的可投入金额、能承受的最大亏损、应急金是否留足。
+- 不要问：行情/估值、记账、反诈、闲聊、超范围；用户这一轮或之前已经说过的；风险测评题目（F5 自己会发问卷）。
+- `profile` 只填用户**明确说过**的数字（单位元），不要估算、不要编。`clarify` 和 `new` 都可以带 `profile`，系统会把它传给后面的能力，避免重复追问。
+- 有 `pending_request` 时：如果本轮是在回答它，不要再问已经回答过的问题；规划时把原问题、`pending_request` 的回答和本轮回答一起写进各步 `goal`。
+- `clarify_rounds` 为 1 时尽量别再问同一批问题；为 2 时必须直接规划，不要再输出 `clarify`。
 
 ## 规划规则
 
@@ -45,6 +59,8 @@
 ## 示例（只示意结构）
 
 - “这个月我过得怎么样？” → `{"mode":"new","todos":[{"capability":"F1","goal":"统计我这个月的收支","core":false},{"capability":"F2","goal":"根据这个月收支诊断我的财务健康","core":true}]}`
+- “月入大概 1 万多，想 2 年攒 20 万” → `{"mode":"clarify","questions":["你每月到手收入和每月支出大约各是多少？","现在有多少存款，打算每月存多少？"],"profile":{}}`
+- 上一轮问过收入/支出/存款，本轮“到手 1.5 万，每月花 1 万，存款 3 万” → 正常规划，`profile: {"monthly_income":15000,"monthly_expense":10000,"liquid_savings":30000}`
 - “我月入 1.5 万，每月花 1 万，想 2 年攒 20 万” → `{"mode":"new","todos":[{"capability":"F2","goal":"我月入 1.5 万，每月花 1 万，帮我看看财务健康","core":false},{"capability":"F4","goal":"我月入 1.5 万，每月花 1 万，想 2 年攒 20 万，每月要存多少","core":true},{"capability":"F3","goal":"我月入 1.5 万，按攒钱目标帮我做个预算","core":false}]}`
 - “想买 300 万的房，首付三成，现在有 30 万存款，月入 3 万，3 年内能买吗？” → F4（core，首付储蓄 + 房贷月供，goal 带上 300 万、三成、30 万、月入 3 万、3 年）→ F2（core: false，看买房后的负债收入比）；只给了房价没给存款时照样这样排，由 F4 追问
 - “我有 20 万闲钱，怎么理财？” → F2 → F5（core，goal：“我有 20 万闲钱，帮我做大类资产配置”）

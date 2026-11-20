@@ -35,7 +35,10 @@ from personal_agent.agents.financial.allocation.models import (
     SafetyLevel,
     ValuationLabel,
 )
-from personal_agent.agents.financial.allocation.questionnaire import render_question
+from personal_agent.agents.financial.allocation.questionnaire import (
+    remaining_numbers,
+    render_questions,
+)
 from personal_agent.agents.financial.allocation.state import (
     RETEST_LABEL,
     decide_turn,
@@ -263,8 +266,9 @@ def _clarification(data: RiskData, status: ProductStatus) -> ClarificationPayloa
     if status != ProductStatus.NEED_INFO:
         return None
     if data.next_question is not None:
+        remaining = remaining_numbers(data.state.answers)
         return ClarificationPayload(
-            question=render_question(data.next_question),
+            question=render_questions(remaining) + "\n可以一次性按题号回答，例如：1B 2C 3D。",
             missing_fields=data.missing_fields,
             options=["A", "B", "C", "D", "E"],
         )

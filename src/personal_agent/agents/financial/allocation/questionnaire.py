@@ -81,6 +81,15 @@ def age_option(age: int) -> str:
     return "E"
 
 
+def remaining_numbers(answers: dict[int, str]) -> list[int]:
+    return [number for number in range(1, QUESTION_COUNT + 1) if number not in answers]
+
+
+def render_questions(numbers: list[int]) -> str:
+    """All remaining questions at once, so the user can answer in one message."""
+    return "\n".join(render_question(number) for number in numbers)
+
+
 def render_question(number: int) -> str:
     question = QUESTIONS[number - 1]
     options = "  ".join(f"{letter}. {text}" for letter, text in zip(LETTERS, question.options, strict=True))

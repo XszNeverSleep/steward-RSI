@@ -17,9 +17,9 @@ from personal_agent.agents.financial.allocation.models import (
     ValuationLabel,
 )
 from personal_agent.agents.financial.allocation.questionnaire import (
-    QUESTION_COUNT,
     QUESTIONS,
-    render_question,
+    remaining_numbers,
+    render_questions,
 )
 from personal_agent.runtime.models.client import Message
 
@@ -169,20 +169,22 @@ def build_facts(data: RiskData, status: ProductStatus, safety: SafetyLevel) -> E
         required.append(state_text)
 
     if data.next_question is not None:
-        question = render_question(data.next_question)
-        remaining = QUESTION_COUNT - data.answered
+        remaining = remaining_numbers(data.state.answers)
+        question = render_questions(remaining)
         blocks.append(
             FactBlock(
                 key="questionnaire",
                 title="风险测评问卷",
                 lines=[
                     "测评共 8 题，用于确定风险等级（保守/稳健/平衡/成长/进取），配置比例以等级为前提，结果有效期 1 年。",
-                    f"已答 {data.answered} 题，还差 {remaining} 题；8 题全部答完才能评级，不用部分答案出结果。",
+                    f"已答 {data.answered} 题，还差 {len(remaining)} 题；8 题全部答完才能评级，不用部分答案出结果。",
+                    "下面是还没答的题，可以一次性按题号回答（例如“1B 2C 3D 4C 5B 6C 7C 8D”），也可以逐条回答。",
+                    question,
                     *data.notes,
                 ],
             )
         )
-        required.append(QUESTIONS[data.next_question - 1].text)
+        required.extend(QUESTIONS[number - 1].text for number in remaining)
 
     if data.allocation is not None:
         blocks.append(_allocation_block(data.allocation))
