@@ -27,6 +27,7 @@ uv run pytest tests/regression/financial -m live   # 真实调 hy4-flash，约 2
 uv run ruff check .
 uv run lint-imports
 uv run agent --help                             # CLI 已注册，但命令目前是 stub
+uv run python -m personal_agent.agents.financial.devtools.server --port 8765 --open  # 本地测试台
 ```
 
 - CI 目前只跑 `uv run lint-imports`；`pytest` / `ruff` 需要本地跑。
@@ -85,6 +86,7 @@ contracts
 | F4 财务规划计算器 | ✅ 已实现 | `agents/financial/planning/`；测试 `tests/regression/financial/test_f4_planning_calculator.py`；含还款截图（M0） |
 | F5 风险测评与资产配置 | ✅ 已实现 | `agents/financial/allocation/`；测试 `tests/regression/financial/test_f5_risk_allocation.py`；问卷题库/分档待产品确认 |
 | F6 诈骗风险识别 | ✅ 已实现 | `agents/financial/fraud/`；测试 `tests/regression/financial/test_f6_fraud.py`；话术规则库 `fraud/rules.yaml` 为工程补齐版，待产品确认 |
+| 本地测试台 | ✅ 已实现 | `agents/financial/devtools/`（零依赖网页，聊天 + 实时调用链）；测试 `tests/regression/financial/test_financial_devtools.py`；开发工具，不是产品功能 |
 | 主干（编排） | ✅ 已实现 | `agents/financial/orchestrator/`（LangGraph Plan & Execute + ReAct，可选 LangFuse）；测试 `tests/regression/financial/test_financial_agent.py`；langgraph / langfuse 依赖在本地 `shared/orchestrator-deps`（未推送），fin 分支未提交 |
 | F7 市场行情与估值 | ✅ 已实现 | `agents/financial/market/` + `tools/market.py`；测试 `tests/regression/financial/test_f7_market.py`；akshare 依赖已随 F1–F7 一起提交在 `fin/sub-agent`；`shared/akshare-dep` 暂不推送 |
 

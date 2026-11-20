@@ -426,6 +426,16 @@ uv run pytest tests/regression/financial/test_f7_market.py -q -m "not live"
 uv run pytest tests/regression/financial/test_f7_market.py -m live   # 真实 AKShare + 15 条训练集用例，约 6 分钟
 ```
 
+## 本地测试台（开发工具）
+
+`agents/financial/devtools/`：零依赖的本地网页，左边聊天、右边实时看调用了哪些原子能力。启动：
+
+```bash
+uv run python -m personal_agent.agents.financial.devtools.server --port 8765 --open
+```
+
+支持多轮（会话内自动带 `orchestrator_state` 或能力自己的 state 键）、截图上传、强制单能力调试、`today` 覆盖、示例账本。trace 写入 `artifacts/devtools/`。详见 `devtools/README.md`。不属于产品功能。
+
 ## 已实现：金融 Agent 主干（Plan & Execute + ReAct）
 
 `agents/financial/orchestrator/`，`capability_id` 为空或 `financial.orchestrator` 时进入；指定具体原子能力 id 时仍直接分发到该能力。
