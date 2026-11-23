@@ -57,6 +57,9 @@ def _merge_inputs(state: RiskState, extraction: ExtractionResult) -> None:
         value = getattr(extraction, name)
         if value is not None:
             setattr(inputs, name, value)
+    # The newest emergency statement wins over an older amount (e.g. one seeded from financial_state).
+    if extraction.emergency_months is not None and extraction.emergency_fund is None:
+        inputs.emergency_fund = None
     if extraction.max_loss_percent is not None:
         inputs.max_loss = extraction.max_loss_percent / 100
     if extraction.valuation_label is not None:
@@ -85,7 +88,8 @@ def decide_turn(state: RiskState, extraction: ExtractionResult, today: date) -> 
     wants_allocation = (
         extraction.intent in (Intent.ALLOCATE, Intent.TRADE)
         or extraction.max_loss_percent is not None
-        or (extraction.amount is not None and extraction.intent == Intent.OTHER)
+        # An investable amount means the user is after an allocation, even if the model said "assess".
+        or (extraction.amount is not None and extraction.intent in (Intent.OTHER, Intent.ASSESS))
         or state.pending_allocation
     )
 

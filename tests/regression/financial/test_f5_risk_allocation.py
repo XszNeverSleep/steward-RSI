@@ -542,7 +542,9 @@ async def test_agent_first_use_starts_questionnaire(request_factory, ctx_factory
     assert output["sub_function"] == "F5.1"
     assert output["data"]["next_question"] == 1
     assert output["data"]["allocation"] is None
-    assert result.clarification.question.startswith("第 1 题")
+    assert result.clarification.question.startswith("风险测评共 8 题")
+    assert "第 1 题" in result.clarification.question
+    assert "一次性按题号回答" in result.clarification.question
     assert "第 8 题" in result.clarification.question
     assert result.clarification.missing_fields == [f"第 {n} 题" for n in range(1, 9)]
     assert result.clarification.options == ["A", "B", "C", "D", "E"]
@@ -888,3 +890,38 @@ async def test_live_f5_cases(request_factory, ctx_factory):
     )
     output = result.structured_output
     assert output["data"]["assessment"]["level"] == "balanced", output
+
+
+def test_explain_prompt_asks_all_questions_at_once():
+    prompt = (Path(__file__).resolve().parents[3] / "src/personal_agent/agents/financial/prompts/f5_explain.md").read_text(
+        encoding="utf-8"
+    )
+    assert "一次只问这一题" not in prompt
+    assert "一次性回答" in prompt
+
+
+def test_amount_with_assess_intent_still_leads_to_allocation():
+    # "我有 20 万闲钱，帮我做配置" without an assessment may come back as intent=assess.
+    first = decide_turn(RiskState(), ExtractionResult(intent=Intent.ASSESS, amount=200000), TODAY)
+    assert first.state.pending_allocation and first.state.in_questionnaire
+    answers = dict(zip(range(1, 9), "BDDCCBCC", strict=True))
+    second = decide_turn(first.state, ExtractionResult(intent=Intent.ASSESS, answers=answers), TODAY)
+    assert second.state.assessment is not None
+    assert second.state.pending_allocation is False  # consumed: the allocation is produced this turn
+
+
+@pytest.mark.parametrize(
+    ("financial", "extract", "reserve"),
+    [
+        ({"monthly_expense": 10000, "liquid_savings": 200000}, {}, 0.0),  # 20 months covered, as F2 said
+        ({"monthly_expense": 10000, "liquid_savings": 20000}, {}, 40000.0),  # 2 months -> top up to 6
+        ({"monthly_expense": 10000, "liquid_savings": 200000}, {"emergency_months": 2}, 40000.0),  # user's own words win
+    ],
+)
+async def test_financial_state_savings_feed_emergency_fund(
+    request_factory, ctx_factory, model_factory, financial, extract, reserve
+):
+    model = model_factory(extract_responses=[f5_extract(intent="allocate", amount=200000, **extract)], explain_responses=["x"])
+    request = _request(request_factory, "20 万闲钱怎么配？", risk_assessment=_assessment(), financial_state=financial)
+    result = await _run(ctx_factory(request, model=model))
+    assert result.structured_output["data"]["allocation"]["emergency_reserve"] == reserve

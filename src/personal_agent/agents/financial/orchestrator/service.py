@@ -21,10 +21,11 @@ from personal_agent.agents.financial.orchestrator.models import (
     OrchestratorOutput,
     OrchestratorState,
     ProductStatus,
+    StepRecord,
     max_safety,
 )
 from personal_agent.agents.financial.orchestrator.observability import Observer, client_from_env
-from personal_agent.agents.financial.orchestrator.registry import DEFAULT_RUNNERS, Runner
+from personal_agent.agents.financial.orchestrator.registry import ATOMIC, DEFAULT_RUNNERS, Runner
 from personal_agent.contracts.agent import AgentResult, AgentStatus, ClarificationRequest, Usage
 from personal_agent.contracts.errors import ErrorCode, Issue
 from personal_agent.contracts.trace import EventType
@@ -39,6 +40,11 @@ CHITCHAT_REPLY = (
 )
 OUT_OF_SCOPE_REPLY = "这个问题超出了金融助手目前能处理的范围，我暂时没法回答，也不会编造答案。"
 CLARIFY_TAIL = "如果有些数字暂时不确定，可以先给我大概范围，我会按假设测算并注明。"
+MERGED_HEAD = "要给你完整的结果，还需要一次补齐下面这些信息："
+MERGED_TAIL = "可以在一条消息里全部回答。"
+MERGED_TAIL_QUESTIONNAIRE = "上面的数字和问卷答案可以放在一条消息里，一次发给我。"
+QUESTIONNAIRE_CODE = "F5"
+NO_RESULT = "need_info_no_result"
 
 STATUS_MAP = {
     ProductStatus.SUCCESS: AgentStatus.SUCCESS,
@@ -77,6 +83,24 @@ def _failure(ctx: ExecutionContext, code: ErrorCode, message: str, *, status: Ag
         usage=usage,
         trace_id=ctx.request.trace_id,
     )
+
+
+def _merged_need_info(steps: list[StepRecord]) -> tuple[str, ClarificationPayload] | None:
+    """One checklist of everything still missing, instead of each step's own preamble and question."""
+    asking: dict[str, StepRecord] = {}
+    for step in steps:
+        if step.status == ProductStatus.NEED_INFO and (step.clarification or {}).get("question"):
+            asking[step.capability] = step  # latest question per capability
+    if len(asking) < 2:
+        return None  # a single step's own explanation already asks exactly what it needs
+    sections, missing = [], []
+    for i, step in enumerate(asking.values(), start=1):
+        clarification = step.clarification or {}
+        sections.append(f"{i}. {ATOMIC[step.capability].name}：\n{clarification['question']}")
+        missing.extend(clarification.get("missing_fields") or [])
+    tail = MERGED_TAIL_QUESTIONNAIRE if QUESTIONNAIRE_CODE in asking else MERGED_TAIL
+    text = "\n\n".join([MERGED_HEAD, *sections, tail])
+    return text, ClarificationPayload(question=text, missing_fields=list(dict.fromkeys(missing)))
 
 
 def _build_output(final: GraphState, context: dict[str, Any], notes: list[str]) -> OrchestratorOutput:
@@ -142,6 +166,12 @@ def _build_output(final: GraphState, context: dict[str, Any], notes: list[str]) 
             s.explanation for s in steps if s.explanation
         )
         clarification = ClarificationPayload.model_validate(last.clarification) if last.clarification else None
+        merged = _merged_need_info(steps) if outcome == "need_info" else None
+        if merged is not None:
+            # Keep results already computed; steps with nothing computed contribute only their questions.
+            bodies = [s.explanation for s in steps if s.explanation and NO_RESULT not in s.signals]
+            explanation = "\n\n".join([*bodies, merged[0]])
+            clarification = merged[1]
         return OrchestratorOutput(
             status=ProductStatus(outcome),
             safety_level=safety,

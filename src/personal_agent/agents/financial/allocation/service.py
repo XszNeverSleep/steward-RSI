@@ -51,6 +51,8 @@ from personal_agent.contracts.trace import EventType
 from personal_agent.runtime.context.execution_context import ExecutionContext
 from personal_agent.runtime.models.client import Message, ModelRequest, ModelResponse
 
+QUESTIONNAIRE_INTRO = "风险测评共 8 题，答完才能给配置比例，结果有效期 1 年。"
+QUESTIONNAIRE_TAIL = "请一次性按题号回答，例如：1B 2C 3D 4C 5B 6C 7C 8D。"
 CAPABILITY_ID = "financial.risk_allocation"
 MODEL_ROLE = "sub_agent"
 STATE_KEY = "risk_state"
@@ -187,6 +189,10 @@ def _load_state(request: Any) -> RiskState:
         inputs: AllocationInputs = state.inputs
         if inputs.monthly_expense is None and financial.get("monthly_expense") is not None:
             inputs.monthly_expense = float(financial["monthly_expense"])
+        # Same savings figure F2 used for its emergency-fund months, unless the user stated one here.
+        no_emergency = inputs.emergency_fund is None and inputs.emergency_months is None
+        if no_emergency and financial.get("liquid_savings") is not None:
+            inputs.emergency_fund = float(financial["liquid_savings"])
     return state
 
 
@@ -268,7 +274,7 @@ def _clarification(data: RiskData, status: ProductStatus) -> ClarificationPayloa
     if data.next_question is not None:
         remaining = remaining_numbers(data.state.answers)
         return ClarificationPayload(
-            question=render_questions(remaining) + "\n可以一次性按题号回答，例如：1B 2C 3D。",
+            question="\n".join([QUESTIONNAIRE_INTRO, render_questions(remaining), QUESTIONNAIRE_TAIL]),
             missing_fields=data.missing_fields,
             options=["A", "B", "C", "D", "E"],
         )

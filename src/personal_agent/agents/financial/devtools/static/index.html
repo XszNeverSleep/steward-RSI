@@ -193,8 +193,11 @@ function renderAssistant(product, clarification) {
     product.sub_function ? `<span class="path">${esc(product.sub_function)}</span>` : "",
   ].join(" ");
   let html = `<div class="meta">${meta}</div><div>${esc(product.explanation || "")}</div>${chartsHtml(product)}`;
-  if (clarification && clarification.question) {
-    html += `<div class="clarify"><b>需要你补充：</b>${esc(clarification.question)}</div>`;
+  // The explanation usually already lists the questions; show only what is missing, full text folded.
+  if (clarification && clarification.question && !(product.explanation || "").includes(clarification.question)) {
+    const fields = (clarification.missing_fields || []).join("、");
+    html += `<div class="clarify"><b>待补充：</b>${esc(fields || "见上文")}` +
+      `<details><summary>完整追问</summary><div>${esc(clarification.question)}</div></details></div>`;
   }
   addMessage("assistant", html);
 }

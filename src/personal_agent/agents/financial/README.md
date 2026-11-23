@@ -476,6 +476,7 @@ plan ──┬─ direct_reply ────────────────�
 | F1 `data.stats`（有数据时） | F2 / F3 | 收入、支出写进 `financial_state`；`data.ledger` 作为 `ledger` |
 | F4 `data.financial_context` / `data.state.financial` / 现有存款 | F2 / F3 | 写进 `financial_state`；计划贷款的等额本息月供只在缺失时写进 `monthly_debt_payment` |
 | F5 `data.state.assessment` | F5（下一步） | `risk_assessment` |
+| `financial_state.liquid_savings` / `monthly_expense` | F5 | 作为应急金现有金额和月支出（与 F2 应急金月数同口径）；用户在本轮另说了应急金时以用户的话为准 |
 | F7 `data.valuations` | F5 | 沪深 300 的 label（没有就取第一条）作为 `valuation_label`；F7 失败时不传 |
 | 各能力 `data.state` | 同一能力的下一次调用 | 对应 `*_state` 键 |
 
@@ -490,6 +491,8 @@ plan ──┬─ direct_reply ────────────────�
 | 只有辅助步骤缺信息（如理财前的健康诊断缺收入） | `success`，辅助步骤的追问保留在结果里 | 各步最高 |
 | 闲聊 / 超范围 | `success` / `fail`，`sub_function: none` | L0 |
 | 预算耗尽 | `BLOCKED` | — |
+
+**多步一起缺信息时合并成一张补齐清单**：结束时有两个及以上能力在追问（如理财：财务诊断缺收支 + 风险测评 8 题），不再拼接各步的 LLM 解释，而是确定性组装：已算出结果的步骤正文 + “要给你完整的结果，还需要一次补齐下面这些信息：”+ 按能力分段的问题 + “可以放在一条消息里一次发给我”。`clarification.missing_fields` 是各步的并集。用户一条消息回答（“月收入 2 万，月支出 1 万；1B 2D 3D 4C 5C 6B 7C 8C”）即可续跑出结果。只有一个能力追问时保持该能力自己的解释。
 
 **任务清单（类似 Claude Code 的 TodoWrite）**：清单每次变化都发一次 `todo_updated` 事件，payload 是整表快照 `[{id, capability, title, core, status}]` + `reason`（`plan` / `start` / `finish` / `reflect` / `final`）。状态：`pending → in_progress → done | partial | blocked | failed | stopped | skipped`。单能力问题清单就是 1 条，复杂问题 2–6 条。快照不含子指令原文（里面有用户数字）。LangFuse 只记 plan / reflect / final 三次快照（每步已有自己的观测节点）。本地测试台右侧顶部实时显示这份清单。
 

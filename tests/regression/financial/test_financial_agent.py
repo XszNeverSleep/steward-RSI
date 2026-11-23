@@ -1287,3 +1287,88 @@ async def test_langfuse_records_capability_generations(ctx_factory, request_fact
     assert ("extract", "generation") in starts
     dump = _strings(client.log)
     assert "15000" not in dump and "1.5 万" not in dump
+
+
+# ---------------------------------------------------------------------------
+# Ask everything at once, answer in one message (C5: F2 + F5 questionnaire)
+# ---------------------------------------------------------------------------
+
+ALL_ANSWERS = {str(n): letter for n, letter in zip(range(1, 9), "BDDCCBCC", strict=True)}
+
+
+def _c5_turn_one(ctx_factory, request_factory, extract_json):
+    model = RoutingModel(
+        orchestrator_plan=[plan(("F2", "我有 20 万闲钱，帮我看看财务健康", False), ("F5", "我有 20 万闲钱，帮我做大类资产配置", True))],
+        orchestrator_reflect=[reflect("continue")],
+        f2_extract=[extract_json(intent="diagnose", set_values={"liquid_savings": 200000})],
+        f2_explain=["目前还不能完成完整诊断。需要补充：每月总收入、每月总支出。"],
+        f5_extract=[json.dumps({"intent": "allocate", "amount": 200000})],
+        f5_explain=["测评共 8 题……下面是还没答的题。"],
+    )
+    return model, _ctx(ctx_factory, request_factory, "我有 20 万闲钱，怎么理财？", model)
+
+
+async def test_need_info_from_several_steps_is_one_checklist(ctx_factory, request_factory, extract_json):
+    _, ctx = _c5_turn_one(ctx_factory, request_factory, extract_json)
+    result = await _orchestrate(ctx)
+    output = result.structured_output
+
+    assert output["status"] == "need_info" and _path(result) == ["F2", "F5"]
+    text = output["explanation"]
+    assert text.startswith("要给你完整的结果，还需要一次补齐下面这些信息：")
+    assert "目前还不能完成完整诊断" not in text and "测评共 8 题……" not in text  # step preambles dropped
+    assert "每月的总收入大约是多少？" in text
+    assert "第 1 题" in text and "第 8 题" in text
+    assert text.count("第 3 题") == 1
+    assert "一条消息" in text
+    assert result.clarification.question == text
+    missing = result.clarification.missing_fields
+    assert "第 1 题" in missing and len(missing) == len(set(missing))
+
+
+async def test_one_message_answers_everything(ctx_factory, request_factory, extract_json):
+    _, ctx = _c5_turn_one(ctx_factory, request_factory, extract_json)
+    first = await _orchestrate(ctx)
+    state = first.structured_output["data"]["state"]
+    assert [t["status"] for t in state["todos"]] == ["partial", "blocked"]
+
+    answer = "月收入 2 万，月支出 1 万；1B 2D 3D 4C 5C 6B 7C 8C"
+    model = RoutingModel(
+        orchestrator_plan=[plan(mode="resume")],
+        f2_extract=[extract_json(intent="diagnose", set_values={"monthly_income": 20000, "monthly_expense": 10000})],
+        f5_extract=[json.dumps({"intent": "assess", "answers": ALL_ANSWERS})],
+        orchestrator_summary=["收支和测评都补齐了，按测评等级给出了配置比例。投资有风险。"],
+    )
+    second = await _orchestrate(
+        _ctx(ctx_factory, request_factory, answer, model, orchestrator_state=state)
+    )
+    output = second.structured_output
+    assert output["status"] == "success", output["explanation"][:200]
+    assert output["safety_level"] == "L2"
+    assert _todo_status(second) == ["done", "done"]
+    assert output["data"]["steps"][-1]["data"]["allocation"] is not None
+    assert model.calls.count("orchestrator_plan") == 1  # one resume, no extra question round
+
+
+@pytest.mark.live
+async def test_live_c5_one_shot_answers(ctx_factory, request_factory):
+    # Turn 1 asks for income/expense and the whole questionnaire at once; turn 2 answers everything.
+    model = _live_model()
+    first = await FinancialAgent().run(
+        ctx_factory(request_factory("我有 20 万闲钱，怎么理财？", capability_id=None, constraints={"today": TODAY}), model=model)
+    )
+    out = first.structured_output
+    assert out["status"] == "need_info", out["explanation"][:300]
+    assert "第 1 题" in out["explanation"] and "第 8 题" in out["explanation"]
+    assert "请先回复第" not in out["explanation"] and "只回复第" not in out["explanation"]
+
+    answer = "月收入 2 万，月支出 1 万；1B 2D 3D 4C 5C 6B 7C 8C"
+    second = await FinancialAgent().run(
+        ctx_factory(
+            request_factory(answer, capability_id=None, constraints={"today": TODAY, "orchestrator_state": out["data"]["state"]}),
+            model=model,
+        )
+    )
+    out = second.structured_output
+    assert out["status"] == "success", out["explanation"][:300]
+    assert out["data"]["steps"][-1]["data"].get("allocation"), out["explanation"][:300]
