@@ -370,6 +370,9 @@ async def _act(run: Run, state: GraphState) -> GraphState:
         status = ProductStatus(output["status"]) if output else ProductStatus.FAIL
         if status == ProductStatus.NEED_INFO:
             signals.append("need_info" if handoff.has_result(cap, output) else "need_info_no_result")
+        step_data = dict((output or {}).get("data") or {})
+        if (output or {}).get("charts") and "charts" not in step_data:
+            step_data["charts"] = output["charts"]  # F4 returns charts next to data
         record = StepRecord(
             todo_id=todo.id,
             capability=cap.code,
@@ -380,7 +383,7 @@ async def _act(run: Run, state: GraphState) -> GraphState:
             signals=signals,
             issue=issue,
             explanation=(output or {}).get("explanation") or "",
-            data=(output or {}).get("data") or {},
+            data=step_data,
             clarification=(output or {}).get("clarification"),
         )
         steps = [*steps, record]

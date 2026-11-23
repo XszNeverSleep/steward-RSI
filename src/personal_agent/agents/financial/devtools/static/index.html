@@ -67,6 +67,22 @@
   summary { cursor: pointer; color: var(--muted); font-size: 12px; }
   pre { margin: 6px 0 0; padding: 8px; background: #0f172a; color: #e2e8f0; border-radius: 8px; overflow: auto; font: 11px/1.45 var(--mono); max-height: 320px; }
   .muted { color: var(--muted); font-size: 12px; }
+  .chart { margin-top: 10px; border: 1px solid var(--line); border-radius: 10px; padding: 10px 12px; background: #fcfdff; }
+  .chart-title { font-size: 12px; font-weight: 600; color: var(--muted); margin-bottom: 8px; }
+  .bar-row { display: grid; grid-template-columns: 132px 1fr 74px; gap: 8px; align-items: center; font-size: 12px; margin: 3px 0; }
+  .bar-label { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .bar-track { position: relative; height: 10px; background: #eef1f5; border-radius: 6px; overflow: hidden; }
+  .bar-fill { position: absolute; top: 0; bottom: 0; border-radius: 6px; }
+  .bar-fill.pos { left: 50%; }
+  .bar-fill.neg { right: 50%; }
+  .bar-value { text-align: right; font-family: var(--mono); font-size: 11px; }
+  .line-chart { width: 100%; height: auto; }
+  .line-chart .axis { font-size: 9px; fill: #94a3b8; font-family: var(--mono); }
+  .legend { display: flex; flex-wrap: wrap; gap: 10px; margin-top: 6px; font-size: 11px; color: var(--muted); }
+  .legend .lg { display: inline-flex; align-items: center; gap: 4px; }
+  .legend i { width: 9px; height: 9px; border-radius: 2px; display: inline-block; }
+  .stack { display: flex; height: 14px; border-radius: 7px; overflow: hidden; }
+  .stack span { display: block; }
   .todos { margin: 4px 0 0; padding-left: 18px; }
   .todos li { margin: 2px 0; }
   .spin { display: inline-block; width: 10px; height: 10px; border: 2px solid #c7d2fe; border-top-color: var(--accent); border-radius: 50%; animation: spin .8s linear infinite; }
@@ -170,11 +186,107 @@ function renderAssistant(product, clarification) {
     safetyBadge(product.safety_level),
     product.sub_function ? `<span class="path">${esc(product.sub_function)}</span>` : "",
   ].join(" ");
-  let html = `<div class="meta">${meta}</div><div>${esc(product.explanation || "")}</div>`;
+  let html = `<div class="meta">${meta}</div><div>${esc(product.explanation || "")}</div>${chartsHtml(product)}`;
   if (clarification && clarification.question) {
     html += `<div class="clarify"><b>需要你补充：</b>${esc(clarification.question)}</div>`;
   }
   addMessage("assistant", html);
+}
+
+// ---- charts (chart data comes from F1/F4/F7; render it here instead of saying "见下方") ----
+const PALETTE = ["#2563eb", "#ea580c", "#059669", "#7c3aed", "#0891b2", "#dc2626", "#ca8a04", "#db2777", "#4f46e5", "#0d9488"];
+
+function chartsOf(product) {
+  const list = [];
+  if (Array.isArray(product.charts)) list.push(...product.charts);
+  const data = product.data || {};
+  if (Array.isArray(data.charts)) list.push(...data.charts);
+  // Older payloads kept charts only inside the step data.
+  for (const step of data.steps || []) {
+    const charts = (step.data || {}).charts;
+    if (Array.isArray(charts)) list.push(...charts);
+  }
+  const seen = new Set();
+  return list.filter((chart) => {
+    if (!chart || !chart.type) return false;
+    const key = chart.type + "|" + (chart.title || "");
+    if (seen.has(key)) return false;
+    seen.add(key);
+    return true;
+  });
+}
+function chartsHtml(product) {
+  const charts = chartsOf(product);
+  if (!charts.length) return "";
+  return charts.map(renderChart).join("");
+}
+function renderChart(chart) {
+  const title = esc(chart.title || "");
+  if (chart.type === "line") return lineChart(chart, title);
+  if (chart.type === "pie") return pieChart(chart, title);
+  return barChart(chart, title, esc(chart.unit || ""));
+}
+function barItems(chart) {
+  if (Array.isArray(chart.items) && chart.items.length) return chart.items;
+  const series = (chart.series || [])[0];
+  return ((series && series.points) || []).map((p) => ({ label: String(p[0]), value: Number(p[1]) }));
+}
+function barChart(chart, title, unit) {
+  const items = barItems(chart);
+  if (!items.length) return "";
+  const values = items.map((i) => Number(i.value) || 0);
+  const maxAbs = Math.max(...values.map((v) => Math.abs(v)), 1e-9);
+  const signed = values.some((v) => v < 0);
+  const rows = items.map((item, index) => {
+    const value = values[index];
+    const width = Math.max(1.5, (Math.abs(value) / maxAbs) * (signed ? 50 : 100));
+    const cls = signed ? (value >= 0 ? "pos" : "neg") : "";
+    const style = signed
+      ? `width:${width}%;background:${value >= 0 ? "#059669" : "#dc2626"}`
+      : `width:${width}%;background:${PALETTE[0]}`;
+    return `<div class="bar-row"><span class="bar-label" title="${esc(item.label)}">${esc(item.label)}</span>
+      <span class="bar-track"><span class="bar-fill ${cls}" style="${style}"></span></span>
+      <span class="bar-value">${value.toFixed(2)}${esc(unit)}</span></div>`;
+  }).join("");
+  return `<div class="chart"><div class="chart-title">${title}</div>${rows}</div>`;
+}
+function lineChart(chart, title) {
+  const series = (chart.series || []).filter((s) => s && (s.points || []).length);
+  if (!series.length) return "";
+  const width = 560, height = 200, pad = 34;
+  const xs = series[0].points.map((p) => String(p[0]));
+  const ys = series.flatMap((s) => s.points.map((p) => Number(p[1])));
+  const min = Math.min(...ys), max = Math.max(...ys);
+  const span = max - min || 1;
+  const xAt = (i) => pad + (i / Math.max(1, xs.length - 1)) * (width - 2 * pad);
+  const yAt = (v) => height - pad - ((v - min) / span) * (height - 2 * pad);
+  const paths = series.map((s, k) => {
+    const points = s.points.map((p, i) => `${xAt(i).toFixed(1)},${yAt(Number(p[1])).toFixed(1)}`).join(" ");
+    const last = s.points[s.points.length - 1];
+    return `<polyline fill="none" stroke="${PALETTE[k % PALETTE.length]}" stroke-width="2" points="${points}"/>` +
+      `<circle cx="${xAt(s.points.length - 1).toFixed(1)}" cy="${yAt(Number(last[1])).toFixed(1)}" r="2.5" fill="${PALETTE[k % PALETTE.length]}"/>`;
+  }).join("");
+  const legend = series.map((s, k) =>
+    `<span class="lg"><i style="background:${PALETTE[k % PALETTE.length]}"></i>${esc(s.label || s.name || "")}</span>`).join("");
+  return `<div class="chart"><div class="chart-title">${title}</div>
+    <svg viewBox="0 0 ${width} ${height}" class="line-chart">
+      <text x="4" y="${yAt(max).toFixed(1)}" class="axis">${max.toFixed(1)}</text>
+      <text x="4" y="${yAt(min).toFixed(1)}" class="axis">${min.toFixed(1)}</text>
+      <text x="${pad}" y="${height - 10}" class="axis">${esc(xs[0])}</text>
+      <text x="${width - pad}" y="${height - 10}" text-anchor="end" class="axis">${esc(xs[xs.length - 1])}</text>
+      ${paths}
+    </svg><div class="legend">${legend}</div></div>`;
+}
+function pieChart(chart, title) {
+  const items = (chart.items || []).filter((i) => Number(i.value) > 0);
+  if (!items.length) return "";
+  const total = items.reduce((sum, i) => sum + Number(i.value), 0) || 1;
+  const percent = (item) => Number(item.percent ?? (Number(item.value) / total) * 100);
+  const segments = items.map((item, k) =>
+    `<span title="${esc(item.label)}" style="width:${percent(item)}%;background:${PALETTE[k % PALETTE.length]}"></span>`).join("");
+  const legend = items.map((item, k) =>
+    `<span class="lg"><i style="background:${PALETTE[k % PALETTE.length]}"></i>${esc(item.label)} ${percent(item).toFixed(1)}%</span>`).join("");
+  return `<div class="chart"><div class="chart-title">${title}</div><div class="stack">${segments}</div><div class="legend">${legend}</div></div>`;
 }
 
 // ---- trace ----

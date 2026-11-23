@@ -1117,3 +1117,21 @@ async def test_last_auxiliary_step_need_info_still_succeeds(ctx_factory, request
     assert result.structured_output["status"] == "success"
     assert _todo_status(result) == ["done", "partial"]
     assert result.clarification is None
+
+
+async def test_charts_are_hoisted_to_the_result(ctx_factory, request_factory):
+    chart = {"type": "bar", "title": "区间涨跌幅排序", "unit": "%", "items": [{"label": "DAX", "value": 9.42}]}
+    model = RoutingModel(orchestrator_plan=[plan(("F7", "近半年全球指数涨跌幅排序"))])
+    f7 = FakeRunner(product("F7.1", F7_TEXT, data={"returns": [], "charts": [chart]}))
+    result = await _orchestrate(_ctx(ctx_factory, request_factory, "全球指数涨跌幅", model), {"F7": f7})
+    assert result.structured_output["data"]["charts"] == [chart]
+
+
+async def test_f4_top_level_charts_reach_the_result(ctx_factory, request_factory):
+    line = {"type": "line", "title": "储蓄账户余额曲线", "unit": "元", "series": [{"name": "余额", "points": [[0, 1]]}]}
+    model = RoutingModel(orchestrator_plan=[plan(("F4", "攒钱测算"))])
+    f4 = FakeRunner({**product("F4.1", "每月需存 500 元。"), "charts": [line]})
+    result = await _orchestrate(_ctx(ctx_factory, request_factory, "攒钱", model), {"F4": f4})
+    data = result.structured_output["data"]
+    assert data["charts"] == [line]
+    assert data["steps"][0]["data"]["charts"] == [line]

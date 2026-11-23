@@ -82,9 +82,18 @@ def _failure(ctx: ExecutionContext, code: ErrorCode, message: str, *, status: Ag
 def _build_output(final: GraphState, context: dict[str, Any], notes: list[str]) -> OrchestratorOutput:
     todos, steps = final.get("todos", []), final.get("steps", [])
     outcome = final.get("outcome")
+    charts: list[dict[str, Any]] = []
+    seen: set[tuple[str, str]] = set()
+    for step in steps:
+        for chart in (step.data or {}).get("charts") or []:
+            key = (str(chart.get("type")), str(chart.get("title")))
+            if key not in seen:
+                seen.add(key)
+                charts.append(chart)
     data = OrchestratorData(
         todos=todos,
         steps=steps,
+        charts=charts,
         reply_kind=final.get("reply_kind"),
         state=OrchestratorState(
             todos=todos,

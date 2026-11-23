@@ -143,6 +143,7 @@ class ClarificationPayload(BaseModel):
 class OrchestratorData(BaseModel):
     todos: list[Todo] = Field(default_factory=list)
     steps: list[StepRecord] = Field(default_factory=list)
+    charts: list[dict[str, Any]] = Field(default_factory=list)  # hoisted from steps for the front end
     reply_kind: str | None = None
     state: OrchestratorState = Field(default_factory=OrchestratorState)
     notes: list[str] = Field(default_factory=list)
