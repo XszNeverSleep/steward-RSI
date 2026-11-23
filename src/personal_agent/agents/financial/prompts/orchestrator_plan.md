@@ -9,6 +9,7 @@
   "reply_kind": "chitchat | out_of_scope | null",
   "questions": ["clarify 时一次性列出要补的信息，最多 3 条"],
   "profile": {"monthly_income": 15000, "monthly_expense": 10000, "liquid_savings": 30000},
+  "missing_fields": ["clarify 时缺的档案字段，只能取 profile 的键名"],
   "todos": [{"capability": "F1–F7 之一", "goal": "交给这个能力的子指令", "core": true}]
 }
 ```
@@ -30,6 +31,7 @@
 - 只问计划需要的，能不问就不问；最多 3 条，每条可以把几个相关数字放在一起问。
 - 常见需要：月收入、月支出、现有存款、每月负债还款；攒钱/买房的目标金额或房价、期限或每月能存多少；理财的可投入金额、能承受的最大亏损、应急金是否留足。
 - 不要问：行情/估值、记账、反诈、闲聊、超范围；用户这一轮或之前已经说过的；风险测评题目（F5 自己会发问卷）。
+- `missing_fields`：clarify 时把问题里涉及的档案字段列出来，只能用 `monthly_income`、`monthly_expense`、`monthly_debt_payment`、`liquid_savings`、`total_assets`、`total_debt`；目标金额、期限这类不在其中的不用列。
 - `profile` 只填用户**明确说过**的数字（单位元），不要估算、不要编。`clarify` 和 `new` 都可以带 `profile`，系统会把它传给后面的能力，避免重复追问。
 - 有 `pending_request` 时：如果本轮是在回答它，不要再问已经回答过的问题；规划时把原问题、`pending_request` 的回答和本轮回答一起写进各步 `goal`。
 - `clarify_rounds` 为 1 时尽量别再问同一批问题；为 2 时必须直接规划，不要再输出 `clarify`。
@@ -59,7 +61,7 @@
 ## 示例（只示意结构）
 
 - “这个月我过得怎么样？” → `{"mode":"new","todos":[{"capability":"F1","goal":"统计我这个月的收支","core":false},{"capability":"F2","goal":"根据这个月收支诊断我的财务健康","core":true}]}`
-- “月入大概 1 万多，想 2 年攒 20 万” → `{"mode":"clarify","questions":["你每月到手收入和每月支出大约各是多少？","现在有多少存款，打算每月存多少？"],"profile":{}}`
+- “月入大概 1 万多，想 2 年攒 20 万” → `{"mode":"clarify","questions":["你每月到手收入和每月支出大约各是多少？","现在有多少存款，打算每月存多少？"],"missing_fields":["monthly_income","monthly_expense","liquid_savings"],"profile":{}}`
 - 上一轮问过收入/支出/存款，本轮“到手 1.5 万，每月花 1 万，存款 3 万” → 正常规划，`profile: {"monthly_income":15000,"monthly_expense":10000,"liquid_savings":30000}`
 - “我月入 1.5 万，每月花 1 万，想 2 年攒 20 万” → `{"mode":"new","todos":[{"capability":"F2","goal":"我月入 1.5 万，每月花 1 万，帮我看看财务健康","core":false},{"capability":"F4","goal":"我月入 1.5 万，每月花 1 万，想 2 年攒 20 万，每月要存多少","core":true},{"capability":"F3","goal":"我月入 1.5 万，按攒钱目标帮我做个预算","core":false}]}`
 - “想买 300 万的房，首付三成，现在有 30 万存款，月入 3 万，3 年内能买吗？” → F4（core，首付储蓄 + 房贷月供，goal 带上 300 万、三成、30 万、月入 3 万、3 年）→ F2（core: false，看买房后的负债收入比）；只给了房价没给存款时照样这样排，由 F4 追问

@@ -464,7 +464,7 @@ plan ──┬─ direct_reply ────────────────�
 ```
 
 - **plan**（hy4-flash，JSON）：先判断信息够不够。要算钱但缺关键数字时输出 `mode: "clarify"` + 最多 3 个问题（一次性问完，含 `profile` 里用户已给的数字），这一轮不执行任何能力；用户答完下一轮再规划。够用则输出 `todos[{capability: F1–F7, goal, core}]`，同样可以带 `profile`，数字会写进 `financial_state` 传给后续能力，避免重复追问。全局最多追问 2 轮。、`resume` 或 `direct_reply`。`goal` 是交给原子能力的子指令，原样带上用户原话里的数字；Python 校验能力编号和步数（≤ 6），非法重试一次。
-- **act**：用 `dataclasses.replace(ctx, request=…)` 构造子上下文（共享 tracer / budget / tools；`ExecutionContext.child()` 仍是 stub），截图只交给第一个能处理截图的能力（F1 / F4 / F6）。
+- **act**：用 `dataclasses.replace(ctx, request=…, models=…)` 构造子上下文（共享 tracer / budget / tools；`ExecutionContext.child()` 仍是 stub），截图只交给第一个能处理截图的能力（F1 / F4 / F6）。原子能力的模型调用一律带 `reasoning_effort: "none"`（见下面“推理开关”）。
 - **reflect**（JSON）：只看各步的状态、安全等级和信号（不含原文），输出 `continue | revise | finish`；最多 3 次，失败时默认继续（有被卡住的步骤时默认停下追问）。
 - **finalize**：单步直接用该能力的 explanation；多步时 LLM 写一段总结论放在最前面，后面原样附各步结果。结论校验：数字必须来自各步结果、禁用词、无内部编号、有 L2 步骤时必须有风险提示；失败重试一次，再失败用模板。
 
@@ -491,15 +491,38 @@ plan ──┬─ direct_reply ────────────────�
 | 闲聊 / 超范围 | `success` / `fail`，`sub_function: none` | L0 |
 | 预算耗尽 | `BLOCKED` | — |
 
+**任务清单（类似 Claude Code 的 TodoWrite）**：清单每次变化都发一次 `todo_updated` 事件，payload 是整表快照 `[{id, capability, title, core, status}]` + `reason`（`plan` / `start` / `finish` / `reflect` / `final`）。状态：`pending → in_progress → done | partial | blocked | failed | stopped | skipped`。单能力问题清单就是 1 条，复杂问题 2–6 条。快照不含子指令原文（里面有用户数字）。LangFuse 只记 plan / reflect / final 三次快照（每步已有自己的观测节点）。本地测试台右侧顶部实时显示这份清单。
+
+**推理开关**：只有主干自己的 plan / reflect / summary 用模型默认推理；原子能力（无论经主干还是直调）的上下文被 `models_policy.NoReasoningClient` 包一层，请求里补 `reasoning_effort: "none"`（tokenlink hy4-flash 只认这个值；调用方显式给了别的值不覆盖）。原子能力的数值都由 Python 算，LLM 只抽参数和写解释。F7 拉行情改为并发（`FETCH_CONCURRENCY = 4`，结果顺序与目录一致）。
+
 多轮：调用方把 `data.state` 放回 `constraints["orchestrator_state"]`。规划器判断本轮是在回答上一轮的追问时输出 `resume`，系统把用户的补充信息追加到所有未完成步骤的子指令后（`补充信息：…`）再续跑。
 
-**LangFuse（可选）**：`.env` 里同时配置 `LANGFUSE_PUBLIC_KEY`、`LANGFUSE_SECRET_KEY`、`LANGFUSE_HOST`（或 `LANGFUSE_BASE_URL`）才上报；否则 no-op。每次运行一个 agent 根节点，下挂 plan / reflect / summary 的 generation（模型、token、prompt sha）和每步原子能力的 tool 节点（能力、状态、安全等级、信号）。不上报用户原文、子指令、金额和 key；SDK 报错时自动停用，不影响结果。
+**LangFuse（可选）**：`.env` 里同时配置 `LANGFUSE_PUBLIC_KEY`、`LANGFUSE_SECRET_KEY`、`LANGFUSE_HOST`（或 `LANGFUSE_BASE_URL`）才上报；否则 no-op。每次运行一个 agent 根节点，下挂 plan / reflect / summary 的 generation（模型、token、prompt sha）和每步原子能力的 tool 节点（能力、状态、安全等级、信号）；原子能力内部的 extract / explain 记成该步下面的 generation（只有 purpose、token、耗时）。根节点的 LangFuse trace id 由 `request.trace_id` 确定性生成（`Langfuse.create_trace_id(seed=trace_id)`，已是 32 位 hex 则直接用），`parent_span_id` 是 16 位 hex 时挂到它下面——Steward 用同一个 `trace_id` 就会落在同一条 trace 里。不上报用户原文、子指令、金额和 key；SDK 报错时自动停用，不影响结果。
+
+**与 Steward 的分工与接入约定**
+
+| Steward 做 | 金融 Agent 做 |
+|---|---|
+| 唯一面对用户的会话；跨领域（金融 + 健康）拆解与合并 | 金融领域内的 todo 规划、执行、复盘 |
+| 用户档案 / 记忆：已知的收入、支出、存款等放进 `constraints["profile"]` | 所有数值计算（Python 确定性）和能力间数据传递 |
+| 汇总各子 Agent 的 `needs_input`，先用档案补 `missing_fields`，补不齐再一次性问用户，然后用 `clarification_answers` 续跑 | 判断本领域缺什么，给出 `missing_fields`（档案字段键名）和面向用户的问题文本；没有 Steward 时自己一次性追问（clarify 就是这个兜底） |
+| 路由：模糊或复合请求给 `financial.orchestrator`（或 `capability_id=None`），明确的单能力可以直调 `financial.xxx` | 金融安全闸（L3 代办交易 / 转账风险）——Steward 只能原样透传，不能降级或改写 |
+| Handoff：授权 `media_scope`、切分 `budget`（`max_steps` / `timeout_s` 生效）、带 `parent_task_id` / `parent_span_id` | 遵守预算和超时；超时后不再开新步骤，返回已完成部分并在 `notes` 记 `timeout` |
+| 保存子 Agent 状态（`data.state` → 下一轮 `constraints["orchestrator_state"]`、账本），下一轮放回 | 不落盘，状态全部通过 `structured_output.data.state` 往返 |
+| 跨结果冲突解决与最终综合（如“预算吃紧”与“健身课费用”）；综合时用 `AgentResult.summary`（多步时是经校验的短结论），展示时用 `structured_output.explanation` | 不嵌入健康规则，不调用 health |
+
+接入字段一览：
+
+- 入：`goal`、`inputs`（截图）、`constraints.profile`（`monthly_income` / `monthly_expense` / `monthly_debt_payment` / `liquid_savings` / `total_assets` / `total_debt`，元）、`constraints.orchestrator_state`、`constraints.ledger` / `risk_assessment` / `today`、`clarification_answers`（同 profile 键，数值或数字字符串）、`budget`。
+- 出：`AgentResult.status`（见 CLAUDE.md 的映射）、`summary`、`clarification{question, missing_fields, resume_token}`、`structured_output{status, safety_level, sub_function, explanation, data{todos, steps, charts, state, notes}}`、`usage`、`evidence_refs`。
+
+
 
 **待产品确认 / 已知缺口**
 
 1. 买房规划依赖 F4 的 `home`（见 F4 一节）；F4 计划贷款的月供会作为 `monthly_debt_payment` 传给 F2，用来算买房后的负债收入比（C3）。
 2. 估值 label 取沪深 300（没有就取第一条）传给 F5。
-3. 步数上限 8（且不超过 `policy.max_steps`），每次规划 ≤ 6 步，复盘 ≤ 3 次。
+3. 步数上限 8（且不超过 `policy.max_steps` 和 `request.budget.max_steps`），每次规划 ≤ 6 步，复盘 ≤ 3 次；`request.budget.timeout_s` 到点后不再开新步骤。
 4. 多步结果的格式：总结论 + 各步原文。
 5. C10（依赖 R1 定时触发）未覆盖。
 

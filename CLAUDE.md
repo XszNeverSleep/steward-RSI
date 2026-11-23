@@ -163,6 +163,8 @@ contracts
 - 规划器给每步标 `core`（直接回答用户问题的步骤）。缺信息时由复盘决定继续还是追问；结束时核心步骤仍缺信息就整体 `need_info`（C3-02），只有辅助步骤缺信息仍是 `success`（C5-01 的 F2 缺收入不影响配置）。不要用“这一步有没有算出结果”做硬规则——C5-01 会被误拦。续跑时把用户补充追加到所有未完成步骤的子指令后，不能替换原子指令（否则会丢原始条件）。
 - C3 买房：F4 用 `home` 段把房价换算成首付缺口和贷款（C3 口径：现有存款不增值；默认三成 / 30 年 / 3%）；F4 月供经 handoff 写进 F2 的 `monthly_debt_payment`。最后一步是辅助步骤且只缺信息时仍是 success。
 - 测试用 `RoutingModel` 按 system prompt 首行路由所有 LLM 调用（主干 + 原子能力），可以真实串联原子能力。
+- 推理开关：hy4-flash 默认带推理，输出 token 大部分是推理（慢的主因）。只有主干 plan / reflect / summary 推理；原子能力的上下文用 `models_policy.NoReasoningClient` 补 `reasoning_effort: "none"`（tokenlink 只认 `"none"`，`low` / `minimal` / `enable_thinking` 都无效）。不改 `configs/`。
+- 清单：每次 todo 变化发 `todo_updated` 整表快照（不含子指令原文）。Steward 接入约定（`constraints.profile`、`clarification_answers`、`missing_fields`、`budget.max_steps / timeout_s`、短 `summary`、LangFuse trace 合并）写在 `agents/financial/README.md` 主干一节。
 
 ## 添加一个能力的流程
 

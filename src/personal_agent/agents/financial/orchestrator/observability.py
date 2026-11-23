@@ -4,7 +4,12 @@ from __future__ import annotations
 
 import logging
 import os
+import string
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
 from typing import Any
+
+from personal_agent.contracts.trace import EventType
 
 logger = logging.getLogger(__name__)
 
@@ -37,6 +42,46 @@ class _Handle:
             return
         self._observer.guard(lambda: (self._raw.update(**fields) if fields else None, self._raw.end()))
 
+    def child(self, name: str, *, as_type: str = "span", **fields: Any) -> _Handle:
+        if self._raw is None:
+            return _Handle(self._observer, None)
+        return _Handle(self._observer, self._observer.guard(lambda: self._raw.start_observation(name=name, as_type=as_type, **fields)))
+
+
+def langfuse_trace_id(seed: str) -> str:
+    """Deterministic LangFuse trace id for an external trace_id (same as Langfuse.create_trace_id)."""
+    from langfuse import Langfuse
+
+    return Langfuse.create_trace_id(seed=seed)
+
+
+def _is_hex(value: str | None, length: int) -> bool:
+    return bool(value) and len(value) == length and all(c in string.hexdigits for c in value)
+
+
+class ObservedTracer:
+    """Tracer wrapper for one step: capability model calls also become LangFuse generations."""
+
+    def __init__(self, inner: Any, step: _Handle) -> None:
+        self._inner = inner
+        self._step = step
+
+    @asynccontextmanager
+    async def span(self, name: str, **fields: Any) -> AsyncIterator[str]:
+        async with self._inner.span(name, **fields) as span_id:
+            yield span_id
+
+    def emit(self, event_type: Any, payload: Any = None, **fields: Any) -> None:
+        self._inner.emit(event_type, payload, **fields)
+        if event_type == EventType.MODEL_RESPONSE and isinstance(payload, dict) and fields.get("status") == "ok":
+            self._step.child(
+                str(payload.get("purpose") or "model"),
+                as_type="generation",
+                model=payload.get("model"),
+                usage_details={"input": payload.get("input_tokens", 0), "output": payload.get("output_tokens", 0)},
+                metadata={"latency_s": payload.get("latency_s")},
+            ).end()
+
 
 class Observer:
     """Thin, failure-proof wrapper: a LangFuse trace with one root and flat child observations."""
@@ -59,8 +104,19 @@ class Observer:
             self._client = None
             return None
 
-    def begin(self, name: str, metadata: dict[str, Any]) -> None:
-        self._root = self.guard(lambda: self._client.start_observation(name=name, as_type="agent", metadata=metadata))
+    def begin(self, name: str, metadata: dict[str, Any], *, trace_id: str | None = None, parent_span_id: str | None = None) -> None:
+        """Join the caller's LangFuse trace: the same trace_id seed (e.g. from Steward) gives the same trace."""
+
+        def start() -> Any:
+            context: dict[str, str] = {}
+            if trace_id:
+                context["trace_id"] = trace_id if _is_hex(trace_id, 32) else langfuse_trace_id(trace_id)
+            if context and _is_hex(parent_span_id, 16):
+                context["parent_span_id"] = parent_span_id
+            extra = {"trace_context": context} if context else {}
+            return self._client.start_observation(name=name, as_type="agent", metadata=metadata, **extra)
+
+        self._root = self.guard(start)
 
     def child(self, name: str, *, as_type: str = "span", **fields: Any) -> _Handle:
         if self._root is None:

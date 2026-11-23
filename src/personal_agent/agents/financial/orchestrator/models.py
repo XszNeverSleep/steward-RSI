@@ -32,6 +32,7 @@ SAFETY_ORDER = ("L0", "L1", "L2", "L3")
 
 class TodoStatus(StrEnum):
     PENDING = "pending"
+    IN_PROGRESS = "in_progress"
     DONE = "done"
     PARTIAL = "partial"  # need_info, but later steps continued with the partial result
     FAILED = "failed"
@@ -62,6 +63,7 @@ class PlanDecision(BaseModel):
     todos: list[TodoDraft] = Field(default_factory=list)
     questions: list[str] = Field(default_factory=list)  # clarify: everything to ask, at once
     profile: dict[str, Any] = Field(default_factory=dict)  # financial numbers the user already gave
+    missing_fields: list[str] = Field(default_factory=list)  # clarify: PROFILE_FIELDS keys still missing
 
     @model_validator(mode="after")
     def _check(self) -> PlanDecision:
@@ -78,11 +80,14 @@ class PlanDecision(BaseModel):
                 raise ValueError("clarify must not include todos; plan after the answers arrive")
         elif self.questions:
             raise ValueError("questions are only allowed in clarify mode")
-        self.profile = _clean_profile(self.profile)
+        self.profile = clean_profile(self.profile)
+        self.missing_fields = [f for f in dict.fromkeys(self.missing_fields) if f in PROFILE_FIELDS]
+        if self.mode != "clarify":
+            self.missing_fields = []
         return self
 
 
-def _clean_profile(profile: dict[str, Any]) -> dict[str, float]:
+def clean_profile(profile: dict[str, Any]) -> dict[str, float]:
     cleaned: dict[str, float] = {}
     for key, value in profile.items():
         if key not in PROFILE_FIELDS or isinstance(value, bool):

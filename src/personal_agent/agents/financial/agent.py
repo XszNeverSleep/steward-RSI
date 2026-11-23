@@ -1,3 +1,4 @@
+import dataclasses
 from pathlib import Path
 
 import yaml
@@ -8,6 +9,7 @@ from personal_agent.agents.financial.diagnosis.service import run_health_diagnos
 from personal_agent.agents.financial.fraud.service import run_fraud
 from personal_agent.agents.financial.ledger.service import run_ledger
 from personal_agent.agents.financial.market.service import run_market
+from personal_agent.agents.financial.models_policy import without_reasoning
 from personal_agent.agents.financial.orchestrator.service import run_orchestrator
 from personal_agent.agents.financial.planning.service import run_planning_calculator
 from personal_agent.contracts.agent import AgentResult
@@ -56,6 +58,8 @@ class FinancialAgent:
     async def run(self, ctx: ExecutionContext) -> AgentResult:
         if ctx.request.capability_id in (None, "financial.orchestrator"):
             return await run_orchestrator(ctx)
+        # Atomic capabilities run without model reasoning; only the backbone plans with it.
+        ctx = dataclasses.replace(ctx, models=without_reasoning(ctx.models))
         if ctx.request.capability_id == "financial.planning_calculator":
             return await run_planning_calculator(ctx)
         if ctx.request.capability_id == "financial.risk_allocation":

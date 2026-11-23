@@ -19,6 +19,7 @@ from typing import Any, TypedDict
 from langgraph.graph import END, START, StateGraph
 from pydantic import ValidationError
 
+from personal_agent.agents.financial.models_policy import without_reasoning
 from personal_agent.agents.financial.orchestrator import handoff
 from personal_agent.agents.financial.orchestrator.models import (
     PlanDecision,
@@ -30,7 +31,7 @@ from personal_agent.agents.financial.orchestrator.models import (
     TodoStatus,
     max_safety,
 )
-from personal_agent.agents.financial.orchestrator.observability import Observer
+from personal_agent.agents.financial.orchestrator.observability import ObservedTracer, Observer
 from personal_agent.agents.financial.orchestrator.registry import (
     ATOMIC,
     Runner,
@@ -55,8 +56,10 @@ SUMMARY_MAX_CHARS = 400
 SMALL_INT_LIMIT = 10
 JSON_FORMAT = {"type": "json_object"}
 RESUME_PREFIX = "补充信息："
+LANGFUSE_TODO_REASONS = ("plan", "reflect", "final")
 
 STATUS_CN = {
+    TodoStatus.IN_PROGRESS: "进行中",
     TodoStatus.DONE: "已完成",
     TodoStatus.PARTIAL: "部分完成，仍缺信息",
     TodoStatus.FAILED: "未能完成",
@@ -90,6 +93,7 @@ class GraphState(TypedDict, total=False):
     summary: str
     summary_fallback: bool
     questions: list[str]
+    missing_fields: list[str]
     pending_request: str | None
     clarify_rounds: int
 
@@ -108,6 +112,11 @@ class Run:
     evidence: list[str] = field(default_factory=list)
     issues: list[str] = field(default_factory=list)
     media_used: bool = False
+    started: float = field(default_factory=time.monotonic)
+
+    def timed_out(self) -> bool:
+        timeout = self.ctx.request.budget.timeout_s
+        return bool(timeout) and time.monotonic() - self.started >= timeout
 
     def span(self, stage: str):
         return self.ctx.tracer.span(
@@ -227,6 +236,19 @@ def _todo_view(todos: list[Todo]) -> list[dict[str, Any]]:
     return [{"capability": t.capability, "goal": t.goal, "core": t.core, "status": t.status.value} for t in todos]
 
 
+def _emit_todos(run: Run, todos: list[Todo], reason: str) -> None:
+    """Full checklist snapshot on every change (like a TodoWrite); goals stay out of the trace."""
+    if not todos:
+        return
+    items = [
+        {"id": t.id, "capability": t.capability, "title": ATOMIC[t.capability].name, "core": t.core, "status": t.status.value}
+        for t in todos
+    ]
+    run.emit("todo_updated", {"reason": reason, "todos": items}, "todos")
+    if reason in LANGFUSE_TODO_REASONS:  # per-step changes are already step observations
+        run.observer.child("todo_updated", as_type="event", metadata={"reason": reason, "todos": items}).end()
+
+
 # ---------------------------------------------------------------------------
 # Nodes
 # ---------------------------------------------------------------------------
@@ -279,6 +301,7 @@ async def _plan(run: Run, state: GraphState) -> GraphState:
                 "todos": [],
                 "outcome": "clarify",
                 "questions": decision.questions,
+                "missing_fields": decision.missing_fields,
                 "pending_request": run.goal,
                 "clarify_rounds": run.prior_clarify_rounds + 1,
                 "route": "finalize",
@@ -321,7 +344,7 @@ def _blocked(todos: list[Todo]) -> Todo | None:
     return next((t for t in todos if t.status == TodoStatus.BLOCKED), None)
 
 
-def _sub_ctx(run: Run, todo: Todo, step_no: int, context: dict[str, Any]) -> ExecutionContext:
+def _sub_ctx(run: Run, todo: Todo, step_no: int, context: dict[str, Any], obs: Any) -> ExecutionContext:
     cap = ATOMIC[todo.capability]
     request = run.ctx.request
     inputs: list[Any] = []
@@ -339,7 +362,9 @@ def _sub_ctx(run: Run, todo: Todo, step_no: int, context: dict[str, Any]) -> Exe
             "parent_task_id": request.task_id,
         }
     )
-    return dataclasses.replace(run.ctx, request=sub_request)
+    tracer = ObservedTracer(run.ctx.tracer, obs) if run.observer.enabled else run.ctx.tracer
+    # Atomic capabilities run without model reasoning; only the backbone plans with it.
+    return dataclasses.replace(run.ctx, request=sub_request, models=without_reasoning(run.ctx.models), tracer=tracer)
 
 
 async def _act(run: Run, state: GraphState) -> GraphState:
@@ -350,11 +375,17 @@ async def _act(run: Run, state: GraphState) -> GraphState:
         run.evidence.append(span)
         if run.ctx.budget.exhausted():
             return {"outcome": "blocked", "route": "finalize"}
+        if steps and run.timed_out():
+            _skip_pending(todos)
+            run.issues.append("timeout")
+            return {"route": "finalize"}
         step_no = len(steps) + 1
+        todo.status = TodoStatus.IN_PROGRESS
+        _emit_todos(run, todos, "start")
         run.emit(EventType.AGENT_HANDOFF, {"step": step_no, "capability": cap.code}, "execute")
         obs = run.observer.child(f"step_{step_no}_{cap.code}", as_type="tool", metadata={"capability": cap.capability_id})
         try:
-            result = await run.runners[cap.code](_sub_ctx(run, todo, step_no, context))
+            result = await run.runners[cap.code](_sub_ctx(run, todo, step_no, context, obs))
         except Exception as exc:  # noqa: BLE001 - a crashing capability becomes a failed step
             result = None
             issue = type(exc).__name__
@@ -418,10 +449,15 @@ def _skip_pending(todos: list[Todo]) -> None:
 
 def _next_route(run: Run, todos: list[Todo], steps: list[StepRecord], signals: list[str], reflections: int) -> str:
     pending = [t for t in todos if t.status == TodoStatus.PENDING]
-    limit = min(MAX_STEPS, getattr(run.ctx.policy, "max_steps", MAX_STEPS) or MAX_STEPS)
+    limits = (MAX_STEPS, getattr(run.ctx.policy, "max_steps", None), run.ctx.request.budget.max_steps)
+    limit = min(n for n in limits if n)
     if len(steps) >= limit:
         _skip_pending(todos)
         run.issues.append("step_limit")
+        return "finalize"
+    if pending and run.timed_out():
+        _skip_pending(todos)
+        run.issues.append("timeout")
         return "finalize"
     planned = {t.capability for t in todos}
     new_handoff = [s for s in signals if s.startswith("handoff:") and s.split(":", 1)[1] not in planned]
@@ -590,16 +626,24 @@ async def _finalize(run: Run, state: GraphState) -> GraphState:
 
 def build_graph(run: Run):
     async def plan(state: GraphState) -> GraphState:
-        return await _plan(run, state)
+        out = await _plan(run, state)
+        _emit_todos(run, out.get("todos", []), "plan")
+        return out
 
     async def act(state: GraphState) -> GraphState:
-        return await _act(run, state)
+        out = await _act(run, state)
+        _emit_todos(run, out.get("todos", state["todos"]), "finish")
+        return out
 
     async def reflect(state: GraphState) -> GraphState:
-        return await _reflect(run, state)
+        out = await _reflect(run, state)
+        _emit_todos(run, out.get("todos", state["todos"]), "reflect")
+        return out
 
     async def finalize(state: GraphState) -> GraphState:
-        return await _finalize(run, state)
+        out = await _finalize(run, state)
+        _emit_todos(run, state.get("todos", []), "final")
+        return out
 
     def route(state: GraphState) -> str:
         return state["route"]

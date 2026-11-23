@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from typing import Any
 
-from personal_agent.agents.financial.orchestrator.models import PROFILE_FIELDS
+from personal_agent.agents.financial.orchestrator.models import clean_profile
 from personal_agent.agents.financial.orchestrator.registry import ATOMIC, AtomicCapability
 
 FINANCIAL_KEY = "financial_state"
@@ -12,6 +12,7 @@ LEDGER_KEY = "ledger"
 ASSESSMENT_KEY = "risk_assessment"
 VALUATION_KEY = "valuation_label"
 TODAY_KEY = "today"
+PROFILE_KEY = "profile"
 # Keys a caller may seed directly; capability states are added from ATOMIC.
 CONTEXT_KEYS = (
     TODAY_KEY,
@@ -30,19 +31,18 @@ def initial_context(constraints: dict[str, Any], prior: dict[str, Any]) -> dict[
     for key in CONTEXT_KEYS:
         if constraints.get(key) is not None:
             context[key] = constraints[key]
+    # Profile numbers a caller (Steward) already knows about the user.
+    merge_profile(context, constraints.get(PROFILE_KEY))
     return context
 
 
-def merge_profile(context: dict[str, Any], profile: dict[str, Any]) -> None:
-    """Merge numbers the user stated before planning, so capabilities do not ask again."""
-    if not profile:
+def merge_profile(context: dict[str, Any], profile: Any) -> None:
+    """Merge known numbers (user words, Steward profile, clarification answers) into financial_state."""
+    if not isinstance(profile, dict) or not profile:
         return
-    current = dict(context.get(FINANCIAL_KEY) or {})
-    for key, value in profile.items():
-        if key in PROFILE_FIELDS and isinstance(value, int | float) and not isinstance(value, bool) and value >= 0:
-            current[key] = float(value)
-    if current:
-        context[FINANCIAL_KEY] = current
+    cleaned = clean_profile(profile)
+    if cleaned:
+        context[FINANCIAL_KEY] = {**(context.get(FINANCIAL_KEY) or {}), **cleaned}
 
 
 def build_constraints(context: dict[str, Any]) -> dict[str, Any]:

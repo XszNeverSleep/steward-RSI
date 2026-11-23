@@ -10,6 +10,7 @@ import pytest
 import yaml
 
 from personal_agent.agents.financial.agent import FinancialAgent
+from personal_agent.agents.financial.models_policy import NoReasoningClient
 from personal_agent.agents.financial.orchestrator import handoff
 from personal_agent.agents.financial.orchestrator.graph import fallback_summary, validate_summary
 from personal_agent.agents.financial.orchestrator.models import (
@@ -18,14 +19,18 @@ from personal_agent.agents.financial.orchestrator.models import (
     TodoStatus,
     max_safety,
 )
-from personal_agent.agents.financial.orchestrator.observability import Observer, client_from_env
+from personal_agent.agents.financial.orchestrator.observability import (
+    Observer,
+    client_from_env,
+    langfuse_trace_id,
+)
 from personal_agent.agents.financial.orchestrator.registry import (
     ATOMIC,
     DEFAULT_RUNNERS,
     render_capabilities,
 )
 from personal_agent.agents.financial.orchestrator.service import run_orchestrator
-from personal_agent.contracts.agent import AgentResult, AgentStatus, Usage
+from personal_agent.contracts.agent import AgentResult, AgentStatus, Budget, Usage
 from personal_agent.contracts.media import MediaPart, MediaRef
 from personal_agent.runtime.models.client import ModelRequest, ModelResponse
 from personal_agent.runtime.policies.policy import Policy
@@ -298,7 +303,7 @@ async def test_clarify_asks_everything_before_planning(ctx_factory, request_fact
     assert result.status == AgentStatus.NEEDS_INPUT
     assert output["status"] == "need_info" and output["sub_function"] == "none"
     assert all(q in output["explanation"] for q in QUESTIONS)
-    assert result.clarification.missing_fields == list(QUESTIONS)
+    assert result.clarification.missing_fields == []  # planner gave no profile keys
     assert f2.requests == []  # nothing runs before the info is complete
     state = output["data"]["state"]
     assert state["pending_request"] == "月入大概 1 万多，想 2 年攒 20 万"
@@ -836,7 +841,18 @@ async def test_langfuse_receives_redacted_tree(ctx_factory, request_factory):
 
     assert result.status == AgentStatus.SUCCESS
     names = [name for kind, name, _ in client.log if kind == "start"]
-    assert names == ["financial.orchestrator", "plan", "plan_created", "step_1_F6", "step_2_F2", "summary"]
+    assert names == [
+        "financial.orchestrator",
+        "plan",
+        "plan_created",
+        "todo_updated",
+        "step_1_F6",
+        "step_2_F2",
+        "summary",
+        "todo_updated",
+    ]
+    root = client.log[0][2]
+    assert root["trace_context"] == {"trace_id": langfuse_trace_id("trace-1")}  # joins the caller's trace
     generation = next(fields for kind, name, fields in client.log if name == "plan")
     assert generation["as_type"] == "generation"
     assert client.flushed == 1
@@ -1135,3 +1151,139 @@ async def test_f4_top_level_charts_reach_the_result(ctx_factory, request_factory
     data = result.structured_output["data"]
     assert data["charts"] == [line]
     assert data["steps"][0]["data"]["charts"] == [line]
+
+
+# ---------------------------------------------------------------------------
+# Checklist events, reasoning policy, Steward hooks
+# ---------------------------------------------------------------------------
+
+
+def _todo_events(tracer) -> list[tuple[str, list[str]]]:
+    return [
+        (e["payload"]["reason"], [t["status"] for t in e["payload"]["todos"]])
+        for e in tracer.events
+        if e["event_type"] == "todo_updated"
+    ]
+
+
+async def test_todo_checklist_is_streamed(ctx_factory, request_factory):
+    model = RoutingModel(
+        orchestrator_plan=[plan(("F2", "看看财务健康", False), ("F5", "做大类资产配置", True))],
+        orchestrator_summary=["先看了财务健康，再按平衡型给出配置。投资有风险。"],
+    )
+    runners = {"F2": FakeRunner(product("F2", F2_TEXT)), "F5": FakeRunner(product("F5.2", F5_TEXT, safety="L2"))}
+    ctx = _ctx(ctx_factory, request_factory, "我有 20 万闲钱，怎么理财？", model)
+    await _orchestrate(ctx, runners)
+
+    assert _todo_events(ctx.tracer) == [
+        ("plan", ["pending", "pending"]),
+        ("start", ["in_progress", "pending"]),
+        ("finish", ["done", "pending"]),
+        ("start", ["done", "in_progress"]),
+        ("finish", ["done", "done"]),
+        ("final", ["done", "done"]),
+    ]
+    snapshot = next(e["payload"]["todos"] for e in ctx.tracer.events if e["event_type"] == "todo_updated")
+    assert snapshot[0] == {"id": 1, "capability": "F2", "title": ATOMIC["F2"].name, "core": False, "status": "pending"}
+    assert "goal" not in snapshot[0]  # sub-goals carry user numbers; keep them out of the trace
+
+
+async def test_atomic_capabilities_run_without_reasoning(ctx_factory, request_factory, extract_json):
+    model = RoutingModel(
+        orchestrator_plan=[plan(("F2", "我月入 1.5 万，每月花 1 万，帮我看看财务健康"))],
+        f2_extract=[extract_json(intent="diagnose", set_values={"monthly_income": 15000, "monthly_expense": 10000})],
+    )
+    await _orchestrate(_ctx(ctx_factory, request_factory, "我月入 1.5 万，每月花 1 万，帮我看看财务健康", model))
+    efforts = {key: req.params.get("reasoning_effort") for key, req in zip(model.calls, model.requests, strict=True)}
+    assert efforts["orchestrator_plan"] is None  # the backbone keeps reasoning
+    assert efforts["f2_extract"] == "none"
+    assert efforts["f2_explain"] == "none"
+
+
+async def test_direct_capability_call_runs_without_reasoning(ctx_factory, request_factory, extract_json):
+    model = RoutingModel(f2_extract=[extract_json(intent="diagnose", set_values={"monthly_income": 15000, "monthly_expense": 10000})])
+    request = request_factory("我月入 1.5 万，每月花 1 万", capability_id="financial.health_diagnosis")
+    await FinancialAgent().run(ctx_factory(request, model=model))
+    assert {req.params.get("reasoning_effort") for req in model.requests} == {"none"}
+
+
+async def test_no_reasoning_client_keeps_explicit_value():
+    model = RoutingModel(orchestrator_plan=[{}])
+    client = NoReasoningClient(model)
+    plan_prompt = (PROMPTS_DIR / "orchestrator_plan.md").read_text(encoding="utf-8")
+    request = ModelRequest(role="sub_agent", messages=[{"role": "system", "content": plan_prompt}], params={"reasoning_effort": "high"})
+    await client.complete(request)
+    assert model.requests[0].params["reasoning_effort"] == "high"
+
+
+async def test_clarify_reports_machine_readable_missing_fields(ctx_factory, request_factory):
+    decision = {**clarify(*QUESTIONS), "missing_fields": ["monthly_income", "liquid_savings", "salary", "monthly_income"]}
+    model = RoutingModel(orchestrator_plan=[decision])
+    result = await _orchestrate(_ctx(ctx_factory, request_factory, "想 2 年攒 20 万", model))
+    assert result.clarification.missing_fields == ["monthly_income", "liquid_savings"]
+
+
+async def test_steward_profile_and_answers_reach_capabilities(ctx_factory, request_factory):
+    model = RoutingModel(orchestrator_plan=[plan(("F2", "帮我看看财务健康"))])
+    f2 = FakeRunner(product("F2", F2_TEXT))
+    request = request_factory(
+        "帮我看看财务健康",
+        capability_id=CAPABILITY_ID,
+        constraints={"today": TODAY, "profile": {"monthly_income": 15000, "bogus": 1}},
+    )
+    request = request.model_copy(update={"clarification_answers": {"liquid_savings": "30000", "note": "随便"}})
+    await _orchestrate(ctx_factory(request, model=model), {"F2": f2})
+
+    sent = f2.requests[0].constraints["financial_state"]
+    assert sent == {"monthly_income": 15000.0, "liquid_savings": 30000.0}
+    planner_input = json.loads(model.requests[0].messages[1].content)
+    assert planner_input["known_financials"] == sent  # planner sees them, so it will not ask again
+
+
+async def test_request_budget_max_steps_limits_plan(ctx_factory, request_factory):
+    model = RoutingModel(orchestrator_plan=[plan(("F2", "a"), ("F3", "b"))])
+    runners = {"F2": FakeRunner(product("F2", F2_TEXT)), "F3": FakeRunner()}
+    request = request_factory("帮我规划", capability_id=CAPABILITY_ID, constraints={"today": TODAY})
+    request = request.model_copy(update={"budget": Budget(max_steps=1)})
+    result = await _orchestrate(ctx_factory(request, model=model), runners)
+    assert _path(result) == ["F2"]
+    assert _todo_status(result) == ["done", "skipped"]
+    assert "主干提示：step_limit" in result.structured_output["data"]["notes"]
+
+
+async def test_request_timeout_stops_new_steps(ctx_factory, request_factory):
+    model = RoutingModel(orchestrator_plan=[plan(("F2", "a"), ("F3", "b"))])
+    runners = {"F2": FakeRunner(product("F2", F2_TEXT)), "F3": FakeRunner()}
+    request = request_factory("帮我规划", capability_id=CAPABILITY_ID, constraints={"today": TODAY})
+    request = request.model_copy(update={"budget": Budget(timeout_s=1e-9)})
+    result = await _orchestrate(ctx_factory(request, model=model), runners)
+    assert _path(result) == ["F2"]  # the first step always runs
+    assert result.status == AgentStatus.SUCCESS
+    assert "主干提示：timeout" in result.structured_output["data"]["notes"]
+
+
+async def test_multi_step_summary_is_the_short_conclusion(ctx_factory, request_factory):
+    summary = "先看了财务健康，再按平衡型给出配置。投资有风险。"
+    model = RoutingModel(
+        orchestrator_plan=[plan(("F2", "看看财务健康"), ("F5", "做大类资产配置"))], orchestrator_summary=[summary]
+    )
+    runners = {"F2": FakeRunner(product("F2", F2_TEXT)), "F5": FakeRunner(product("F5.2", F5_TEXT, safety="L2"))}
+    result = await _orchestrate(_ctx(ctx_factory, request_factory, "怎么理财？", model), runners)
+    assert result.summary == summary
+    assert result.structured_output["explanation"].startswith(summary)
+    assert F5_TEXT in result.structured_output["explanation"]
+
+
+async def test_langfuse_records_capability_generations(ctx_factory, request_factory, extract_json):
+    client = FakeLangfuse()
+    model = RoutingModel(
+        orchestrator_plan=[plan(("F2", "我月入 1.5 万，每月花 1 万，帮我看看财务健康"))],
+        f2_extract=[extract_json(intent="diagnose", set_values={"monthly_income": 15000, "monthly_expense": 10000})],
+    )
+    await _orchestrate(
+        _ctx(ctx_factory, request_factory, "我月入 1.5 万，每月花 1 万，帮我看看财务健康", model), langfuse=client
+    )
+    starts = [(name, fields.get("as_type")) for kind, name, fields in client.log if kind == "start"]
+    assert ("extract", "generation") in starts
+    dump = _strings(client.log)
+    assert "15000" not in dump and "1.5 万" not in dump

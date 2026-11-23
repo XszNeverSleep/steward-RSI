@@ -85,6 +85,11 @@
   .stack span { display: block; }
   .todos { margin: 4px 0 0; padding-left: 18px; }
   .todos li { margin: 2px 0; }
+  .checklist { border: 1px solid var(--line); border-radius: 10px; padding: 8px 12px; margin: 0 0 8px; background: #fcfdff; font-size: 13px; }
+  .checklist:empty { display: none; }
+  .checklist .ck { display: flex; gap: 8px; align-items: center; margin: 3px 0; }
+  .checklist .ck.done { color: var(--muted); }
+  .checklist .ck.in_progress { font-weight: 600; }
   .spin { display: inline-block; width: 10px; height: 10px; border: 2px solid #c7d2fe; border-top-color: var(--accent); border-radius: 50%; animation: spin .8s linear infinite; }
   @keyframes spin { to { transform: rotate(360deg); } }
   @media (max-width: 900px) { main { grid-template-columns: 1fr; } }
@@ -124,6 +129,7 @@
 
   <section>
     <h2>调用链 <span class="muted" id="traceHint"></span></h2>
+    <div class="checklist" id="checklist"></div>
     <div class="scroll" id="traceScroll"><div id="trace"></div></div>
   </section>
 </main>
@@ -310,6 +316,13 @@ function todoList(todos) {
   }).join("")}</ol>`;
 }
 
+const TODO_MARK = { pending: "☐", in_progress: "◐", done: "☑", partial: "◑", blocked: "⚠", failed: "✗", stopped: "⛔", skipped: "–" };
+function renderChecklist(todos) {
+  $("checklist").innerHTML = (todos || []).map((t) =>
+    `<div class="ck ${esc(t.status)}">${TODO_MARK[t.status] || "?"} <span class="cap ${esc(t.capability)}">${esc(t.capability)}</span> ${esc(t.title)}` +
+    `${t.core ? ' <span class="badge info">核心</span>' : ""}${t.status === "in_progress" ? ' <span class="spin"></span>' : ""}</div>`).join("");
+}
+
 function onTraceItem(item) {
   if (item.type === "span") {
     if (item.phase === "start") {
@@ -339,6 +352,8 @@ function onTraceItem(item) {
       card(cls, `工具 · ${esc(p.tool)} <span class="muted">第 ${esc(p.attempt)} 次 · ${esc(p.status || item.event_type)}${p.error ? " · " + esc(p.error) : ""}${p.latency_ms ? " · " + esc(p.latency_ms) + " ms" : ""}${p.backoff_s ? " · 退避 " + esc(p.backoff_s) + "s" : ""}</span>`);
     } else if (item.event_type === "clarification_requested") {
       card("plan", `<b>向用户追问</b> <span class="muted">${esc((p.missing_fields || []).join("、"))}</span>`);
+    } else if (item.event_type === "todo_updated") {
+      renderChecklist(p.todos);
     } else if (item.event_type === "step_finished") {
       // converted to a "step" item; nothing extra here
     } else {
@@ -455,6 +470,7 @@ async function send() {
   state.images = [];
   addUser(text, images.length);
   traceEl.innerHTML = "";
+  renderChecklist([]);
   setBusy(true);
   state.startedAt = Date.now();
   card("span", "▸ 发送请求");
@@ -545,6 +561,7 @@ $("newSession").addEventListener("click", async () => {
   state.sessionId = newSessionId();
   chatEl.innerHTML = "";
   traceEl.innerHTML = "";
+  renderChecklist([]);
   setBusy(false);
   addSystem("新会话：" + state.sessionId);
 });

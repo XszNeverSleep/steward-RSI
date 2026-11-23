@@ -6,6 +6,7 @@ F7-07 / F7-08 / F7-10 (and C7-01-D5 / C7-02-D5) are not referenced.
 
 from __future__ import annotations
 
+import asyncio
 import json
 import os
 import shutil
@@ -584,6 +585,43 @@ async def test_agent_partial_failure_lists_missing(request_factory, ctx_factory,
     out = result.structured_output
     assert out["status"] == "success" and [r["id"] for r in out["data"]["returns"]] == ["dax"]
     assert out["data"]["unsupported"] == [{"name": "法国 CAC 40", "reason": "no_data"}]
+
+
+class SlowMarketTools(FakeMarketTools):
+    """Tracks how many fetches overlap; later instruments finish first."""
+
+    def __init__(self, **kwargs):
+        super().__init__(**kwargs)
+        self.active = 0
+        self.peak = 0
+
+    async def call(self, tool_id, args):
+        self.active += 1
+        self.peak = max(self.peak, self.active)
+        await asyncio.sleep(0.01 / (len(self.calls) + 1))
+        try:
+            return await super().call(tool_id, args)
+        finally:
+            self.active -= 1
+
+
+async def test_agent_fetches_concurrently_in_catalog_order(request_factory, ctx_factory, model_factory):
+    from personal_agent.agents.financial.market.service import FETCH_CONCURRENCY
+
+    tools = SlowMarketTools(history=default_history(), fail={"cac40"})
+    result, _, _ = await _agent(
+        request_factory,
+        ctx_factory,
+        model_factory,
+        f7_extract(metrics=["return"], groups=["global"], period={"kind": "months", "n": 6}),
+        tools=tools,
+    )
+    out = result.structured_output
+    assert 1 < tools.peak <= FETCH_CONCURRENCY
+    serial = [r["id"] for r in sorted(out["data"]["returns"], key=lambda r: -r["return_pct"])]
+    assert [r["id"] for r in out["data"]["returns"]] == serial
+    assert {"name": "法国 CAC 40", "reason": "no_data"} in out["data"]["unsupported"]
+    assert [s["id"] for s in out["data"]["sources"]] == [a["instrument_id"] for _, a in tools.calls if a["instrument_id"] != "cac40"]
 
 
 async def test_agent_drawdown_recovery_flow(request_factory, ctx_factory, model_factory):

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import time
 from datetime import date
@@ -62,6 +63,7 @@ MODEL_ROLE = "sub_agent"
 STATE_KEY = "market_state"
 STRUCTURED_KEY = "market_request"
 TODAY_KEY = "today"
+FETCH_CONCURRENCY = 4  # Sina endpoints throttle bursts
 
 STATUS_MAP = {
     ProductStatus.SUCCESS: AgentStatus.SUCCESS,
@@ -406,15 +408,19 @@ async def _run_f7(ctx: ExecutionContext, usages: list[Usage], evidence: list[str
         history: dict[str, Any] = {}
         valuations: dict[str, Any] = {}
         sources: list[SeriesInfo] = []
-        for inst in plan.history:
-            output = await _fetch(ctx, HISTORY_TOOL, inst)
+        # Fetch concurrently (bounded: upstream rate limits); results keep catalog order.
+        gate = asyncio.Semaphore(FETCH_CONCURRENCY)
+
+        async def fetch(tool_id: str, inst: Instrument) -> dict[str, Any] | None:
+            async with gate:
+                return await _fetch(ctx, tool_id, inst)
+
+        jobs = [(HISTORY_TOOL, inst, history) for inst in plan.history]
+        jobs += [(VALUATION_TOOL, inst, valuations) for inst in plan.valuation]
+        outputs = await asyncio.gather(*(fetch(tool_id, inst) for tool_id, inst, _ in jobs))
+        for (_, inst, bucket), output in zip(jobs, outputs, strict=True):
             if output is not None:
-                history[inst.id] = output
-                sources.append(_info(inst, output))
-        for inst in plan.valuation:
-            output = await _fetch(ctx, VALUATION_TOOL, inst)
-            if output is not None:
-                valuations[inst.id] = output
+                bucket[inst.id] = output
                 sources.append(_info(inst, output))
         requested = len(plan.history) + len(plan.valuation)
         usages.append(Usage(tool_calls=requested))

@@ -124,7 +124,8 @@ def _build_output(final: GraphState, context: dict[str, Any], notes: list[str]) 
             sub_function="none",
             data=data,
             explanation=text,
-            clarification=ClarificationPayload(question=text, missing_fields=questions),
+            # missing_fields are profile keys a caller (Steward) can fill from memory before asking.
+            clarification=ClarificationPayload(question=text, missing_fields=final.get("missing_fields") or []),
         )
     if not steps:
         return OrchestratorOutput(
@@ -170,6 +171,8 @@ async def _run(ctx: ExecutionContext, run: Run, state: OrchestratorState) -> Age
     async with run.span("retrieve") as span:
         run.evidence.append(span)
         context = handoff.initial_context(request.constraints, state.context)
+        # Answers to a previous needs_input (contract path used by Steward / CLI).
+        handoff.merge_profile(context, request.clarification_answers)
         run.emit("context_loaded", {"keys": sorted(context)}, "retrieve")
 
     final: GraphState = await build_graph(run).ainvoke(
@@ -183,7 +186,8 @@ async def _run(ctx: ExecutionContext, run: Run, state: OrchestratorState) -> Age
     result = AgentResult(
         status=STATUS_MAP[output.status],
         structured_output=output.model_dump(mode="json"),
-        summary=output.explanation,
+        # Steward synthesizes from the short validated conclusion; explanation keeps the full text.
+        summary=final.get("summary") or output.explanation,
         evidence_refs=list(dict.fromkeys(run.evidence)),
         clarification=(
             ClarificationRequest(
@@ -209,7 +213,12 @@ async def run_orchestrator(
 ) -> AgentResult:
     request = ctx.request
     observer = Observer(langfuse_client if langfuse_client is not None else client_from_env())
-    observer.begin("financial.orchestrator", {"task_id": request.task_id, "trace_id": request.trace_id})
+    observer.begin(
+        "financial.orchestrator",
+        {"task_id": request.task_id, "trace_id": request.trace_id},
+        trace_id=request.trace_id,
+        parent_span_id=request.parent_span_id,
+    )
     run = Run(ctx=ctx, runners=runners or DEFAULT_RUNNERS, observer=observer, goal=_goal_text(request), prior_todos=[])
     async with ctx.tracer.span("financial.orchestrator", agent_id="financial", capability_id=CAPABILITY_ID):
         ctx.tracer.emit(
