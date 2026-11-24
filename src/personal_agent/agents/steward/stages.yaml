@@ -1,9 +1,15 @@
 # Agent-declared lifecycle stages. Each stage must map to >=1 regression test.
 # Stage ids are free-form per agent; spans tag them via TraceEvent.stage.
 stages:
-  - {stage_id: steward.parse_intent, description: intent + constraint extraction, test_ids: []}
-  - {stage_id: steward.decompose, description: task decomposition, test_ids: []}
-  - {stage_id: steward.route, description: choose sub-agent/capability, test_ids: []}
-  - {stage_id: steward.handoff, description: build AgentRequest (constraints, context_ref, media_scope), test_ids: []}
-  - {stage_id: steward.clarify, description: emit needs_input, test_ids: []}
-  - {stage_id: steward.synthesize, description: merge results, resolve conflicts, test_ids: []}
+  - {stage_id: steward.parse_intent, description: intent + constraint extraction,
+     test_ids: [tests/regression/steward/test_steward_agent.py::test_routes_financial_task]}
+  - {stage_id: steward.decompose, description: split cross-domain work into ordered steps,
+     test_ids: [tests/regression/steward/test_steward_agent.py::test_multi_domain_plan_runs_in_parallel]}
+  - {stage_id: steward.route, description: choose sub-agent per step from the registry,
+     test_ids: [tests/regression/steward/test_steward_agent.py::test_routes_health_task]}
+  - {stage_id: steward.handoff, description: build AgentRequest (constraints, context_ref, media_scope),
+     test_ids: [tests/regression/steward/test_steward_agent.py::test_financial_answers_become_clarification_answers]}
+  - {stage_id: steward.clarify, description: emit needs_input with structured questions,
+     test_ids: [tests/regression/steward/test_steward_agent.py::test_financial_need_info_becomes_one_ask]}
+  - {stage_id: steward.synthesize, description: merge results, resolve conflicts, write memory,
+     test_ids: [tests/regression/steward/test_steward_agent.py::test_multi_domain_sections_and_coordination]}

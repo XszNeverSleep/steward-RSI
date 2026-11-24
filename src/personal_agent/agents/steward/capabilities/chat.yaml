@@ -1,0 +1,41 @@
+capability_id: steward.chat
+owner_agent: steward
+owner: XszNeverSleep
+status: active
+version: "0.1"
+description: >
+  大内总管唯一入口：理解用户诉求并拆成 1–3 个金融 / 健康子任务（互不依赖的并行执行，有依赖的按 after 串行），
+  通过 AgentRegistry 交给子 Agent，自己不碰领域计算。子 Agent 缺信息时先用长期记忆补齐，补不齐就合并成一张
+  结构化问题卡（问卷带选项、数字带单位），用户一次提交后按子 Agent 的续跑协议继续；L3 安全闸原样直达并置顶。
+  结束时按域分段展示子 Agent 原文，多域追加一句经数字校验的协调结论，并给出记忆卡片（用了哪些、自动记住了哪些）。
+input_modalities: [text, image]
+input_schema:
+  type: object
+  properties:
+    goal: {type: string, description: "Raw user request."}
+    steward_session: {type: object, description: "Prior-turn session (messages, pending asks, financial state)."}
+    owner: {type: string, description: "Memory owner key; defaults to local."}
+    ui_action: {type: object, description: "Console memory action: view | forget."}
+output_schema:
+  type: object
+  required: [status, safety_level, sub_function, explanation, session]
+  properties:
+    status: {type: string, enum: [success, need_info, safety_confirm, fail]}
+    safety_level: {type: string, enum: [L0, L1, L2, L3]}
+    sub_function: {type: string, description: "Domains executed, e.g. financial+health."}
+    explanation: {type: string}
+    sections: {type: array, description: "Per-domain sub-agent text, verbatim."}
+    steps: {type: array}
+    ask:
+      type: [object, "null"]
+      description: >
+        Structured questions: {ask_id, intro, source{agent_id, task_id, kind}, questions[{id, label, kind,
+        field, options[{value,label}], unit}]}. Submit back as clarification_answers={ask_id, answers}.
+    memory: {type: object, description: "{saved, used} cards plus an optional memory view."}
+    session: {type: object, description: "Round-trip via constraints.steward_session."}
+tools: []
+test_ids:
+  - tests/regression/steward/test_steward_agent.py::test_routes_financial_task
+  - tests/regression/steward/test_steward_agent.py::test_multi_domain_plan_runs_in_parallel
+  - tests/regression/steward/test_steward_agent.py::test_financial_need_info_becomes_one_ask
+  - tests/regression/steward/test_steward_agent.py::test_health_consent_requires_explicit_approval

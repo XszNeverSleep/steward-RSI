@@ -1,0 +1,293 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Steward 测试台</title>
+<style>
+  :root { --bg:#0f1115; --panel:#171a21; --line:#262b36; --text:#e6e8ee; --dim:#8b93a7;
+          --accent:#5b8cff; --ok:#3fb950; --warn:#d29922; --bad:#f85149; }
+  * { box-sizing: border-box; }
+  body { margin:0; font:14px/1.55 -apple-system,"PingFang SC","Microsoft YaHei",sans-serif;
+         background:var(--bg); color:var(--text); height:100vh; display:flex; flex-direction:column; }
+  header { display:flex; align-items:center; gap:12px; padding:10px 16px; border-bottom:1px solid var(--line); }
+  header h1 { font-size:15px; margin:0; font-weight:600; }
+  header .dim { color:var(--dim); font-size:12px; }
+  header button { margin-left:auto; }
+  main { flex:1; display:flex; min-height:0; }
+  section.chat { flex:1.15; display:flex; flex-direction:column; min-width:0; border-right:1px solid var(--line); }
+  #messages { flex:1; overflow:auto; padding:16px; display:flex; flex-direction:column; gap:12px; }
+  .msg { max-width:92%; padding:10px 12px; border-radius:10px; white-space:pre-wrap; word-break:break-word; }
+  .msg.user { align-self:flex-end; background:#22304a; }
+  .msg.steward { align-self:flex-start; background:var(--panel); border:1px solid var(--line); }
+  .msg.meta { align-self:flex-start; color:var(--dim); font-size:12px; padding:0 4px; }
+  .badge { display:inline-block; font-size:11px; padding:1px 6px; border-radius:999px; border:1px solid var(--line); color:var(--dim); margin-left:6px; }
+  .badge.L1 { color:#79c0ff; border-color:#1f6feb55; } .badge.L2 { color:var(--warn); border-color:#d2992255; }
+  .badge.L3 { color:var(--bad); border-color:#f8514955; }
+  #ask { display:none; border-top:1px solid var(--line); padding:12px 16px; background:#13161d; }
+  #ask h3 { margin:0 0 8px; font-size:13px; font-weight:600; color:var(--accent); }
+  .q { margin-bottom:10px; }
+  .q .label { margin-bottom:4px; }
+  .opts { display:flex; flex-wrap:wrap; gap:6px; }
+  .opt { background:var(--panel); border:1px solid var(--line); color:var(--text); padding:6px 10px;
+         border-radius:8px; cursor:pointer; font-size:13px; text-align:left; }
+  .opt.sel { border-color:var(--accent); background:#1b2740; }
+  input[type=number], input[type=text] { background:var(--panel); border:1px solid var(--line); color:var(--text);
+         border-radius:8px; padding:6px 8px; width:180px; }
+  form.composer { display:flex; gap:8px; padding:12px 16px; border-top:1px solid var(--line); }
+  textarea { flex:1; resize:none; height:52px; background:var(--panel); color:var(--text);
+             border:1px solid var(--line); border-radius:10px; padding:8px 10px; font:inherit; }
+  button { background:var(--panel); color:var(--text); border:1px solid var(--line); border-radius:8px;
+           padding:7px 12px; cursor:pointer; font:inherit; }
+  button.primary { background:var(--accent); border-color:var(--accent); color:#fff; }
+  button:disabled { opacity:.5; cursor:default; }
+  section.trace { flex:1; display:flex; flex-direction:column; min-width:0; }
+  .trace-head { padding:8px 12px; border-bottom:1px solid var(--line); color:var(--dim); font-size:12px; display:flex; gap:8px; }
+  #trace { flex:1; overflow:auto; padding:10px 12px; font:12px/1.5 ui-monospace,SFMono-Regular,Menlo,monospace; }
+  .span { color:#9ecbff; }
+  .event { color:#c9d1d9; }
+  .event .et { color:var(--dim); }
+  .ok { color:var(--ok); } .warn { color:var(--warn); } .bad { color:var(--bad); }
+  .cardline { margin:8px 0; padding:8px 10px; border:1px dashed var(--line); border-radius:8px; font-size:12px; }
+  .cardline b { color:var(--accent); font-weight:600; }
+  .chip { display:inline-block; margin:2px 4px 2px 0; padding:2px 8px; border-radius:999px;
+          background:#1b2740; border:1px solid #2f4670; font-size:12px; }
+  #memoryPanel { display:none; position:fixed; inset:8% 20%; background:var(--panel); border:1px solid var(--line);
+                 border-radius:12px; padding:16px; overflow:auto; box-shadow:0 20px 60px #000a; z-index:9; }
+  #memoryPanel h2 { margin:0 0 12px; font-size:15px; }
+  .fact { display:flex; gap:8px; align-items:center; padding:6px 0; border-bottom:1px solid var(--line); }
+  .fact .k { color:var(--dim); min-width:110px; }
+  .fact button { padding:2px 8px; font-size:12px; }
+  .spinner { color:var(--dim); font-size:12px; padding:0 16px 8px; }
+</style>
+</head>
+<body>
+<header>
+  <h1>大内总管 · Steward</h1>
+  <span class="dim" id="health">连接中…</span>
+  <button id="memoryBtn">记忆</button>
+  <button id="resetBtn">新会话</button>
+</header>
+<main>
+  <section class="chat">
+    <div id="messages"></div>
+    <div id="ask"></div>
+    <div class="spinner" id="spinner" hidden>处理中…</div>
+    <form class="composer" id="composer">
+      <textarea id="input" placeholder="例如：我有 20 万闲钱怎么理财？ / 我每月餐饮预算 900，想减脂"></textarea>
+      <button class="primary" id="sendBtn" type="submit">发送</button>
+    </form>
+  </section>
+  <section class="trace">
+    <div class="trace-head"><span>调用链</span><span id="traceMeta"></span></div>
+    <div id="trace"></div>
+  </section>
+</main>
+<div id="memoryPanel"></div>
+<script>
+const sessionId = (() => {
+  const key = "steward-session";
+  let id = localStorage.getItem(key);
+  if (!id) { id = Math.random().toString(36).slice(2); localStorage.setItem(key, id); }
+  return id;
+})();
+const $ = (id) => document.getElementById(id);
+let currentAsk = null;
+let answerState = {};
+
+function addMessage(role, text, safety) {
+  const div = document.createElement("div");
+  div.className = "msg " + role;
+  div.textContent = text;
+  if (safety) {
+    const b = document.createElement("span");
+    b.className = "badge " + safety;
+    b.textContent = safety;
+    div.appendChild(b);
+  }
+  $("messages").appendChild(div);
+  $("messages").scrollTop = $("messages").scrollHeight;
+  return div;
+}
+
+function addMeta(text) {
+  const div = document.createElement("div");
+  div.className = "msg meta";
+  div.textContent = text;
+  $("messages").appendChild(div);
+  $("messages").scrollTop = $("messages").scrollHeight;
+}
+
+function traceLine(text, cls) {
+  const div = document.createElement("div");
+  div.className = cls || "event";
+  div.textContent = text;
+  $("trace").appendChild(div);
+  $("trace").scrollTop = $("trace").scrollHeight;
+}
+
+function renderAsk(ask) {
+  currentAsk = ask;
+  answerState = {};
+  const box = $("ask");
+  box.innerHTML = "";
+  if (!ask || !ask.questions || !ask.questions.length) { box.style.display = "none"; return; }
+  const h = document.createElement("h3");
+  h.textContent = ask.intro || "请补充以下信息（可以选，也可以直接在下面输入）";
+  box.appendChild(h);
+  ask.questions.forEach((q) => {
+    const wrap = document.createElement("div");
+    wrap.className = "q";
+    const label = document.createElement("div");
+    label.className = "label";
+    label.textContent = q.label + (q.unit ? `（${q.unit}）` : "");
+    wrap.appendChild(label);
+    if (q.kind === "single_choice" || q.kind === "confirm") {
+      const opts = document.createElement("div");
+      opts.className = "opts";
+      (q.options || []).forEach((opt) => {
+        const b = document.createElement("button");
+        b.type = "button";
+        b.className = "opt";
+        b.textContent = opt.label || opt.value;
+        b.onclick = () => {
+          answerState[q.id] = opt.value;
+          [...opts.children].forEach((c) => c.classList.remove("sel"));
+          b.classList.add("sel");
+        };
+        opts.appendChild(b);
+      });
+      wrap.appendChild(opts);
+    } else {
+      const input = document.createElement("input");
+      input.type = q.kind === "number" ? "number" : "text";
+      input.placeholder = q.unit ? `单位：${q.unit}` : "";
+      input.oninput = () => { answerState[q.id] = q.kind === "number" ? Number(input.value) : input.value; };
+      wrap.appendChild(input);
+    }
+    box.appendChild(wrap);
+  });
+  const submit = document.createElement("button");
+  submit.className = "primary";
+  submit.textContent = "提交答案";
+  submit.onclick = () => submitAsk();
+  box.appendChild(submit);
+  box.style.display = "block";
+}
+
+function submitAsk() {
+  if (!currentAsk) return;
+  const answers = { ...answerState };
+  const missing = (currentAsk.questions || []).filter((q) => answers[q.id] === undefined && q.required !== false);
+  if (missing.length) { addMeta(`还有 ${missing.length} 项没有填写`); return; }
+  addMessage("user", "已提交：" + Object.entries(answers).map(([k, v]) => `${k}=${v}`).join("；"));
+  renderAsk(null);
+  post("/api/answer", { session_id: sessionId, ask_id: currentAsk.ask_id, answers });
+}
+
+async function post(path, body) {
+  setBusy(true);
+  clearTrace();
+  const resp = await fetch(path, { method: "POST", headers: { "Content-Type": "application/json" },
+                                   body: JSON.stringify(body) });
+  const data = await resp.json();
+  if (!resp.ok) { addMeta("出错了：" + (data.error || resp.status)); setBusy(false); return; }
+  stream(data.request_id);
+}
+
+function stream(requestId) {
+  const es = new EventSource(`/api/events/${requestId}`);
+  es.onmessage = (ev) => {
+    const item = JSON.parse(ev.data);
+    if (item.type === "done") { es.close(); setBusy(false); return; }
+    if (item.type === "span") {
+      traceLine(`${item.phase === "start" ? "┌" : "└"} ${item.agent_id || ""} ${item.name || ""}` +
+                (item.latency_ms ? ` ${item.latency_ms}ms` : ""), "span");
+    } else if (item.type === "event") {
+      const brief = item.payload ? JSON.stringify(item.payload).slice(0, 160) : "";
+      traceLine(`  ${item.event_type} ${brief}`, "event");
+    } else if (item.type === "error") {
+      addMeta(item.message);
+    } else if (item.type === "result") {
+      renderResult(item.payload);
+    }
+  };
+  es.onerror = () => { es.close(); setBusy(false); };
+}
+
+function renderResult(payload) {
+  const sections = payload.sections || [];
+  if (sections.length > 1) {
+    sections.forEach((s) => addMessage("steward", s.text || "", s.safety_level));
+  } else {
+    addMessage("steward", payload.text || "（没有返回内容）", payload.safety_level);
+  }
+  const mem = payload.memory || {};
+  if (mem.used && mem.used.length) {
+    const line = document.createElement("div");
+    line.className = "cardline";
+    line.innerHTML = "<b>用了你的记忆</b> " + mem.used.map((f) =>
+      `<span class="chip">${f.label || f.key} ${f.value}${f.unit || ""}</span>`).join("");
+    $("messages").appendChild(line);
+  }
+  if (mem.saved && mem.saved.length) {
+    const line = document.createElement("div");
+    line.className = "cardline";
+    line.innerHTML = "<b>已自动记住</b> " + mem.saved.map((f) =>
+      `<span class="chip">${f.label || f.key} ${f.value}${f.unit || ""}</span>`).join("") +
+      " <button>撤销</button>";
+    line.querySelector("button").onclick = () => {
+      post("/api/memory", { session_id: sessionId, action: "forget", key: mem.saved[0].key });
+    };
+    $("messages").appendChild(line);
+  }
+  if (payload.trace_id) $("traceMeta").textContent = payload.trace_id.slice(0, 8);
+  renderAsk(payload.ask);
+  if (mem.view) renderMemory(mem.view);
+}
+
+function renderMemory(doc) {
+  const box = $("memoryPanel");
+  const facts = doc.facts || {};
+  const rows = Object.entries(facts).map(([key, f]) =>
+    `<div class="fact"><span class="k">${key}</span><span>${f.value}${f.unit || ""}</span>` +
+    `<span class="dim">${f.saved_at || ""}</span><button data-key="${key}">删除</button></div>`).join("");
+  box.innerHTML = `<h2>记忆（${doc.owner || ""}）</h2>` + (rows || "<div class='dim'>还没有记住任何内容</div>");
+  box.querySelectorAll("button").forEach((b) => {
+    b.onclick = () => post("/api/memory", { session_id: sessionId, action: "forget", key: b.dataset.key });
+  });
+  box.style.display = "block";
+}
+
+function clearTrace() { $("trace").innerHTML = ""; }
+function setBusy(busy) {
+  $("spinner").hidden = !busy;
+  $("sendBtn").disabled = busy;
+}
+
+$("composer").onsubmit = (ev) => {
+  ev.preventDefault();
+  const text = $("input").value.trim();
+  if (!text) return;
+  $("input").value = "";
+  addMessage("user", text);
+  post("/api/chat", { session_id: sessionId, text });
+};
+$("input").addEventListener("keydown", (ev) => {
+  if (ev.key === "Enter" && (ev.metaKey || ev.ctrlKey)) $("composer").requestSubmit();
+});
+$("memoryBtn").onclick = () => post("/api/memory", { session_id: sessionId, action: "view" });
+$("resetBtn").onclick = async () => {
+  await fetch("/api/reset", { method: "POST", headers: { "Content-Type": "application/json" },
+                              body: JSON.stringify({ session_id: sessionId }) });
+  $("messages").innerHTML = ""; clearTrace(); renderAsk(null);
+};
+$("memoryPanel").onclick = (ev) => { if (ev.target.id === "memoryPanel") ev.target.style.display = "none"; };
+
+fetch("/api/health").then((r) => r.json()).then((d) => {
+  const owners = [...new Set((d.catalog || []).map((c) => c.owner_agent))];
+  $("health").textContent = `${d.has_key ? "key 已配置" : "缺 key"} · ${owners.join(" / ") || "无能力"}`;
+}).catch(() => { $("health").textContent = "服务未就绪"; });
+</script>
+</body>
+</html>

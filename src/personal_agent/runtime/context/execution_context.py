@@ -1,4 +1,5 @@
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
+from typing import Any
 
 from personal_agent.contracts.agent import AgentRequest
 from personal_agent.runtime.context.budget import BudgetTracker
@@ -23,6 +24,12 @@ class ExecutionContext:
     profiles: UserProfileStore
     policy: Policy
 
-    def child(self, request: AgentRequest) -> "ExecutionContext":
-        """Context for a delegated sub-task: new span, carved budget, scoped tools/media."""
-        raise NotImplementedError
+    def child(self, request: AgentRequest, **overrides: Any) -> "ExecutionContext":
+        """Context for a delegated sub-task: new request, carved budget, scoped tools/media.
+
+        Overrides let the delegator narrow the context further (e.g. `policy=None` for an
+        agent that must run without a cost cap). The request itself carries `tool_scope`
+        and `media_scope`, so scoping is data, not code, here.
+        """
+        budget = self.budget.carve(request.budget)
+        return replace(self, request=request, budget=budget, **overrides)

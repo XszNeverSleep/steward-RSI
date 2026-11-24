@@ -1,19 +1,743 @@
-from pathlib import Path
+"""Steward: the single user-facing entry; routes work to sub-agents through the registry."""
 
-from personal_agent.contracts.agent import AgentResult
+from __future__ import annotations
+
+import asyncio
+import json
+import re
+import uuid
+from dataclasses import dataclass
+from datetime import date
+from pathlib import Path
+from typing import Any
+
+from pydantic import ValidationError
+
+from personal_agent.agents.base import load_capabilities, load_stages
+from personal_agent.agents.registry import AgentRegistry
+from personal_agent.agents.steward import adapters, review
+from personal_agent.agents.steward.memory import JsonMemoryStore
+from personal_agent.agents.steward.models import (
+    STORED_FIELDS,
+    AskPayload,
+    AskQuestion,
+    AskSource,
+    MemoryDoc,
+    MemoryFact,
+    PendingAsk,
+    PlanStep,
+    QuestionOption,
+    RouteDecision,
+    SessionState,
+    StewardOutput,
+)
+from personal_agent.contracts.agent import (
+    AgentRequest,
+    AgentResult,
+    AgentStatus,
+    Budget,
+    ClarificationRequest,
+    Usage,
+)
 from personal_agent.contracts.capability import CapabilitySpec, StageSpec
+from personal_agent.contracts.errors import ErrorCode, Issue
+from personal_agent.contracts.trace import EventType
 from personal_agent.runtime.context.execution_context import ExecutionContext
+from personal_agent.runtime.models.client import Message, ModelRequest
+
+SESSION_KEY = "steward_session"
+OWNER_KEY = "owner"
+CHILD_BUDGET = Budget(max_steps=12, timeout_s=240)
+MAX_REDO = 2
+PROMPT_DIR = Path(__file__).parent / "prompts"
+
+CHITCHAT_TEXT = "我是你的个人助理，可以同时安排金融和健康两件事：{caps}。有什么想处理的直接告诉我。"
+OUT_OF_SCOPE_TEXT = "这件事超出了我目前能处理的范围（金融和健康），我不会编造答案。"
+DOMAIN_LABEL = {"financial": "记账、预算、储蓄与贷款测算、风险测评与配置、行情估值、反诈",
+                "health": "健康档案、身体指标、体检解读、饮食与运动方案"}
+
+STATUS_MAP = {
+    "success": AgentStatus.SUCCESS,
+    "need_info": AgentStatus.NEEDS_INPUT,
+    "safety_confirm": AgentStatus.NEEDS_INPUT,
+    "fail": AgentStatus.FAILED,
+}
+
+
+@dataclass
+class StepOutcome:
+    step: PlanStep
+    result: AgentResult
+    task_id: str
+    text: str = ""
+    safety_level: str = "L0"
 
 
 class StewardAgent:
+    """Top-level entry point; delegates to sub-agents discovered through the registry."""
+
     agent_id = "steward"
     package_dir = Path(__file__).parent
 
+    def __init__(self, registry: AgentRegistry, *, memory: JsonMemoryStore | None = None) -> None:
+        self.registry = registry
+        self.memory = memory
+
     def capabilities(self) -> list[CapabilitySpec]:
-        raise NotImplementedError
+        return load_capabilities(self.package_dir, self.agent_id)
 
     def stages(self) -> list[StageSpec]:
-        raise NotImplementedError
+        return load_stages(self.package_dir, self.agent_id)
+
+    # -- entry -----------------------------------------------------------
 
     async def run(self, ctx: ExecutionContext) -> AgentResult:
-        raise NotImplementedError
+        request = ctx.request
+        session = _load_session(request)
+        store = self._store(request)
+        doc = store.load()
+        ui = request.constraints.get("ui_action")
+        if isinstance(ui, dict):
+            return self._ui_memory(ctx, store, ui, session)
+
+        answers_payload = request.clarification_answers or {}
+        ask_id = answers_payload.get("ask_id")
+        if ask_id:
+            pending = next((p for p in session.pending if p.ask_id == ask_id), None)
+            if pending is None:
+                return self._result(
+                    ctx, session, self._ask_again(session), Usage(), {"view": store.view()}
+                )
+            answers = dict(answers_payload.get("answers") or {})
+            return await self._resume(ctx, session, [pending], answers, store, doc)
+
+        goal = _goal_text(request)
+        if not goal.strip():
+            return self._failure(ctx, session, "没有收到内容。")
+
+        decision, usage = await self._route(ctx, goal, session, doc)
+        ctx.tracer.emit(
+            EventType.INTENT_PARSED,
+            {"intent": decision.intent, "steps": [s.domain for s in decision.steps]},
+            agent_id=self.agent_id,
+        )
+        if decision.intent == "memory":
+            return self._memory_turn(ctx, session, store, doc, decision)
+        if decision.intent == "cancel":
+            session.pending, session.pending_plan = [], None
+            return self._reply(ctx, session, "好，上一条待确认的问题我先放下了。", store)
+        if decision.intent == "answer":
+            pendings = _match_pending(session, decision.answers)
+            if pendings:
+                return await self._resume(ctx, session, pendings, decision.answers, store, doc)
+            return self._reply(ctx, session, "我没对上这是哪一道题的答案，可以再说一次吗？", store)
+        if decision.intent == "chitchat":
+            return self._reply(ctx, session, self._capability_intro(), store)
+        if decision.intent == "out_of_scope":
+            return self._reply(ctx, session, OUT_OF_SCOPE_TEXT, store, status="fail")
+
+        return await self._task_turn(ctx, session, decision, usage, store, doc)
+
+    # -- turns -----------------------------------------------------------
+
+    async def _task_turn(
+        self, ctx: ExecutionContext, session: SessionState, decision: RouteDecision,
+        usage: Usage, store: JsonMemoryStore, doc: MemoryDoc,
+    ) -> AgentResult:
+        session.pending = []  # a new task drops previously pending questions
+        session.pending_plan = None
+        facts, rejected = adapters.mentioned_facts(decision, _goal_text(ctx.request))
+        stored = store.remember(facts)
+        if rejected:
+            ctx.tracer.emit("memory_rejected", {"keys": [r.key for r in rejected]}, agent_id=self.agent_id)
+
+        if adapters.cross_domain_health_pass(decision):
+            session.pending_plan = decision.model_dump(mode="json")
+            ask = _consent_ask()
+            session.pending = [
+                PendingAsk(
+                    ask_id=ask.ask_id,
+                    agent_id="steward",
+                    kind="cross_domain_consent",
+                    task_id=ctx.request.task_id,
+                )
+            ]
+            session.remember("user", _goal_text(ctx.request))
+            session.remember("steward", ask.intro)
+            output = self._need_info_output(ask, session, [], memory=_memory_view(stored, {}))
+            return self._result(ctx, session, output, usage, {"view": store.view()})
+
+        outcomes = await self._dispatch(ctx, session, decision.steps, doc, consent=False)
+        return await self._finish(ctx, session, outcomes, usage, store, doc, stored)
+
+    async def _resume(
+        self, ctx: ExecutionContext, session: SessionState, pendings: list[PendingAsk],
+        answers: dict[str, Any], store: JsonMemoryStore, doc: MemoryDoc,
+    ) -> AgentResult:
+        outcomes: list[StepOutcome] = []
+        for pending in pendings:
+            if pending.agent_id == "steward":
+                plan = session.pending_plan or {}
+                session.pending_plan = None
+                approved = adapters.approved(answers.get("confirm"))
+                steps = [PlanStep.model_validate(item) for item in plan.get("steps") or []]
+                if not steps:
+                    return self._reply(ctx, session, "刚才那件事的计划已经失效，可以再说一次吗？", store)
+                outcomes.extend(await self._dispatch(ctx, session, steps, doc, consent=approved))
+                continue
+            own = {
+                qid: value
+                for qid, value in answers.items()
+                if qid in pending.question_fields or pending.kind == "consent"
+            }
+            outcomes.append(await self._resume_step(ctx, session, pending, own, doc))
+        session.pending = [p for p in session.pending if p not in pendings]
+        return await self._finish(ctx, session, outcomes, Usage(), store, doc, [])
+
+    async def _resume_step(
+        self, ctx: ExecutionContext, session: SessionState, pending: PendingAsk,
+        answers: dict[str, Any], doc: MemoryDoc,
+    ) -> StepOutcome:
+        suffix, clarification = adapters.answers_to_resume(pending, answers)
+        step = PlanStep(id=f"s-{pending.task_id[:6]}", domain=pending.agent_id, goal=pending.original_goal)
+        goal = pending.original_goal if not suffix else f"{pending.original_goal}\n补充：{suffix}"
+        # Health resumes by token only inside the same task; a free-form re-ask is a new task.
+        keep_task = not (pending.agent_id == adapters.HEALTH and pending.kind == "freeform")
+        return await self._run_step(
+            ctx, session, step, {}, doc, consent=False,
+            task_id=pending.task_id if keep_task else None, goal=goal, answers=clarification,
+        )
+
+    async def _finish(
+        self, ctx: ExecutionContext, session: SessionState, outcomes: list[StepOutcome],
+        usage: Usage, store: JsonMemoryStore, doc: MemoryDoc, stored: list[MemoryFact],
+    ) -> AgentResult:
+        pendings, payloads, autofill, used, asked = self._collect_asks(outcomes, doc)
+        if autofill:
+            filled = [p for p in pendings if p.ask_id in autofill]
+            outcomes = [o for o in outcomes if o not in [asked[p.ask_id] for p in filled]]
+            for pending in filled:
+                outcomes.append(await self._resume_step(ctx, session, pending, autofill[pending.ask_id], doc))
+            pendings, payloads, _, more_used, _ = self._collect_asks(outcomes, doc)
+            used = {**used, **more_used}
+
+        l3 = [o for o in outcomes if o.safety_level == "L3"]
+        if l3:
+            session.pending = []
+            return self._safety_result(ctx, session, outcomes, store, stored, used)
+
+        if pendings:
+            session.pending = pendings
+            ask = _merge_asks(payloads)
+            session.remember("user", _goal_text(ctx.request))
+            session.remember("steward", ask.intro)
+            output = self._need_info_output(ask, session, outcomes, memory=_memory_view(stored, used))
+            return self._result(ctx, session, output, usage, {"view": store.view()})
+
+        session.pending = []
+        sections = [self._section(o) for o in outcomes if o.text]
+        coordination, coord_usage = (None, Usage())
+        async with ctx.tracer.span("steward.synthesize", agent_id=self.agent_id, stage="steward.synthesize"):
+            if len(sections) > 1:
+                coordination, coord_usage = await self._coordinate(ctx, sections)
+            body = review.compose(sections, coordination)
+        if not body:
+            body = OUT_OF_SCOPE_TEXT
+        if any(s["safety_level"] == "L2" for s in sections) and review.needs_risk_notice("L2", body):
+            body = review.append_risk_notice(body)
+        status = "success" if any(o.result.status == AgentStatus.SUCCESS for o in outcomes) else "fail"
+        session.remember("user", _goal_text(ctx.request), _domain_label(outcomes))
+        session.remember("steward", body, _domain_label(outcomes))
+        output = StewardOutput(
+            status=status,
+            safety_level=_max_safety([o.safety_level for o in outcomes]),
+            sub_function="+".join(o.step.domain for o in outcomes) or "none",
+            explanation=body,
+            sections=sections,
+            steps=[self._step_summary(o) for o in outcomes],
+            memory=_memory_view(stored, used),
+            session=session.model_dump(mode="json"),
+        )
+        return self._result(ctx, session, output, _merge_usage(usage, coord_usage), {"view": store.view()})
+
+    # -- dispatch --------------------------------------------------------
+
+    async def _dispatch(
+        self, ctx: ExecutionContext, session: SessionState, steps: list[PlanStep],
+        doc: MemoryDoc, *, consent: bool,
+    ) -> list[StepOutcome]:
+        outcomes: dict[str, StepOutcome] = {}
+        for wave in adapters.ordered_waves(steps):
+            results = await asyncio.gather(
+                *[self._run_step(ctx, session, step, outcomes, doc, consent=consent) for step in wave]
+            )
+            for outcome in results:
+                outcomes[outcome.step.id] = outcome
+        return [outcomes[step.id] for step in steps]
+
+    async def _run_step(
+        self, ctx: ExecutionContext, session: SessionState, step: PlanStep,
+        prior: dict[str, StepOutcome], doc: MemoryDoc, *, consent: bool,
+        task_id: str | None = None, goal: str | None = None, answers: dict[str, Any] | None = None,
+    ) -> StepOutcome:
+        agent = self.registry.get(step.domain)
+        constraints: dict[str, Any] = {}
+        passed = self._passed_text(step, prior, consent)
+        if step.domain == adapters.FINANCIAL:
+            handoff = adapters.build_handoff(
+                step,
+                profile=_profile(doc),
+                financial_state=session.financial_state,
+                today=date.today().isoformat(),
+            )
+            goal = goal or handoff.goal
+            constraints = handoff.constraints
+            if passed:
+                goal = "\n".join([goal, *[f"[上文：{line}]" for line in passed]])
+        else:
+            goal = goal or adapters.health_goal(step, session.messages, passed)
+        task = task_id or uuid.uuid4().hex
+        request = AgentRequest(
+            task_id=task,
+            trace_id=ctx.request.trace_id,
+            parent_task_id=ctx.request.task_id,
+            invocation_id=uuid.uuid4().hex,
+            goal=goal,
+            inputs=ctx.request.inputs,
+            constraints=constraints,
+            media_scope=ctx.request.media_scope,
+            budget=CHILD_BUDGET,
+            clarification_answers=answers or {},
+        )
+        ctx.tracer.emit(
+            EventType.AGENT_HANDOFF,
+            {"to": step.domain, "task_id": task, "goal": goal[:200]},
+            agent_id=self.agent_id,
+        )
+        attempts = 0
+        async with ctx.tracer.span(
+            f"steward.handoff.{step.domain}", agent_id=self.agent_id, capability_id=step.domain, stage="steward.handoff"
+        ):
+            while True:
+                child = ctx.child(request, **self.registry.bindings(step.domain))
+                result = await agent.run(child)
+                retry, notes = review.check(result, step.domain)
+                if not retry or attempts >= MAX_REDO:
+                    break
+                attempts += 1
+                ctx.tracer.emit("steward_redo", {"domain": step.domain, "notes": notes}, agent_id=self.agent_id)
+        so = result.structured_output or {}
+        if step.domain == adapters.FINANCIAL:
+            session.financial_state = (so.get("data") or {}).get("state") or session.financial_state
+        return StepOutcome(
+            step=step,
+            result=result,
+            task_id=task,
+            text=(so.get("explanation") or result.summary or "").strip(),
+            safety_level=str(so.get("safety_level") or "L0"),
+        )
+
+    def _passed_text(self, step: PlanStep, prior: dict[str, StepOutcome], consent: bool) -> list[str]:
+        lines: list[str] = []
+        for item in step.pass_from:
+            source = prior.get(item.from_step)
+            if source is None:
+                continue
+            if source.step.domain == adapters.HEALTH and step.domain != adapters.HEALTH and not consent:
+                continue  # health data never crosses domains without the user's consent
+            text = (source.text or "")[:300]
+            lines.append(f"{item.label}：{text}" if item.label else text)
+        return lines
+
+    # -- questions -------------------------------------------------------
+
+    def _collect_asks(
+        self, outcomes: list[StepOutcome], doc: MemoryDoc,
+    ) -> tuple[
+        list[PendingAsk], list[AskPayload], dict[str, dict[str, Any]], dict[str, MemoryFact],
+        dict[str, StepOutcome],
+    ]:
+        pendings: list[PendingAsk] = []
+        payloads: list[AskPayload] = []
+        autofill: dict[str, dict[str, Any]] = {}
+        used: dict[str, MemoryFact] = {}
+        asked: dict[str, StepOutcome] = {}
+        for outcome in outcomes:
+            if outcome.result.status != AgentStatus.NEEDS_INPUT or outcome.safety_level == "L3":
+                continue
+            pair = adapters.classify_needs_input(
+                outcome.step.domain, outcome.result, outcome.step, outcome.task_id
+            )
+            if pair is None:
+                continue
+            pending, payload = pair
+            values = self._autofill_values(pending, doc)
+            if values:
+                pending.autofill_used = True
+                autofill[pending.ask_id] = values
+                for qid in values:
+                    key = pending.question_fields.get(qid, "")
+                    if key in doc.facts:
+                        used[key] = doc.facts[key]
+            pendings.append(pending)
+            payloads.append(payload)
+            asked[pending.ask_id] = outcome
+        return pendings, payloads, autofill, used, asked
+
+    def _autofill_values(self, pending: PendingAsk, doc: MemoryDoc) -> dict[str, Any]:
+        if pending.agent_id != adapters.FINANCIAL or pending.autofill_used:
+            return {}
+        return {
+            qid: doc.facts[key].value
+            for qid, key in pending.question_fields.items()
+            if key in doc.facts and pending.question_kinds.get(qid) != "single_choice"
+        }
+
+    def _need_info_output(
+        self, ask: AskPayload, session: SessionState, outcomes: list[StepOutcome],
+        *, memory: dict[str, Any] | None = None,
+    ) -> StewardOutput:
+        sections = [self._section(o) for o in outcomes if o.text]
+        body = "\n\n".join(s["text"] for s in sections)
+        return StewardOutput(
+            status="need_info",
+            safety_level=_max_safety([o.safety_level for o in outcomes]),
+            sub_function="+".join(o.step.domain for o in outcomes) or "none",
+            explanation="\n\n".join(x for x in (body, ask.intro) if x),
+            sections=sections,
+            steps=[self._step_summary(o) for o in outcomes],
+            ask=ask,
+            memory=memory or {},
+            session=session.model_dump(mode="json"),
+        )
+
+    def _ask_again(self, session: SessionState) -> StewardOutput:
+        if not session.pending:
+            return StewardOutput(status="fail", explanation="没有待回答的问题。", session=session.model_dump(mode="json"))
+        pending = session.pending[0]
+        ask = AskPayload(
+            ask_id=pending.ask_id,
+            intro="这是刚才那道题，请再确认一下：",
+            source=AskSource(agent_id=pending.agent_id, task_id=pending.task_id, kind="fields"),
+            questions=[
+                AskQuestion(id=qid, label=field or qid, kind=pending.question_kinds.get(qid, "text"), field=field or None)
+                for qid, field in pending.question_fields.items()
+            ],
+        )
+        return self._need_info_output(ask, session, [])
+
+    # -- replies ---------------------------------------------------------
+
+    def _memory_turn(
+        self, ctx: ExecutionContext, session: SessionState, store: JsonMemoryStore,
+        doc: MemoryDoc, decision: RouteDecision,
+    ) -> AgentResult:
+        if decision.memory_op == "forget" and decision.memory_key:
+            removed = store.forget(decision.memory_key)
+            text = "已删除这条记忆，本会话不会再问你这项。" if removed else "记忆里没有这一项，已标记为不再提醒。"
+        else:
+            text = _memory_text(doc)
+        output = StewardOutput(
+            status="success",
+            explanation=text,
+            memory={"view": store.view()},
+            session=session.model_dump(mode="json"),
+        )
+        return self._result(ctx, session, output, Usage(), output.memory)
+
+    def _ui_memory(self, ctx: ExecutionContext, store: JsonMemoryStore, ui: dict[str, Any], session: SessionState) -> AgentResult:
+        if ui.get("action") == "forget" and ui.get("key"):
+            store.forget(str(ui["key"]))
+        doc = store.load()
+        output = StewardOutput(
+            status="success",
+            explanation=_memory_text(doc),
+            memory={"view": doc.model_dump(mode="json")},
+            session=session.model_dump(mode="json"),
+        )
+        return self._result(ctx, session, output, Usage(), output.memory)
+
+    def _reply(
+        self, ctx: ExecutionContext, session: SessionState, text: str,
+        store: JsonMemoryStore, *, status: str = "success",
+    ) -> AgentResult:
+        session.remember("user", _goal_text(ctx.request))
+        session.remember("steward", text)
+        output = StewardOutput(status=status, safety_level="L0", explanation=text, session=session.model_dump(mode="json"))
+        return self._result(ctx, session, output, Usage(), {"view": store.view()})
+
+    def _safety_result(
+        self, ctx: ExecutionContext, session: SessionState, outcomes: list[StepOutcome],
+        store: JsonMemoryStore, stored: list[MemoryFact], used: dict[str, MemoryFact],
+    ) -> AgentResult:
+        body = review.compose([self._section(o) for o in outcomes if o.text], None)
+        session.remember("user", _goal_text(ctx.request))
+        session.remember("steward", body)
+        output = StewardOutput(
+            status="safety_confirm",
+            safety_level="L3",
+            sub_function="+".join(o.step.domain for o in outcomes),
+            explanation=body,
+            sections=[self._section(o) for o in outcomes if o.text],
+            steps=[self._step_summary(o) for o in outcomes],
+            memory=_memory_view(stored, used),
+            session=session.model_dump(mode="json"),
+        )
+        return self._result(ctx, session, output, Usage(), {"view": store.view()})
+
+    def _result(
+        self, ctx: ExecutionContext, session: SessionState, output: StewardOutput,
+        usage: Usage, memory: dict[str, Any],
+    ) -> AgentResult:
+        if memory:
+            output.memory = {**output.memory, **memory}
+        output.session = session.model_dump(mode="json")
+        clarification = None
+        if output.ask is not None:
+            clarification = ClarificationRequest(
+                question=output.ask.intro,
+                missing_fields=[q.id for q in output.ask.questions],
+                resume_token=output.ask.ask_id,
+            )
+        ctx.budget.charge(usage)
+        ctx.tracer.emit(
+            EventType.TASK_FINISHED,
+            {"status": output.status, "safety_level": output.safety_level},
+            agent_id=self.agent_id,
+        )
+        return AgentResult(
+            status=STATUS_MAP.get(output.status, AgentStatus.FAILED),
+            structured_output=output.model_dump(mode="json"),
+            summary=output.explanation,
+            clarification=clarification,
+            usage=usage,
+            trace_id=ctx.request.trace_id,
+        )
+
+    def _failure(self, ctx: ExecutionContext, session: SessionState, message: str) -> AgentResult:
+        output = StewardOutput(status="fail", explanation=message, session=session.model_dump(mode="json"))
+        return AgentResult(
+            status=AgentStatus.FAILED,
+            structured_output=output.model_dump(mode="json"),
+            summary=message,
+            issues=[Issue(code=ErrorCode.INVALID_REQUEST, message=message)],
+            trace_id=ctx.request.trace_id,
+        )
+
+    # -- model calls -----------------------------------------------------
+
+    async def _route(
+        self, ctx: ExecutionContext, goal: str, session: SessionState, doc: MemoryDoc,
+    ) -> tuple[RouteDecision, Usage]:
+        prompt = _render(
+            "route.md",
+            catalog=_catalog_text(self.registry),
+            memory=_memory_text(doc),
+            pending=_pending_text(session),
+            history=_history_text(session),
+            goal=goal,
+        )
+        async with ctx.tracer.span("steward.parse_intent", agent_id=self.agent_id, stage="steward.parse_intent"):
+            response = await ctx.models.complete(
+                ModelRequest(
+                    role="steward",
+                    messages=[Message(role="system", content=prompt), Message(role="user", content=goal)],
+                    response_format={"type": "json_object"},
+                )
+            )
+        try:
+            decision = RouteDecision.model_validate(json.loads(_strip_fence(response.content or "")))
+        except (ValueError, ValidationError, TypeError):
+            ctx.tracer.emit("route_fallback", {}, agent_id=self.agent_id)
+            decision = RouteDecision(
+                intent="task", steps=[PlanStep(id="s1", domain=adapters.FINANCIAL, goal=goal)]
+            )
+        return decision, response.usage
+
+    async def _coordinate(
+        self, ctx: ExecutionContext, sections: list[dict[str, Any]],
+    ) -> tuple[str | None, Usage]:
+        listing = "\n\n".join(f"[{s['domain']}]\n{s['text']}" for s in sections)
+        prompt = _render("coordinate.md", sections=listing)
+        response = await ctx.models.complete(
+            ModelRequest(role="steward", messages=[Message(role="system", content=prompt)])
+        )
+        text = (response.content or "").strip()
+        if not text or _invented_numbers(text, listing):
+            return None, response.usage
+        return text, response.usage
+
+    def _section(self, outcome: StepOutcome) -> dict[str, Any]:
+        return {
+            "domain": outcome.step.domain,
+            "text": outcome.text,
+            "status": (outcome.result.structured_output or {}).get("status"),
+            "safety_level": outcome.safety_level,
+        }
+
+    def _step_summary(self, outcome: StepOutcome) -> dict[str, Any]:
+        return {
+            "id": outcome.step.id,
+            "domain": outcome.step.domain,
+            "status": (outcome.result.structured_output or {}).get("status"),
+            "safety_level": outcome.safety_level,
+            "summary": (outcome.result.summary or "")[:300],
+        }
+
+    def _capability_intro(self) -> str:
+        agents = {spec.owner_agent for spec in self.registry.catalog(exclude={self.agent_id})}
+        caps = "；".join(DOMAIN_LABEL.get(agent, agent) for agent in sorted(agents)) or "金融和健康"
+        return CHITCHAT_TEXT.format(caps=caps)
+
+    def _store(self, request: AgentRequest) -> JsonMemoryStore:
+        if self.memory is not None:
+            return self.memory
+        owner = str(request.constraints.get(OWNER_KEY) or "local")
+        return JsonMemoryStore(owner=owner)
+
+
+# -- helpers -------------------------------------------------------------
+
+
+def _load_session(request: AgentRequest) -> SessionState:
+    raw = request.constraints.get(SESSION_KEY)
+    try:
+        return SessionState.model_validate(raw) if isinstance(raw, dict) else SessionState()
+    except ValidationError:
+        return SessionState()
+
+
+def _goal_text(request: AgentRequest) -> str:
+    parts = [part.text for part in request.inputs if getattr(part, "kind", None) == "text"]
+    return "\n".join([request.goal, *parts]) if parts else request.goal
+
+
+def _profile(doc: MemoryDoc) -> dict[str, float]:
+    profile: dict[str, float] = {}
+    for key, fact in doc.facts.items():
+        if key not in STORED_FIELDS:
+            continue
+        try:
+            profile[key] = float(fact.value)
+        except (TypeError, ValueError):
+            continue
+    return profile
+
+
+def _match_pending(session: SessionState, answers: dict[str, Any]) -> list[PendingAsk]:
+    matched = [p for p in session.pending if set(answers) & set(p.question_fields)]
+    return matched or ([session.pending[0]] if session.pending else [])
+
+
+def _merge_asks(payloads: list[AskPayload]) -> AskPayload:
+    if len(payloads) == 1:
+        return payloads[0]
+    agents = sorted({payload.source.agent_id for payload in payloads})
+    return AskPayload(
+        ask_id=AskPayload.new_id(),
+        intro="补齐下面这些信息后就能继续，可以一次提交。",
+        source=AskSource(agent_id="+".join(agents), kind="fields"),
+        questions=[q for payload in payloads for q in payload.questions],
+    )
+
+
+def _consent_ask() -> AskPayload:
+    return AskPayload(
+        ask_id=AskPayload.new_id(),
+        intro="这一步需要把你的健康相关结果交给另一个助手使用，是否同意？",
+        source=AskSource(agent_id="steward", kind="cross_domain_consent"),
+        questions=[
+            AskQuestion(
+                id="confirm",
+                label="同意把健康结果用于这次的后续任务吗？",
+                kind="confirm",
+                options=[QuestionOption(value="确认", label="同意"), QuestionOption(value="拒绝", label="不同意")],
+            )
+        ],
+    )
+
+
+def _max_safety(levels: list[str]) -> str:
+    order = ["L0", "L1", "L2", "L3"]
+    known = [level for level in levels if level in order]
+    return max(known, key=order.index) if known else "L0"
+
+
+def _memory_view(stored: list[MemoryFact], used: dict[str, MemoryFact]) -> dict[str, Any]:
+    def card(fact: MemoryFact) -> dict[str, Any]:
+        return {
+            "key": fact.key,
+            "label": STORED_FIELDS.get(fact.key, (fact.key, None))[0],
+            "value": fact.value,
+            "unit": fact.unit,
+        }
+
+    return {"saved": [card(fact) for fact in stored], "used": [card(fact) for fact in used.values()]}
+
+
+def _memory_text(doc: MemoryDoc) -> str:
+    if not doc.facts:
+        return "我还没有记住任何信息。你告诉我的收入、支出、存款，我可以记下来，下次直接用。"
+    lines = [
+        f"- {STORED_FIELDS.get(key, (key, None))[0]}：{fact.value}{fact.unit or ''}（{fact.saved_at}）"
+        for key, fact in doc.facts.items()
+    ]
+    return "我记住了这些：\n" + "\n".join(lines)
+
+
+def _catalog_text(registry: AgentRegistry) -> str:
+    lines = [
+        f"- {spec.owner_agent}: {spec.description.splitlines()[0][:120]}"
+        for spec in registry.catalog(exclude={"steward"})
+    ]
+    return "\n".join(lines) or "- 暂无可用能力"
+
+
+def _pending_text(session: SessionState) -> str:
+    if not session.pending:
+        return "无"
+    lines = []
+    for pending in session.pending:
+        ids = "、".join(pending.question_fields) or "confirm"
+        lines.append(f"- [{pending.agent_id}] 问题 id：{ids}")
+    return "\n".join(lines)
+
+
+def _history_text(session: SessionState) -> str:
+    return "\n".join(f"{m.get('role')}: {m.get('text')}" for m in session.messages[-6:]) or "无"
+
+
+def _strip_fence(text: str) -> str:
+    text = text.strip()
+    if text.startswith("```"):
+        text = text.split("\n", 1)[-1].rsplit("```", 1)[0]
+    return text.strip()
+
+
+def _render(name: str, **values: str) -> str:
+    template = (PROMPT_DIR / name).read_text(encoding="utf-8")
+    for key, value in values.items():
+        template = template.replace("{{" + key + "}}", value)
+    return template
+
+
+def _merge_usage(*usages: Usage) -> Usage:
+    return Usage(
+        input_tokens=sum(u.input_tokens for u in usages),
+        output_tokens=sum(u.output_tokens for u in usages),
+        cost_usd=sum(u.cost_usd for u in usages),
+        model_calls=sum(u.model_calls for u in usages),
+        tool_calls=sum(u.tool_calls for u in usages),
+        latency_s=sum(u.latency_s for u in usages),
+    )
+
+
+def _invented_numbers(text: str, sources: str) -> bool:
+    """True when the coordination text cites a number that is not in the sub-agent results."""
+    allowed = set(re.findall(r"\d+(?:\.\d+)?", sources))
+    return any(raw not in allowed for raw in re.findall(r"\d+(?:\.\d+)?", text))
+
+
+def _domain_label(outcomes: list[StepOutcome]) -> str | None:
+    domains = sorted({o.step.domain for o in outcomes})
+    return "+".join(domains) if domains else None

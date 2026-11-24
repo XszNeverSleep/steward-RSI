@@ -1,0 +1,135 @@
+"""One console session: holds the round-tripped Steward state and runs one turn at a time."""
+
+from __future__ import annotations
+
+import threading
+import uuid
+from dataclasses import dataclass, field
+from typing import Any
+
+from personal_agent.agents.registry import AgentRegistry
+from personal_agent.cli.wiring import (
+    DEFAULT_OWNER,
+    build_agent_registry,
+    build_context,
+    build_models,
+)
+from personal_agent.contracts.agent import AgentRequest, Budget
+from personal_agent.runtime.tracing.tracer import EventTracer
+
+TURN_BUDGET = Budget(max_steps=20, timeout_s=300)
+
+
+@dataclass
+class Turn:
+    session_id: str
+    text: str = ""
+    ask_id: str | None = None
+    answers: dict[str, Any] = field(default_factory=dict)
+    ui_action: dict[str, Any] | None = None
+
+
+@dataclass
+class Session:
+    session_id: str
+    state: dict[str, Any] = field(default_factory=dict)  # Steward's structured_output.session
+    messages: list[dict[str, Any]] = field(default_factory=list)
+    busy: bool = False
+
+    def snapshot(self) -> dict[str, Any]:
+        return {"session_id": self.session_id, "messages": self.messages, "has_state": bool(self.state)}
+
+
+class ConsoleRuntime:
+    def __init__(self, *, owner: str = DEFAULT_OWNER, models: Any = None, registry: AgentRegistry | None = None):
+        self.models = models if models is not None else build_models()
+        self.registry = registry if registry is not None else build_agent_registry(owner=owner, models=self.models)
+        self.sessions: dict[str, Session] = {}
+        self._lock = threading.Lock()
+
+    def session(self, session_id: str) -> Session:
+        with self._lock:
+            if session_id not in self.sessions:
+                self.sessions[session_id] = Session(session_id=session_id)
+            return self.sessions[session_id]
+
+    def reset(self, session_id: str) -> None:
+        with self._lock:
+            self.sessions.pop(session_id, None)
+
+    async def run_turn(self, turn: Turn, emit) -> dict[str, Any]:
+        session = self.session(turn.session_id)
+        if turn.ui_action is None and not turn.text.strip() and not turn.ask_id:
+            raise ValueError("消息为空")
+        trace_id = uuid.uuid4().hex
+        constraints: dict[str, Any] = {"steward_session": session.state}
+        if turn.ui_action is not None:
+            constraints["ui_action"] = turn.ui_action
+        answers: dict[str, Any] = {}
+        if turn.ask_id:
+            answers = {"ask_id": turn.ask_id, "answers": turn.answers}
+        request = AgentRequest(
+            task_id=uuid.uuid4().hex,
+            trace_id=trace_id,
+            invocation_id=uuid.uuid4().hex,
+            goal=turn.text,
+            constraints=constraints,
+            clarification_answers=answers,
+            budget=TURN_BUDGET,
+        )
+        tracer = EventTracer(trace_id, task_id=request.task_id, on_event=_trace_emitter(emit))
+        ctx = build_context(request, models=self.models, tracer=tracer)
+        result = await self.registry.get("steward").run(ctx)
+
+        output = result.structured_output or {}
+        session.state = output.get("session") or session.state
+        session.messages.append({"role": "user", "text": turn.text or _answers_text(turn)})
+        session.messages.append({"role": "steward", "text": output.get("explanation") or result.summary})
+        payload = {
+            "status": result.status.value,
+            "text": output.get("explanation") or result.summary,
+            "ask": output.get("ask"),
+            "memory": output.get("memory"),
+            "sections": output.get("sections"),
+            "steps": output.get("steps"),
+            "clarification": result.clarification.model_dump(mode="json") if result.clarification else None,
+            "trace_id": trace_id,
+        }
+        emit({"type": "result", "payload": payload})
+        return payload
+
+
+def _answers_text(turn: Turn) -> str:
+    return "；".join(f"{key}={value}" for key, value in turn.answers.items())
+
+
+def _trace_emitter(emit):
+    def on_event(event, payload) -> None:
+        kind = getattr(event.event_type, "value", str(event.event_type))
+        if kind in ("span_start", "span_end"):
+            emit(
+                {
+                    "type": "span",
+                    "phase": "start" if kind == "span_start" else "end",
+                    "span_id": event.span_id,
+                    "parent_span_id": event.parent_span_id,
+                    "name": event.model_or_tool,
+                    "agent_id": event.agent_id,
+                    "capability_id": event.capability_id,
+                    "stage": event.stage,
+                    "latency_ms": round((event.latency_s or 0) * 1000, 1) if kind == "span_end" else None,
+                }
+            )
+        else:
+            emit(
+                {
+                    "type": "event",
+                    "event_type": kind,
+                    "payload": payload,
+                    "span_id": event.span_id,
+                    "agent_id": event.agent_id,
+                    "status": event.status,
+                }
+            )
+
+    return on_event
