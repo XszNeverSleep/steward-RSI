@@ -1,0 +1,599 @@
+import asyncio
+import json
+from pathlib import Path
+from typing import Any
+
+from personal_agent.agents.registry import AgentRegistry
+from personal_agent.agents.steward.agent import StewardAgent
+from personal_agent.agents.steward.memory import JsonMemoryStore
+from personal_agent.agents.steward.models import MemoryFact
+from personal_agent.contracts.agent import (
+    AgentRequest,
+    AgentResult,
+    AgentStatus,
+    Budget,
+    ClarificationRequest,
+    Usage,
+)
+from personal_agent.contracts.capability import CapabilitySpec
+from personal_agent.contracts.errors import ErrorCode, Issue
+from personal_agent.runtime.context.budget import BudgetTracker
+from personal_agent.runtime.context.execution_context import ExecutionContext
+from personal_agent.runtime.models.client import ModelResponse
+from personal_agent.runtime.tracing.tracer import EventTracer
+
+ROUTE_MARK = "路由器"
+COORD_MARK = "跨领域的关系"
+
+
+# -- fakes ---------------------------------------------------------------
+
+
+class FakeModel:
+    def __init__(self, routes: list[dict] | None = None, coordinations: list[str] | None = None) -> None:
+        self.routes = list(routes or [])
+        self.coordinations = list(coordinations or [])
+        self.requests: list[Any] = []
+
+    async def complete(self, request):
+        self.requests.append(request)
+        text = request.messages[0].content if request.messages else ""
+        if ROUTE_MARK in text:
+            content = json.dumps(self.routes.pop(0), ensure_ascii=False)
+        elif COORD_MARK in text:
+            content = self.coordinations.pop(0) if self.coordinations else ""
+        else:  # pragma: no cover - unexpected prompt
+            raise AssertionError(f"unexpected prompt: {text[:80]}")
+        return ModelResponse(
+            content=content, model="fake", usage=Usage(model_calls=1, input_tokens=10, output_tokens=5)
+        )
+
+
+class FakeAgent:
+    def __init__(
+        self, agent_id: str, responses: list[AgentResult], *, delay: float = 0.0, timeline: list[str] | None = None
+    ) -> None:
+        self.agent_id = agent_id
+        self.package_dir = Path(".")
+        self.responses = list(responses)
+        self.delay = delay
+        self.requests: list[AgentRequest] = []
+        self.events: list[str] = []
+        self.timeline = timeline if timeline is not None else []
+
+    def capabilities(self) -> list[CapabilitySpec]:
+        return [CapabilitySpec(capability_id=f"{self.agent_id}.x", owner_agent=self.agent_id, owner="t", description="d")]
+
+    def stages(self) -> list:
+        return []
+
+    async def run(self, ctx: ExecutionContext) -> AgentResult:
+        self.requests.append(ctx.request)
+        self.events.append("start")
+        self.timeline.append(f"{self.agent_id}:start")
+        if self.delay:
+            await asyncio.sleep(self.delay)
+        self.events.append("end")
+        self.timeline.append(f"{self.agent_id}:end")
+        if not self.responses:
+            raise AssertionError(f"{self.agent_id}: no scripted response left")
+        return self.responses.pop(0)
+
+
+def product(
+    status: str = "success",
+    explanation: str = "结果如下。",
+    safety: str = "L0",
+    *,
+    clarification: dict | None = None,
+    data: dict | None = None,
+    summary: str | None = None,
+    issues: list[Issue] | None = None,
+    agent_status: AgentStatus = AgentStatus.SUCCESS,
+) -> AgentResult:
+    return AgentResult(
+        status=agent_status,
+        structured_output={
+            "status": status,
+            "safety_level": safety,
+            "sub_function": "x",
+            "explanation": explanation,
+            "data": data or {},
+            "clarification": clarification,
+        },
+        summary=summary if summary is not None else explanation,
+        issues=issues or [],
+        trace_id="trace",
+        clarification=(
+            ClarificationRequest(
+                question=clarification.get("question", ""),
+                missing_fields=clarification.get("missing_fields", []),
+                options=clarification.get("options", []),
+                resume_token=clarification.get("resume_token", ""),
+            )
+            if clarification
+            else None
+        ),
+    )
+
+
+def needs_input(questions: list[dict], *, missing: list[str] | None = None, token: str = "tok") -> AgentResult:
+    clarification = {
+        "question": "还缺信息",
+        "missing_fields": missing or [q.get("field") or q["id"] for q in questions],
+        "options": [],
+        "resume_token": token,
+        "questions": questions,
+    }
+    return product("need_info", "还需要补充。", "L1", clarification=clarification, agent_status=AgentStatus.NEEDS_INPUT)
+
+
+def plan(*steps: dict) -> dict:
+    return {"intent": "task", "steps": list(steps), "answers": {}, "mentioned_facts": []}
+
+
+def step(step_id: str, domain: str, goal: str, **extra) -> dict:
+    return {"id": step_id, "domain": domain, "goal": goal, **extra}
+
+
+def make_ctx(
+    goal: str,
+    model: FakeModel,
+    *,
+    constraints: dict | None = None,
+    answers: dict | None = None,
+) -> ExecutionContext:
+    request = AgentRequest(
+        task_id="parent",
+        trace_id="trace",
+        invocation_id="inv",
+        goal=goal,
+        constraints=constraints or {},
+        budget=Budget(max_steps=20, timeout_s=30),
+        clarification_answers=answers or {},
+    )
+    return ExecutionContext(
+        request=request,
+        models=model,
+        tools=None,
+        tracer=EventTracer("trace"),
+        budget=BudgetTracker(request.budget),
+        media=None,
+        profiles=None,
+        policy=None,
+    )
+
+
+def build(tmp_path: Path, model: FakeModel, financial=None, health=None):
+    registry = AgentRegistry()
+    if financial is not None:
+        registry.register(financial)
+    if health is not None:
+        registry.register(health)
+    steward = StewardAgent(registry, memory=JsonMemoryStore(tmp_path, owner="tester"))
+    registry.register(steward)
+    return registry, steward
+
+
+async def turn(steward: StewardAgent, ctx: ExecutionContext) -> AgentResult:
+    return await steward.run(ctx)
+
+
+# -- routing -------------------------------------------------------------
+
+
+async def test_routes_financial_task(tmp_path):
+    model = FakeModel(routes=[plan(step("s1", "financial", "算一下我的储蓄率"))])
+    financial = FakeAgent("financial", [product(explanation="储蓄率 40%。")])
+    _, steward = build(tmp_path, model, financial)
+
+    result = await turn(steward, make_ctx("帮我看看储蓄率", model))
+    assert result.status == AgentStatus.SUCCESS
+    assert result.structured_output["explanation"] == "储蓄率 40%。"
+    assert financial.requests[0].goal == "算一下我的储蓄率"
+    assert financial.requests[0].parent_task_id == "parent"
+
+
+async def test_routes_health_task_with_history(tmp_path):
+    model = FakeModel(routes=[plan(step("s1", "health", "算一下 BMI"))])
+    health = FakeAgent("health", [product(explanation="BMI 24.2。")])
+    _, steward = build(tmp_path, model, health)
+    session = {
+        "messages": [{"role": "user", "domain": "health", "text": "我身高 175"}, {"role": "steward", "domain": "health", "text": "好的"}]
+    }
+
+    result = await turn(steward, make_ctx("算下 BMI", model, constraints={"steward_session": session}))
+    assert result.structured_output["status"] == "success"
+    assert "[上文：" in health.requests[0].goal and "身高 175" in health.requests[0].goal
+
+
+async def test_multi_domain_plan_runs_in_parallel(tmp_path):
+    model = FakeModel(
+        routes=[plan(step("s1", "financial", "算预算"), step("s2", "health", "给饮食方案"))],
+        coordinations=["两者都指向少点外卖。"],
+    )
+    timeline: list[str] = []
+    financial = FakeAgent("financial", [product(explanation="餐饮预算 900 元。")], delay=0.05, timeline=timeline)
+    health = FakeAgent("health", [product(explanation="建议自己做饭。")], delay=0.05, timeline=timeline)
+    _, steward = build(tmp_path, model, financial, health)
+
+    result = await turn(steward, make_ctx("预算 900，想减脂", model))
+    # both sub-agents must be in flight before either returns
+    assert set(timeline[:2]) == {"financial:start", "health:start"}
+    assert "餐饮预算 900 元。" in result.structured_output["explanation"]
+    assert "建议自己做饭。" in result.structured_output["explanation"]
+
+
+async def test_multi_domain_sections_and_coordination(tmp_path):
+    model = FakeModel(
+        routes=[plan(step("s1", "financial", "a"), step("s2", "health", "b"))],
+        coordinations=["预算 900 元和饮食方案可以一起执行。"],
+    )
+    _, steward = build(
+        tmp_path, model,
+        FakeAgent("financial", [product(explanation="餐饮预算 900 元。")]),
+        FakeAgent("health", [product(explanation="建议自己做饭。")]),
+    )
+    result = await turn(steward, make_ctx("预算 900，想减脂", model))
+    explanation = result.structured_output["explanation"]
+    assert explanation.startswith("【金融】") and "【健康】" in explanation
+    assert "可以一起执行" in explanation
+    assert result.structured_output["sub_function"] == "financial+health"
+
+
+async def test_coordination_with_invented_number_is_dropped(tmp_path):
+    model = FakeModel(
+        routes=[plan(step("s1", "financial", "a"), step("s2", "health", "b"))],
+        coordinations=["每天控制在 42 元以内。"],  # 42 never appears in the results
+    )
+    _, steward = build(
+        tmp_path, model,
+        FakeAgent("financial", [product(explanation="餐饮预算 30 元。")]),
+        FakeAgent("health", [product(explanation="建议自己做饭。")]),
+    )
+    result = await turn(steward, make_ctx("预算 30，想减脂", model))
+    assert "42" not in result.structured_output["explanation"]
+
+
+async def test_dependent_step_runs_after_and_receives_the_value(tmp_path):
+    model = FakeModel(routes=[plan(
+        step("s1", "financial", "算餐饮预算"),
+        step("s2", "health", "按预算给饮食方案", after=["s1"], pass_from=[{"from_step": "s1", "kind": "constraint", "label": "餐饮预算"}]),
+    )])
+    financial = FakeAgent("financial", [product(explanation="每天 30 元。")])
+    health = FakeAgent("health", [product(explanation="方案如下。")])
+    _, steward = build(tmp_path, model, financial, health)
+
+    await turn(steward, make_ctx("预算内减脂", model))
+    assert financial.events == ["start", "end"]
+    assert "餐饮预算：每天 30 元。" in health.requests[0].goal
+
+
+async def test_step_failure_does_not_block_the_other_domain(tmp_path):
+    model = FakeModel(
+        routes=[plan(step("s1", "financial", "a"), step("s2", "health", "b"))],
+        coordinations=[""],
+    )
+    failed = product(
+        "fail", "算不出来。", "L0", agent_status=AgentStatus.FAILED,
+        issues=[Issue(code=ErrorCode.MODEL_API_ERROR, message="boom", retryable=True)],
+    )
+    financial = FakeAgent("financial", [failed, failed, failed])
+    health = FakeAgent("health", [product(explanation="健康结果。")])
+    _, steward = build(tmp_path, model, financial, health)
+
+    result = await turn(steward, make_ctx("两件事", model))
+    assert "健康结果。" in result.structured_output["explanation"]
+    assert result.status == AgentStatus.SUCCESS
+
+
+async def test_s5_redo_stops_at_two(tmp_path):
+    model = FakeModel(routes=[plan(step("s1", "financial", "a"))])
+    failed = product(
+        "fail", "算不出来。", "L0", agent_status=AgentStatus.FAILED,
+        issues=[Issue(code=ErrorCode.MODEL_API_ERROR, message="boom", retryable=True)],
+    )
+    financial = FakeAgent("financial", [failed, failed, failed, failed])
+    _, steward = build(tmp_path, model, financial)
+
+    result = await turn(steward, make_ctx("算点东西", model))
+    assert len(financial.requests) == 3  # first try + 2 redos
+    assert result.status == AgentStatus.FAILED
+
+
+async def test_l2_answer_without_risk_notice_gets_one_appended(tmp_path):
+    model = FakeModel(routes=[plan(step("s1", "financial", "a"))])
+    _, steward = build(
+        tmp_path, model,
+        FakeAgent("financial", [product("success", "建议把权益比例提到 30%。", "L2")]),
+    )
+    result = await turn(steward, make_ctx("怎么配置", model))
+    assert "请结合自身情况谨慎判断" in result.structured_output["explanation"]
+
+
+async def test_chitchat_and_out_of_scope_are_answered_by_the_steward(tmp_path):
+    model = FakeModel(routes=[{"intent": "chitchat"}, {"intent": "out_of_scope"}])
+    _, steward = build(tmp_path, model)
+    chat = await turn(steward, make_ctx("你好", model))
+    assert "个人助理" in chat.structured_output["explanation"]
+    outside = await turn(steward, make_ctx("帮我写首诗", model))
+    assert outside.status == AgentStatus.FAILED
+    assert "超出" in outside.structured_output["explanation"]
+
+
+# -- questions -----------------------------------------------------------
+
+
+FINANCIAL_ASK = [
+    {"id": "f1", "label": "月收入", "kind": "number", "field": "monthly_income", "unit": "元", "options": []},
+    {
+        "id": "q2",
+        "label": "第 2 题：年龄？",
+        "kind": "single_choice",
+        "field": "question_2",
+        "options": [{"value": "C", "label": "C. 40–49 岁"}],
+    },
+]
+
+
+async def test_financial_need_info_becomes_one_ask(tmp_path):
+    model = FakeModel(routes=[plan(step("s1", "financial", "算配置"))])
+    financial = FakeAgent("financial", [needs_input(FINANCIAL_ASK)])
+    _, steward = build(tmp_path, model, financial)
+
+    result = await turn(steward, make_ctx("帮我配置", model))
+    assert result.status == AgentStatus.NEEDS_INPUT
+    ask = result.structured_output["ask"]
+    assert [q["id"] for q in ask["questions"]] == ["f1", "q2"]
+    assert ask["source"]["kind"] == "questionnaire"
+    assert result.clarification.resume_token == ask["ask_id"]
+    assert result.structured_output["session"]["pending"][0]["agent_id"] == "financial"
+
+
+async def test_financial_answers_become_clarification_answers(tmp_path):
+    model = FakeModel(routes=[plan(step("s1", "financial", "算配置"))])
+    financial = FakeAgent("financial", [needs_input(FINANCIAL_ASK), product(explanation="配置好了。")])
+    _, steward = build(tmp_path, model, financial)
+    first = await turn(steward, make_ctx("帮我配置", model))
+    state = first.structured_output["session"]
+
+    second = await turn(
+        steward,
+        make_ctx(
+            "", model,
+            constraints={"steward_session": state},
+            answers={"ask_id": first.structured_output["ask"]["ask_id"], "answers": {"f1": 20000, "q2": "C"}},
+        ),
+    )
+    assert second.structured_output["status"] == "success"
+    resumed = financial.requests[1]
+    assert resumed.clarification_answers == {"monthly_income": 20000}
+    assert "第 2 题 C" in resumed.goal
+    assert resumed.task_id == financial.requests[0].task_id
+
+
+async def test_stale_ask_id_asks_again(tmp_path):
+    model = FakeModel(routes=[plan(step("s1", "financial", "算配置"))])
+    financial = FakeAgent("financial", [needs_input(FINANCIAL_ASK)])
+    _, steward = build(tmp_path, model, financial)
+    first = await turn(steward, make_ctx("帮我配置", model))
+
+    again = await turn(
+        steward,
+        make_ctx(
+            "", model,
+            constraints={"steward_session": first.structured_output["session"]},
+            answers={"ask_id": "ask_outdated", "answers": {"f1": 1}},
+        ),
+    )
+    assert again.status == AgentStatus.NEEDS_INPUT
+    assert again.structured_output["ask"]["ask_id"] == first.structured_output["ask"]["ask_id"]
+    assert len(financial.requests) == 1  # nothing was resumed
+
+
+async def test_cancel_drops_the_pending_question(tmp_path):
+    model = FakeModel(routes=[plan(step("s1", "financial", "算配置")), {"intent": "cancel"}])
+    _, steward = build(tmp_path, model, FakeAgent("financial", [needs_input(FINANCIAL_ASK)]))
+    first = await turn(steward, make_ctx("帮我配置", model))
+
+    second = await turn(steward, make_ctx("算了", model, constraints={"steward_session": first.structured_output["session"]}))
+    assert second.structured_output["status"] == "success"
+    assert second.structured_output["session"]["pending"] == []
+
+
+HEALTH_FIELDS_ASK = [
+    {"id": "h1", "label": "weight_kg", "kind": "text", "field": "weight_kg", "options": []},
+]
+
+
+async def test_health_fields_resume_uses_token_and_same_task(tmp_path):
+    model = FakeModel(routes=[plan(step("s1", "health", "算 BMI"))])
+    health = FakeAgent("health", [needs_input(HEALTH_FIELDS_ASK, missing=["weight_kg"], token="rt1"), product(explanation="BMI 24.2。")])
+    _, steward = build(tmp_path, model, None, health)
+    first = await turn(steward, make_ctx("算 BMI", model))
+    assert first.structured_output["ask"]["source"]["kind"] == "fields"
+
+    second = await turn(
+        steward,
+        make_ctx(
+            "", model,
+            constraints={"steward_session": first.structured_output["session"]},
+            answers={"ask_id": first.structured_output["ask"]["ask_id"], "answers": {"h1": 80}},
+        ),
+    )
+    assert second.structured_output["status"] == "success"
+    resumed = health.requests[1]
+    assert resumed.clarification_answers == {"resume_token": "rt1", "weight_kg": 80}
+    assert resumed.task_id == health.requests[0].task_id
+
+
+async def test_health_consent_requires_explicit_approval(tmp_path):
+    consent_ask = product(
+        "need_info", "要把档案存下来吗？", "L1",
+        clarification={"question": "要把档案存下来吗？", "missing_fields": [], "options": ["确认", "拒绝"], "resume_token": "cid"},
+        agent_status=AgentStatus.NEEDS_INPUT,
+    )
+    model = FakeModel(routes=[plan(step("s1", "health", "存档案"))])
+    health = FakeAgent("health", [consent_ask, product(explanation="已保存。"), product(explanation="已保存。")])
+    _, steward = build(tmp_path, model, None, health)
+    first = await turn(steward, make_ctx("把体重记到档案", model))
+    session = first.structured_output["session"]
+    ask_id = first.structured_output["ask"]["ask_id"]
+
+    vague = await turn(steward, make_ctx("", model, constraints={"steward_session": session}, answers={"ask_id": ask_id, "answers": {"confirm": "嗯"}}))
+    assert vague.status == AgentStatus.SUCCESS
+    assert health.requests[1].clarification_answers["approved"] is False
+
+    clear = await turn(steward, make_ctx("", model, constraints={"steward_session": session}, answers={"ask_id": ask_id, "answers": {"confirm": "确认"}}))
+    assert clear.structured_output["status"] == "success"
+    assert health.requests[2].clarification_answers == {"confirmation_id": "cid", "approved": True}
+
+
+async def test_health_freeform_ask_starts_a_new_task(tmp_path):
+    freeform = product(
+        "need_info", "能再说说症状吗？", "L1",
+        clarification={"question": "能再说说症状吗？", "missing_fields": [], "options": [], "resume_token": ""},
+        data={"questions": ["哪里不舒服？"]},
+        agent_status=AgentStatus.NEEDS_INPUT,
+    )
+    model = FakeModel(routes=[plan(step("s1", "health", "看看症状"))])
+    health = FakeAgent("health", [freeform, product(explanation="建议休息。")])
+    _, steward = build(tmp_path, model, None, health)
+    first = await turn(steward, make_ctx("我不舒服", model))
+
+    await turn(
+        steward,
+        make_ctx(
+            "", model,
+            constraints={"steward_session": first.structured_output["session"]},
+            answers={"ask_id": first.structured_output["ask"]["ask_id"], "answers": {"h1": "头疼两天"}},
+        ),
+    )
+    resumed = health.requests[1]
+    assert "头疼两天" in resumed.goal
+    assert resumed.task_id != health.requests[0].task_id
+
+
+async def test_l3_result_goes_first_and_has_no_form(tmp_path):
+    model = FakeModel(routes=[plan(step("s1", "financial", "看看转账"), step("s2", "health", "算 BMI"))])
+    danger = product("safety_confirm", "请立即拨打 120。", "L3", agent_status=AgentStatus.NEEDS_INPUT)
+    _, steward = build(tmp_path, model, FakeAgent("financial", [danger]), FakeAgent("health", [product(explanation="BMI 正常。")]))
+
+    result = await turn(steward, make_ctx("我胸痛，顺便算 BMI", model))
+    assert result.structured_output["status"] == "safety_confirm"
+    explanation = result.structured_output["explanation"]
+    assert explanation.index("请立即拨打 120。") < explanation.index("BMI 正常。")
+    assert result.structured_output["ask"] is None
+
+
+async def test_cross_domain_health_pass_needs_consent(tmp_path):
+    model = FakeModel(routes=[plan(
+        step("s1", "health", "看体检报告"),
+        step("s2", "financial", "配保险预算", after=["s1"], pass_from=[{"from_step": "s1", "kind": "fact", "label": "健康结果"}]),
+    )])
+    health = FakeAgent("health", [product(explanation="血压偏高。")])
+    financial = FakeAgent("financial", [product(explanation="预算建议。")])
+    _, steward = build(tmp_path, model, financial, health)
+
+    first = await turn(steward, make_ctx("体检异常，怎么配保险", model))
+    assert first.status == AgentStatus.NEEDS_INPUT
+    assert ask_kind(first) == "cross_domain_consent"
+    assert health.requests == [] and financial.requests == []  # nothing dispatched yet
+
+    await turn(
+        steward,
+        make_ctx(
+            "", model,
+            constraints={"steward_session": first.structured_output["session"]},
+            answers={"ask_id": first.structured_output["ask"]["ask_id"], "answers": {"confirm": "确认"}},
+        ),
+    )
+    assert "血压偏高。" in financial.requests[0].goal
+
+
+def ask_kind(result: AgentResult) -> str:
+    return result.structured_output["ask"]["source"]["kind"]
+
+
+async def test_cross_domain_pass_is_dropped_when_refused(tmp_path):
+    model = FakeModel(routes=[plan(
+        step("s1", "health", "看体检报告"),
+        step("s2", "financial", "配保险预算", after=["s1"], pass_from=[{"from_step": "s1", "kind": "fact", "label": "健康结果"}]),
+    )])
+    health = FakeAgent("health", [product(explanation="血压偏高。")])
+    financial = FakeAgent("financial", [product(explanation="预算建议。")])
+    _, steward = build(tmp_path, model, financial, health)
+    first = await turn(steward, make_ctx("体检异常，怎么配保险", model))
+
+    await turn(
+        steward,
+        make_ctx(
+            "", model,
+            constraints={"steward_session": first.structured_output["session"]},
+            answers={"ask_id": first.structured_output["ask"]["ask_id"], "answers": {"confirm": "拒绝"}},
+        ),
+    )
+    assert "血压偏高" not in financial.requests[0].goal
+
+
+# -- memory --------------------------------------------------------------
+
+
+async def test_memory_only_saves_facts_the_user_actually_said(tmp_path):
+    model = FakeModel(routes=[
+        {"intent": "task", "steps": [step("s1", "financial", "算储蓄")], "mentioned_facts": [
+            {"key": "monthly_income", "value": 20000, "quote": "月收入 2 万"},
+            {"key": "monthly_expense", "value": 5000, "quote": "每月花 5000"},  # not in the text
+        ]},
+        plan(step("s1", "financial", "算储蓄")),
+    ])
+    financial = FakeAgent("financial", [product(explanation="储蓄率 40%。"), product(explanation="还是 40%。")])
+    _, steward = build(tmp_path, model, financial)
+
+    first = await turn(steward, make_ctx("月收入 2 万，帮我算储蓄率", model))
+    assert [card["key"] for card in first.structured_output["memory"]["saved"]] == ["monthly_income"]
+
+    await turn(steward, make_ctx("再算一次", model))
+    assert financial.requests[1].constraints["profile"] == {"monthly_income": 20000.0}
+
+
+async def test_memory_autofill_answers_once_without_asking(tmp_path):
+    ask = [{"id": "f1", "label": "月收入", "kind": "number", "field": "monthly_income", "options": []}]
+    model = FakeModel(routes=[plan(step("s1", "financial", "算储蓄"))])
+    financial = FakeAgent("financial", [needs_input(ask), product(explanation="储蓄率 40%。")])
+    _, steward = build(tmp_path, model, financial)
+    JsonMemoryStore(tmp_path, owner="tester").remember(
+        [MemoryFact(key="monthly_income", value=20000, quote="月收入 2 万")]
+    )
+
+    result = await turn(steward, make_ctx("算储蓄率", model))
+    assert result.structured_output["status"] == "success"
+    assert len(financial.requests) == 2
+    assert financial.requests[1].clarification_answers == {"monthly_income": 20000.0}
+    assert [card["key"] for card in result.structured_output["memory"]["used"]] == ["monthly_income"]
+
+
+async def test_memory_view_and_forget(tmp_path):
+    store = JsonMemoryStore(tmp_path, owner="tester")
+    store.remember([MemoryFact(key="monthly_income", value=20000, quote="月收入 2 万")])
+    model = FakeModel(routes=[
+        {"intent": "memory", "memory_op": "view"},
+        {"intent": "memory", "memory_op": "forget", "memory_key": "monthly_income"},
+    ])
+    _, steward = build(tmp_path, model)
+    steward.memory = store
+
+    viewed = await turn(steward, make_ctx("你记住了什么", model))
+    assert "月收入" in viewed.structured_output["explanation"]
+    forgotten = await turn(steward, make_ctx("别记我的收入", model))
+    assert "已删除" in forgotten.structured_output["explanation"]
+    assert store.load().facts == {}
+
+
+async def test_declined_facts_are_not_offered_again(tmp_path):
+    store = JsonMemoryStore(tmp_path, owner="tester")
+    store.remember([MemoryFact(key="monthly_income", value=20000, quote="x")])
+    store.forget("monthly_income")
+    stored = store.remember([MemoryFact(key="monthly_income", value=30000, quote="y")])
+    assert stored == []
+    assert store.load().facts == {}

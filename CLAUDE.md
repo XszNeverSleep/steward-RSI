@@ -92,6 +92,7 @@ contracts
 | 主干（编排） | ✅ 已实现 | `agents/financial/orchestrator/`（LangGraph Plan & Execute + ReAct，可选 LangFuse）；测试 `tests/regression/financial/test_financial_agent.py`；langgraph / langfuse 依赖在本地 `shared/orchestrator-deps`（未推送），fin 分支未提交 |
 | F7 市场行情与估值 | ✅ 已实现 | `agents/financial/market/` + `tools/market.py`；测试 `tests/regression/financial/test_f7_market.py`；akshare 依赖已随 F1–F7 一起提交在 `fin/sub-agent`；`shared/akshare-dep` 暂不推送 |
 | 健康子 Agent（health 分支） | ✅ 已合并 | `agents/health/`、`evaluation/testbench/`、`verification/case_verifier.py`、`integrations/health/`（iOS/CLI/MCP）；测试 `tests/regression/health/`、`tests/regression/testbench/`；health live 需要 `.env` 里的 `TOKENLINK_hy4_flash_API_KEY`（`configs/models.yaml` 的 `tokenlink_hy4_flash` provider） |
+| 大内总管（Steward） | ✅ 已实现 | `agents/steward/`；测试 `tests/regression/steward/`、`tests/integration/test_steward_real_agents.py`；多域并行 + 一层依赖；长期记忆 `artifacts/memory/`；测试台 `uv run agent console --port 8766 --open` |
 
 每完成一个能力，更新这张表、`agents/financial/README.md`、capability YAML 的 `test_ids` 和 `stages.yaml` 的 `test_ids`。
 
@@ -168,6 +169,16 @@ contracts
 - 测试用 `RoutingModel` 按 system prompt 首行路由所有 LLM 调用（主干 + 原子能力），可以真实串联原子能力。
 - 推理开关：hy4-flash 默认带推理，输出 token 大部分是推理（慢的主因）。只有主干 plan / reflect / summary 推理；原子能力的上下文用 `models_policy.NoReasoningClient` 补 `reasoning_effort: "none"`（tokenlink 只认 `"none"`，`low` / `minimal` / `enable_thinking` 都无效）。不改 `configs/`。
 - 清单：每次 todo 变化发 `todo_updated` 整表快照（不含子指令原文）。Steward 接入约定（`constraints.profile`、`clarification_answers`、`missing_fields`、`budget.max_steps / timeout_s`、短 `summary`、LangFuse trace 合并）写在 `agents/financial/README.md` 主干一节。
+
+## Steward 的实现经验
+
+- Steward 只通过 `AgentRegistry` 调用子 Agent，`adapters.py` 里按 `agent_id` 字符串分支，不 import 金融/健康包（`.importlinter` 会拦）。
+- 路由一次 LLM（`steward` 角色 / hy4）：输出 `steps`（1–3 个，`after` 表示一层依赖）、`answers`（回答待答问题）、`mentioned_facts`（这轮明说的持久事实，`quote` 必须出现在原话里）。解析失败时退化成单个金融步骤，由金融自己的闲聊/越界兜底。
+- 互不依赖的步骤并行（`asyncio.gather`），预算用 `ctx.child()` 各自 carve；健康绑定 `policy=None` 且不传 `max_cost_usd`（否则它拒绝调用模型），hy4-flash 的 key 缺失时 wiring 复用 `TOKENLINK_API_KEY`，不改 `configs/`。
+- 追问：金融直接用它的 `clarification.questions`；健康四种情况（补字段 / 确认 / L3 / 规划器追问）分别映射成 `resume_token`、`confirmation_id+approved`、直达、新任务。确认只认界面点击或明确肯定。
+- 记忆：`artifacts/memory/<owner>.json`（0600、原子写），只存用户明说的财务数字，子 Agent 推导值和健康数据不入库；`declined` 列表里的一律不再提。
+- 汇总：子 Agent 的 explanation 原样分段；多域才调一次协调结论，句中数字不在子结果里就整段丢弃；L2 缺风险提示时追加一行而不是重写。
+- 测试台 `cli/console` 只组装、不写业务：`POST /api/chat|answer|memory` + SSE 事件流；健康令牌在内存，服务必须单进程长跑。
 
 ## 添加一个能力的流程
 

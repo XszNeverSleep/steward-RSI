@@ -1,0 +1,159 @@
+"""Steward models: routing plan, questions to the user, session and long-term memory."""
+
+from __future__ import annotations
+
+import uuid
+from typing import Any, Literal
+
+from pydantic import BaseModel, Field, model_validator
+
+MAX_STEPS = 3
+MAX_CONVERSATION = 12
+
+# Long-term facts the Steward may keep. Health data never goes here — it stays in the
+# health agent's own encrypted store.
+STORED_FIELDS = {
+    "monthly_income": ("月收入", "元"),
+    "monthly_expense": ("月支出", "元"),
+    "monthly_debt_payment": ("每月还贷", "元"),
+    "liquid_savings": ("可动用存款", "元"),
+    "total_assets": ("总资产", "元"),
+    "total_debt": ("总负债", "元"),
+}
+
+
+class QuestionOption(BaseModel):
+    value: str
+    label: str
+
+
+class AskQuestion(BaseModel):
+    id: str
+    label: str
+    kind: Literal["single_choice", "number", "text", "confirm"] = "text"
+    field: str | None = None
+    options: list[QuestionOption] = Field(default_factory=list)
+    unit: str | None = None
+    required: bool = True
+
+
+class AskSource(BaseModel):
+    agent_id: str
+    task_id: str | None = None
+    kind: Literal["fields", "consent", "questionnaire", "freeform", "cross_domain_consent"] = "fields"
+
+
+class AskPayload(BaseModel):
+    ask_id: str
+    intro: str = ""
+    source: AskSource
+    questions: list[AskQuestion] = Field(default_factory=list)
+
+    @staticmethod
+    def new_id() -> str:
+        return f"ask_{uuid.uuid4().hex[:10]}"
+
+
+class PendingAsk(BaseModel):
+    ask_id: str
+    agent_id: str
+    kind: str
+    task_id: str
+    token: str = ""
+    fields: list[str] = Field(default_factory=list)
+    question_fields: dict[str, str] = Field(default_factory=dict)  # question id -> field name
+    question_kinds: dict[str, str] = Field(default_factory=dict)  # question id -> kind
+    original_goal: str = ""
+    autofill_used: bool = False
+
+
+class PassValue(BaseModel):
+    from_step: str
+    kind: Literal["constraint", "fact"] = "fact"
+    label: str = ""
+
+
+class PlanStep(BaseModel):
+    id: str
+    domain: Literal["financial", "health"]
+    goal: str = Field(min_length=1)
+    after: list[str] = Field(default_factory=list)
+    pass_from: list[PassValue] = Field(default_factory=list)
+
+
+class MentionedFact(BaseModel):
+    key: str
+    value: float | str | None = None
+    quote: str = ""  # must appear in the user's own words
+
+
+class RouteDecision(BaseModel):
+    intent: Literal["task", "chitchat", "out_of_scope", "memory", "answer", "cancel"] = "task"
+    memory_op: Literal["view", "forget", "set"] | None = None
+    memory_key: str | None = None
+    steps: list[PlanStep] = Field(default_factory=list)
+    answers: dict[str, Any] = Field(default_factory=dict)  # question id -> value, when intent == answer
+    mentioned_facts: list[MentionedFact] = Field(default_factory=list)
+
+    @model_validator(mode="after")
+    def _check_plan(self) -> RouteDecision:
+        if len(self.steps) > MAX_STEPS:
+            raise ValueError(f"at most {MAX_STEPS} steps")
+        seen: set[str] = set()
+        for i, step in enumerate(self.steps):
+            if step.id in seen:
+                raise ValueError(f"duplicate step id: {step.id}")
+            if any(dep not in seen for dep in step.after):
+                raise ValueError(f"step {step.id} depends on a later or unknown step")
+            if any(p.from_step not in seen for p in step.pass_from):
+                raise ValueError(f"step {step.id} passes a value from a later or unknown step")
+            seen.add(step.id)
+            if i == 0 and (step.after or step.pass_from):
+                raise ValueError("the first step cannot depend on anything")
+        return self
+
+
+class MemoryFact(BaseModel):
+    key: str
+    value: float | str
+    unit: str | None = None
+    domain: str = "financial"
+    source: str = "user_said"
+    quote: str = ""
+    saved_at: str = ""
+
+
+class MemoryDoc(BaseModel):
+    version: int = 1
+    owner: str = "local"
+    facts: dict[str, MemoryFact] = Field(default_factory=dict)
+    preferences: list[dict[str, Any]] = Field(default_factory=list)
+    declined: list[str] = Field(default_factory=list)
+    domain_state: dict[str, Any] = Field(default_factory=dict)
+
+
+class SessionState(BaseModel):
+    """Round-tripped via constraints["steward_session"] / structured_output.session."""
+
+    messages: list[dict[str, Any]] = Field(default_factory=list)  # {role, domain, text}
+    pending: list[PendingAsk] = Field(default_factory=list)
+    pending_plan: dict[str, Any] | None = None  # plan waiting for cross-domain consent
+    financial_state: dict[str, Any] | None = None  # financial orchestrator state
+    last_domain: str | None = None
+
+    def remember(self, role: str, text: str, domain: str | None = None) -> None:
+        self.messages.append({"role": role, "domain": domain, "text": text})
+        del self.messages[:-MAX_CONVERSATION]
+
+
+class StewardOutput(BaseModel):
+    status: Literal["success", "need_info", "safety_confirm", "fail"]
+    safety_level: str = "L0"
+    sub_function: str = "none"
+    explanation: str = ""
+    sections: list[dict[str, Any]] = Field(default_factory=list)
+    steps: list[dict[str, Any]] = Field(default_factory=list)
+    ask: AskPayload | None = None
+    memory: dict[str, Any] = Field(default_factory=dict)
+    session: dict[str, Any] = Field(default_factory=dict)
+    notes: list[str] = Field(default_factory=list)

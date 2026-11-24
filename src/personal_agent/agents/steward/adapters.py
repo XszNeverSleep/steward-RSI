@@ -1,0 +1,246 @@
+"""Domain adapters: how the Steward talks to each sub-agent, keyed only by `agent_id`.
+
+No imports of agents.financial / agents.health — the Steward only knows the protocol and
+the two handoff conventions documented in each agent's README.
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+from typing import Any
+
+from personal_agent.agents.steward.models import (
+    STORED_FIELDS,
+    AskPayload,
+    AskQuestion,
+    AskSource,
+    MemoryFact,
+    MentionedFact,
+    PendingAsk,
+    PlanStep,
+    QuestionOption,
+    RouteDecision,
+)
+
+FINANCIAL = "financial"
+HEALTH = "health"
+
+CONSENT_OPTIONS = ("确认", "拒绝")
+
+
+@dataclass
+class Handoff:
+    goal: str
+    constraints: dict[str, Any] = field(default_factory=dict)
+
+
+def build_handoff(
+    step: PlanStep,
+    *,
+    profile: dict[str, float],
+    financial_state: dict[str, Any] | None,
+    today: str | None = None,
+) -> Handoff:
+    """A sub-task request body for one plan step."""
+    if step.domain == FINANCIAL:
+        constraints: dict[str, Any] = {}
+        if profile:
+            constraints["profile"] = dict(profile)
+        if financial_state:
+            constraints["orchestrator_state"] = financial_state
+        if today:
+            constraints["today"] = today
+        return Handoff(goal=step.goal, constraints=constraints)
+    return Handoff(goal=step.goal)
+
+
+def health_goal(step: PlanStep, history: list[dict[str, Any]], passed: list[str]) -> str:
+    """Health reads profile only through this marker; the Steward never copies its store."""
+    parts = [step.goal]
+    lines = [f"{m.get('role')}: {m.get('text')}" for m in history if m.get("domain") == HEALTH][-6:]
+    if lines:
+        parts.append("[上文：" + "\n".join(lines) + "]")
+    if passed:
+        parts.append("[上文：" + "；".join(passed) + "]")
+    return "\n".join(parts)
+
+
+def classify_needs_input(agent_id: str, result: Any, step: PlanStep, task_id: str) -> tuple[PendingAsk, AskPayload] | None:
+    """Map a sub-agent NEEDS_INPUT into one question card. Returns None when there is nothing to ask."""
+    so = result.structured_output or {}
+    clarification = result.clarification
+    if clarification is None:
+        return None
+    if so.get("safety_level") == "L3":
+        return None  # safety gate goes straight to the user, untouched
+    payload_questions = ((so.get("clarification") or {}).get("questions")) or []
+    if agent_id == FINANCIAL:
+        return _financial_ask(step, task_id, clarification, payload_questions)
+    if agent_id == HEALTH:
+        return _health_ask(step, task_id, clarification, so)
+    return None
+
+
+def _financial_ask(step: PlanStep, task_id: str, clarification: Any, questions: list[dict]) -> tuple[PendingAsk, AskPayload] | None:
+    ask_questions: list[AskQuestion] = []
+    for raw in questions:
+        ask_questions.append(
+            AskQuestion(
+                id=str(raw.get("id")),
+                label=str(raw.get("label") or raw.get("id")),
+                kind=raw.get("kind") or "text",
+                field=raw.get("field"),
+                options=[QuestionOption(value=o["value"], label=o["label"]) for o in raw.get("options") or []],
+                unit=raw.get("unit"),
+            )
+        )
+    if not ask_questions:
+        ask_questions = [
+            AskQuestion(id=f"f{i}", label=str(name), field=str(name) if name in STORED_FIELDS else None)
+            for i, name in enumerate(clarification.missing_fields, start=1)
+        ]
+    if not ask_questions:
+        return None
+    kinds = {q.id: q.kind for q in ask_questions}
+    kind = "questionnaire" if "single_choice" in kinds.values() else "fields"
+    pending = PendingAsk(
+        ask_id=AskPayload.new_id(),
+        agent_id=FINANCIAL,
+        kind=kind,
+        task_id=task_id,
+        token=clarification.resume_token,
+        fields=[q.field for q in ask_questions if q.field],
+        question_fields={q.id: q.field or "" for q in ask_questions},
+        question_kinds=kinds,
+        original_goal=step.goal,
+    )
+    payload = AskPayload(
+        ask_id=pending.ask_id,
+        intro="补齐下面这些信息后就能给你完整结果，可以一次提交。",
+        source=AskSource(agent_id=FINANCIAL, task_id=task_id, kind=kind),
+        questions=ask_questions,
+    )
+    return pending, payload
+
+
+def _health_ask(step: PlanStep, task_id: str, clarification: Any, so: dict) -> tuple[PendingAsk, AskPayload] | None:
+    consent = list(clarification.options) == list(CONSENT_OPTIONS)
+    data = so.get("data") or {}
+    if consent:
+        questions = [
+            AskQuestion(
+                id="confirm",
+                label=clarification.question,
+                kind="confirm",
+                options=[QuestionOption(value=o, label=o) for o in CONSENT_OPTIONS],
+            )
+        ]
+        kind = "consent"
+    elif clarification.missing_fields and clarification.resume_token:
+        questions = [
+            AskQuestion(
+                id=f"h{i}",
+                label=str(name),
+                kind="number" if name in STORED_FIELDS else "text",
+                field=str(name),
+            )
+            for i, name in enumerate(clarification.missing_fields, start=1)
+        ]
+        kind = "fields"
+    else:
+        texts = [str(t) for t in (data.get("questions") or []) if t] or [clarification.question]
+        questions = [AskQuestion(id=f"h{i}", label=text, kind="text") for i, text in enumerate(texts, start=1)]
+        kind = "freeform"
+    pending = PendingAsk(
+        ask_id=AskPayload.new_id(),
+        agent_id=HEALTH,
+        kind=kind,
+        task_id=task_id,
+        token=clarification.resume_token,
+        fields=[q.field for q in questions if q.field],
+        question_fields={q.id: q.field or "" for q in questions},
+        question_kinds={q.id: q.kind for q in questions},
+        original_goal=step.goal,
+    )
+    payload = AskPayload(
+        ask_id=pending.ask_id,
+        intro="健康助手需要这些信息：",
+        source=AskSource(agent_id=HEALTH, task_id=task_id, kind=kind),
+        questions=questions,
+    )
+    return pending, payload
+
+
+def answers_to_resume(pending: PendingAsk, answers: dict[str, Any]) -> tuple[str, dict[str, Any]]:
+    """(goal suffix for question-style answers, clarification_answers for the sub-agent)."""
+    if pending.agent_id == FINANCIAL:
+        suffix: list[str] = []
+        clar: dict[str, Any] = {}
+        for qid, value in answers.items():
+            kind = pending.question_kinds.get(qid) or "text"
+            field_name = pending.question_fields.get(qid) or ""
+            if kind == "single_choice" and field_name.startswith("question_"):
+                number = field_name.rsplit("_", 1)[-1]
+                suffix.append(f"第 {number} 题 {value}")
+            elif field_name in STORED_FIELDS:
+                clar[field_name] = value
+            else:
+                suffix.append(f"{qid}={value}")
+        return "；".join(suffix), clar
+    if pending.agent_id == HEALTH:
+        if pending.kind == "consent":
+            return "", {"confirmation_id": pending.token, "approved": approved(answers.get("confirm"))}
+        if pending.kind == "fields":
+            clar = {"resume_token": pending.token}
+            for qid, value in answers.items():
+                field_name = pending.question_fields.get(qid)
+                if field_name:
+                    clar[field_name] = value
+            return "", clar
+        return "；".join(f"{qid}={value}" for qid, value in answers.items()), {}
+    return "", {}
+
+
+def approved(value: Any) -> bool:
+    return value is True or str(value).strip() in {"确认", "同意", "yes", "true", "Yes"}
+
+
+def mentioned_facts(decision: RouteDecision, user_text: str) -> tuple[list[MemoryFact], list[MentionedFact]]:
+    """Only values the user actually said this turn may enter memory."""
+    accepted: list[MemoryFact] = []
+    rejected: list[MentionedFact] = []
+    for item in decision.mentioned_facts:
+        quote = item.quote.strip()
+        if item.key not in STORED_FIELDS or not quote or quote not in user_text:
+            rejected.append(item)
+            continue
+        try:
+            value = float(item.value)  # type: ignore[arg-type]
+        except (TypeError, ValueError):
+            rejected.append(item)
+            continue
+        accepted.append(
+            MemoryFact(key=item.key, value=value, unit=STORED_FIELDS[item.key][1], quote=quote)
+        )
+    return accepted, rejected
+
+
+def cross_domain_health_pass(decision: RouteDecision) -> bool:
+    """Passing health output into another domain needs the user's consent first."""
+    domains = {step.id: step.domain for step in decision.steps}
+    return any(
+        domains.get(p.from_step) == HEALTH and step.domain != HEALTH
+        for step in decision.steps
+        for p in step.pass_from
+    )
+
+
+def ordered_waves(steps: list[PlanStep]) -> list[list[PlanStep]]:
+    """Steps grouped by dependency depth; each group may run concurrently."""
+    depth: dict[str, int] = {}
+    for step in steps:
+        depth[step.id] = max((depth[d] + 1 for d in step.after), default=0)
+    waves: list[list[PlanStep]] = []
+    for level in range(max(depth.values(), default=0) + 1):
+        waves.append([step for step in steps if depth[step.id] == level])
+    return waves
