@@ -1,0 +1,11 @@
+capability_id: health.generate_exercise_plan
+owner_agent: health
+owner: health
+status: draft
+version: "1"
+description: 遵守场地时长伤病限制的周计划及红旗转诊
+input_modalities: [text]
+tools: [health.generate_exercise_plan]
+test_ids:
+  - tests/regression/health/test_health_core.py::test_exercise_constraints_and_redirection
+  - tests/regression/health/test_health_agent.py::test_k2_pipeline

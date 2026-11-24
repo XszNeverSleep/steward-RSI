@@ -13,6 +13,7 @@ dependencies = [
     "akshare>=1.20.65",
     "langgraph>=1.2.24",
     "langfuse>=5.2.0",
+    "cryptography>=46.0,<47",
 ]
 
 [project.scripts]
@@ -50,3 +51,5 @@ markers = [
 [tool.ruff]
 line-length = 100
 target-version = "py312"
+# integrations/ is a vendored iOS/MCP bundle, not part of the personal_agent package.
+extend-exclude = ["integrations"]

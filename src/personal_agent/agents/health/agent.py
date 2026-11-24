@@ -1,6 +1,18 @@
+import asyncio
 from pathlib import Path
 
-from personal_agent.contracts.agent import AgentResult
+from pydantic import ValidationError
+
+from personal_agent.agents.health.context import (
+    ClarificationVault,
+    ConfirmationVault,
+    HealthContext,
+    HealthError,
+)
+from personal_agent.agents.health.schemas import HealthAbilityResult, HealthAction
+from personal_agent.agents.health.service import ABILITIES, HealthService
+from personal_agent.agents.health.tools.triage import red_flag
+from personal_agent.contracts.agent import AgentResult, AgentStatus, ClarificationRequest
 from personal_agent.contracts.capability import CapabilitySpec, StageSpec
 from personal_agent.runtime.context.execution_context import ExecutionContext
 
@@ -9,11 +21,212 @@ class HealthAgent:
     agent_id = "health"
     package_dir = Path(__file__).parent
 
+    def __init__(
+        self,
+        *,
+        owner: str | None = None,
+        store=None,
+        media_parser=None,
+        confirmations: ConfirmationVault | None = None,
+        clarifications: ClarificationVault | None = None,
+        allow_model_data: bool = False,
+        health_data=None,
+        phone_metrics: frozenset[str] = frozenset(),
+        allow_phone_sync: bool = False,
+        native_tools: bool = False,
+    ):
+        self.owner = owner
+        self.store = store
+        self.media_parser = media_parser
+        self.confirmations = confirmations or ConfirmationVault()
+        self.clarifications = clarifications or ClarificationVault()
+        self.allow_model_data = allow_model_data
+        self.health_data = health_data
+        self.phone_metrics = phone_metrics
+        self.allow_phone_sync = allow_phone_sync
+        self.native_tools = native_tools
+
     def capabilities(self) -> list[CapabilitySpec]:
-        raise NotImplementedError
+        import yaml
+
+        specs = []
+        for path in sorted((self.package_dir / "capabilities").glob("*.yaml")):
+            if path.name.startswith("_"):
+                continue
+            spec = CapabilitySpec.model_validate(yaml.safe_load(path.read_text()))
+            item = ABILITIES[spec.capability_id]
+            spec.input_schema = item.request.model_json_schema()
+            spec.output_schema = HealthAbilityResult.model_json_schema()
+            specs.append(spec)
+        return specs
 
     def stages(self) -> list[StageSpec]:
-        raise NotImplementedError
+        return [
+            StageSpec(
+                stage_id=f"health.{name}",
+                owner_agent="health",
+                test_ids=["tests/regression/health/test_health_agent.py::test_runtime_entry"],
+            )
+            for name in ("parse", "retrieve", "plan", "execute", "reflect", "finalize")
+        ]
 
     async def run(self, ctx: ExecutionContext) -> AgentResult:
-        raise NotImplementedError
+        request = ctx.request
+        if not self.owner:
+            return AgentResult(
+                status=AgentStatus.BLOCKED,
+                trace_id=request.trace_id,
+                summary="未注入可信用户主体，不能从模型或context_ref推断身份。",
+            )
+        max_steps = request.budget.max_steps if request.budget.max_steps is not None else 12
+        scope = set(request.tool_scope) if request.tool_scope is not None else None
+        timeout = request.budget.timeout_s if request.budget.timeout_s is not None else 60
+        cost_limit = request.budget.max_cost_usd
+        if ctx.policy is not None:
+            max_steps = min(max_steps, ctx.policy.max_steps)
+            timeout = min(timeout, ctx.policy.default_timeout_s)
+            if ctx.policy.allowed_tools is not None:
+                allowed = set(ctx.policy.allowed_tools)
+                scope = allowed if scope is None else scope & allowed
+            cost_limit = (
+                ctx.policy.max_cost_usd_per_task
+                if cost_limit is None
+                else min(cost_limit, ctx.policy.max_cost_usd_per_task)
+            )
+        if (
+            max_steps < 1
+            or request.budget.max_tokens is not None
+            and request.budget.max_tokens <= 0
+            or timeout <= 0
+        ):
+            return AgentResult(
+                status=AgentStatus.BLOCKED,
+                trace_id=request.trace_id,
+                summary="健康任务预算已耗尽。",
+            )
+        service = HealthService()
+        health = HealthContext(
+            owner=self.owner,
+            task_id=request.task_id,
+            store=self.store,
+            confirmations=self.confirmations,
+            clarifications=self.clarifications,
+            model=ctx.models,
+            allow_model_data=self.allow_model_data,
+            health_data=self.health_data,
+            phone_metrics=self.phone_metrics,
+            allow_phone_sync=self.allow_phone_sync,
+            native_tools=self.native_tools,
+            media_parser=self.media_parser,
+            media={
+                part.media.media_id: part.media for part in request.inputs if part.kind == "media"
+            },
+            media_scope=frozenset(request.media_scope),
+            tool_scope=frozenset(scope) if scope is not None else None,
+            max_steps=max_steps,
+            max_tokens=request.budget.max_tokens,
+            max_cost_usd=cost_limit,
+        )
+        try:
+            async with asyncio.timeout(timeout):
+                async with ctx.tracer.span("health.run", agent_id="health", stage="health.execute"):
+                    answers = request.clarification_answers
+                    token = answers.get("confirmation_id")
+                    if red_flag(request.goal):
+                        if answers.get("resume_token"):
+                            health.clarifications.discard(answers["resume_token"], health)
+                        result = await service.run_goal(health, request.goal)
+                    elif token:
+                        if answers.get("approved") is not True:
+                            health.confirmations.reject(token, health)
+                            result = HealthAbilityResult(
+                                sub_function="H1",
+                                safety_level="L1",
+                                data={"saved": False},
+                                explanation="已拒绝该操作，候选数据未保存。",
+                            )
+                        else:
+                            if "rows" in answers:
+                                token = health.confirmations.revise_rows(
+                                    token, health, answers["rows"]
+                                )
+                            pending = health.confirmations.peek(token, health)
+                            health.accepted_confirmations = frozenset({token})
+                            action = HealthAction.model_validate(pending.action)
+                            action.arguments["confirmation_id"] = token
+                            result = await service.execute(health, action)
+                    elif answers.get("resume_token"):
+                        result = await service.resume(
+                            health,
+                            answers["resume_token"],
+                            {k: v for k, v in answers.items() if k != "resume_token"},
+                        )
+                    elif answers:
+                        raise HealthError("补充答案必须携带当前任务的恢复凭据")
+                    elif request.capability_id:
+                        product_map: dict[str, str] = {}
+                        for name, item in ABILITIES.items():
+                            product_map.setdefault(item.product_id, name)
+                        capability = product_map.get(request.capability_id, request.capability_id)
+                        result = await service.execute(
+                            health,
+                            HealthAction(
+                                tool=capability, arguments=request.constraints.get("arguments", {})
+                            ),
+                        )
+                    else:
+                        result = await service.run_goal(health, request.goal)
+                    for event in service.trace:
+                        ctx.tracer.emit(
+                            "tool_result" if "tool" in event else "model_response", event
+                        )
+                    for event in health.safety_events:
+                        ctx.tracer.emit("safety_event", event)
+            usage = health.usage.model_copy(
+                update={
+                    name: max(0, getattr(health.usage, name) - getattr(health.prior_usage, name))
+                    for name in type(health.usage).model_fields
+                }
+            )
+            ctx.budget.charge(usage)
+            token = result.data.get("confirmation_id")
+            status = {
+                "success": AgentStatus.SUCCESS,
+                "need_info": AgentStatus.NEEDS_INPUT,
+                "safety_confirm": AgentStatus.NEEDS_INPUT,
+                "fail": AgentStatus.FAILED,
+            }[result.status]
+            if token and status == AgentStatus.SUCCESS:
+                status = AgentStatus.NEEDS_INPUT
+            clarification = None
+            if status == AgentStatus.NEEDS_INPUT:
+                clarification = ClarificationRequest(
+                    question=result.explanation,
+                    missing_fields=result.data.get("missing_fields", []),
+                    options=["确认", "拒绝"] if token else [],
+                    resume_token=token or result.data.get("resume_token", ""),
+                )
+            return AgentResult(
+                status=status,
+                trace_id=request.trace_id,
+                structured_output=result.model_dump(),
+                summary=result.explanation,
+                clarification=clarification,
+                usage=usage,
+            )
+        except HealthError as exc:
+            return AgentResult(
+                status=AgentStatus.BLOCKED, trace_id=request.trace_id, summary=str(exc)
+            )
+        except (ValidationError, ValueError, KeyError, TypeError):
+            return AgentResult(
+                status=AgentStatus.FAILED,
+                trace_id=request.trace_id,
+                summary="健康调用协议错误，未执行未验证动作；请核对参数。",
+            )
+        except (TimeoutError, NotImplementedError):
+            return AgentResult(
+                status=AgentStatus.BLOCKED,
+                trace_id=request.trace_id,
+                summary="健康任务超时或共享依赖尚未实现，未伪造结果。",
+            )

@@ -15,6 +15,22 @@ __pycache__/
 # Local run data (never commit)
 artifacts/*
 !artifacts/.gitkeep
+.local/
+.healthsync-receiver.*
+.playwright-cli/
+.DS_Store
+
+# Bundled Apple client build/user data and credentials
+.build/
+.swiftpm/
+DerivedData/
+xcuserdata/
+*.xcresult/
+*.xcarchive/
+*.pem
+*.key
+*.p12
+*.sqlite*
 
 # Optimizer candidate worktrees (should live outside the repo; guard just in case)
 .worktrees/

@@ -74,9 +74,9 @@ contracts
 - 分支：`fin/<capability>`、`health/<capability>`、`shared/<topic>`；`main` 只接受人工合并。
 - 每个能力单独一个测试文件；功能代码放在该能力的独立目录里，例如 `agents/financial/diagnosis/`。不要为每个能力散落一堆小文件。
 
-## 当前开发状态（2026-11-18）
+## 当前开发状态（2026-11-24）
 
-分支 `fin/sub-agent`。新 session 先读这张表 + `git status`，再决定从哪个能力继续。
+`main` 已合并 `fin/sub-agent` 与 `health/sub-agent`；金融后续开发仍走 `fin/sub-agent`，健康走 `health/sub-agent`。新 session 先读这张表 + `git status`，再决定从哪个能力继续。
 
 | 能力 | 状态 | 位置 / 备注 |
 |---|---|---|
@@ -89,6 +89,7 @@ contracts
 | 本地测试台 | ✅ 已实现 | `agents/financial/devtools/`（零依赖网页，聊天 + 实时调用链）；测试 `tests/regression/financial/test_financial_devtools.py`；开发工具，不是产品功能 |
 | 主干（编排） | ✅ 已实现 | `agents/financial/orchestrator/`（LangGraph Plan & Execute + ReAct，可选 LangFuse）；测试 `tests/regression/financial/test_financial_agent.py`；langgraph / langfuse 依赖在本地 `shared/orchestrator-deps`（未推送），fin 分支未提交 |
 | F7 市场行情与估值 | ✅ 已实现 | `agents/financial/market/` + `tools/market.py`；测试 `tests/regression/financial/test_f7_market.py`；akshare 依赖已随 F1–F7 一起提交在 `fin/sub-agent`；`shared/akshare-dep` 暂不推送 |
+| 健康子 Agent（health 分支） | ✅ 已合并 | `agents/health/`、`evaluation/testbench/`、`verification/case_verifier.py`、`integrations/health/`（iOS/CLI/MCP）；测试 `tests/regression/health/`、`tests/regression/testbench/`；health live 需要 `.env` 里的 `TOKENLINK_hy4_flash_API_KEY`（`configs/models.yaml` 的 `tokenlink_hy4_flash` provider） |
 
 每完成一个能力，更新这张表、`agents/financial/README.md`、capability YAML 的 `test_ids` 和 `stages.yaml` 的 `test_ids`。
 

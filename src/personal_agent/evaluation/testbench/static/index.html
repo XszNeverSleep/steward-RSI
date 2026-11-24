@@ -1,0 +1,101 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>大内总管 · Agent 测试台</title>
+  <link rel="stylesheet" href="/static/app.css">
+  <link rel="stylesheet" href="/static/chat.css">
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand">
+      <span class="logo">◆</span>
+      <div>
+        <div class="brand-title">大内总管 · Agent 测试台</div>
+        <div class="brand-sub">Case 回归 · Verifier 判分 · 回归门禁 · RSI</div>
+      </div>
+    </div>
+    <div id="env" class="env"></div>
+    <div class="top-actions">
+      <button class="btn primary" id="btn-chat" aria-controls="chat-panel" aria-expanded="false">健康聊天</button>
+      <button class="btn ghost" id="btn-import">导入数据集</button>
+      <button class="btn ghost" id="btn-compare">门禁对比</button>
+      <button class="btn primary" id="btn-new">＋ 新建测试</button>
+    </div>
+  </header>
+
+  <div class="layout">
+    <aside class="sidebar">
+      <div class="side-head">
+        <span>运行记录</span>
+        <button class="icon-btn" id="btn-refresh" title="刷新">⟳</button>
+      </div>
+      <div id="run-list" class="run-list"></div>
+    </aside>
+
+    <main id="main" class="main">
+      <div class="empty">
+        <div class="empty-icon">🧪</div>
+        <h2>还没有选择运行</h2>
+        <p>先“导入数据集”，再“新建测试”。运行过程中可实时查看每条用例的模型输入、输出与工具调用。</p>
+      </div>
+    </main>
+  </div>
+
+  <div id="drawer" class="drawer hidden">
+    <div class="drawer-head">
+      <div>
+        <div id="drawer-title" class="drawer-title"></div>
+        <div id="drawer-sub" class="drawer-sub"></div>
+      </div>
+      <button class="icon-btn" id="drawer-close" title="关闭">✕</button>
+    </div>
+    <div class="tabs" id="drawer-tabs">
+      <button data-tab="trace" class="tab active">执行轨迹</button>
+      <button data-tab="verify" class="tab">判分详情</button>
+      <button data-tab="spec" class="tab">用例定义</button>
+      <button data-tab="raw" class="tab">原始 JSON</button>
+    </div>
+    <div id="drawer-body" class="drawer-body"></div>
+  </div>
+
+  <div id="modal" class="modal hidden">
+    <div class="modal-card">
+      <div class="modal-head">
+        <div id="modal-title" class="modal-title"></div>
+        <button class="icon-btn" id="modal-close" title="关闭">✕</button>
+      </div>
+      <div id="modal-body" class="modal-body"></div>
+    </div>
+  </div>
+
+  <section id="chat-panel" class="chat-panel hidden" aria-labelledby="chat-title">
+    <header class="chat-head">
+      <div><h2 id="chat-title">健康 Agent</h2><span class="chat-sub">hy4-flash · 当前会话 · 本地工具</span></div>
+      <div class="chat-head-actions">
+        <button id="chat-clear" class="btn ghost" type="button">结束并清空</button>
+        <button id="chat-close" class="icon-btn" type="button" aria-label="收起聊天">×</button>
+      </div>
+    </header>
+    <div class="chat-consent">
+      <label><input id="chat-model-consent" type="checkbox"> 同意将输入、会话上下文和必要结果发送给已配置的模型（产生调用费用）</label>
+      <label><input id="chat-phone-consent" type="checkbox"> 允许读取我的本机健康缓存（不直接连接手机）</label>
+      <p>手机逐条记录不发送给模型，仅提供同步摘要。档案操作只影响临时会话；不写真实档案。闲置15分钟会话失效。请勿输入密钥或配对信息。</p>
+    </div>
+    <div id="chat-messages" class="chat-messages" role="log" aria-live="polite"></div>
+    <div id="chat-pending" class="chat-pending hidden"></div>
+    <div class="chat-composer">
+      <div id="chat-state" class="chat-state" role="status">勾选模型授权后即可提问</div>
+      <form id="chat-form">
+        <textarea id="chat-input" rows="3" maxlength="4000" placeholder="例如：身高175厘米、体重70公斤，帮我算BMI" aria-label="健康问题"></textarea>
+        <button id="chat-send" class="btn primary" type="submit" disabled>发送</button>
+      </form>
+      <div class="chat-hint">Enter 发送 · Shift+Enter 换行 · 新问题将取消上一项待确认/补全</div>
+    </div>
+  </section>
+  <div id="toast" class="toast hidden"></div>
+  <script src="/static/app.js"></script>
+  <script src="/static/chat.js"></script>
+</body>
+</html>

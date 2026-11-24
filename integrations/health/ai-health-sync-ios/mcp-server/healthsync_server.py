@@ -1,0 +1,232 @@
+#!/usr/bin/env python3
+"""Local-only HealthSync MCP: cached reads and explicit paired-iPhone pulls.
+
+No HTTP listener, cloud discovery or tunnel. The native CLI handles existing
+TLS pinning and Keychain credentials; this process never loads those credentials.
+"""
+import json
+import math
+import sys
+from datetime import date, timedelta
+
+from cache_security import allowed_types, read_file, require_access
+from local_sync import SyncError, data_dir, sync
+
+DATA_DIR = data_dir()
+ADDITIVE_TYPES = {"steps", "activeEnergyBurned", "basalEnergyBurned",
+                  "distanceWalkingRunning", "distanceCycling", "flightsClimbed", "exerciseTime"}
+SLEEP_TYPES = {"sleepAnalysis", "sleepInBed", "sleepAsleep", "sleepAwake", "sleepREM", "sleepCore", "sleepDeep"}
+
+
+def validated_date(value):
+    if value is None:
+        return None
+    if not isinstance(value, str) or date.fromisoformat(value).isoformat() != value:
+        raise ValueError("日期必须是 YYYY-MM-DD。")
+    return value
+
+
+def load_files(start=None, end=None, types=None):
+    start, end = validated_date(start), validated_date(end)
+    if start and end and start > end:
+        raise ValueError("开始日期不能晚于结束日期。")
+    require_access()
+    permitted = allowed_types()
+    if types and not set(types) <= permitted:
+        raise ValueError("请求指标超出授权范围")
+    start = start or (date.today() - timedelta(days=30)).isoformat()
+    end = end or date.today().isoformat()
+    if start > end or (date.fromisoformat(end) - date.fromisoformat(start)).days > 30:
+        raise ValueError("每次查询最多31个自然日")
+    objects = []
+    total_bytes = 0
+    if DATA_DIR.is_symlink():
+        raise ValueError("缓存目录不安全")
+    if not DATA_DIR.is_dir():
+        return objects
+    for path in sorted(DATA_DIR.glob("????-??-??-*.json")):
+        metric = path.name[11:-5]
+        if metric not in permitted or types and metric not in types:
+            continue
+        day = path.name[:10]
+        if (start and day < start) or (end and day > end):
+            continue
+        total_bytes += path.stat().st_size
+        if total_bytes > 64 * 1024 * 1024:
+            raise ValueError("查询缓存超过64MiB，请缩减日期或指标")
+        obj = read_file(path)
+        if not isinstance(obj, dict) or not isinstance(obj.get("samples"), list):
+            raise ValueError("缓存结构无效")
+        if obj.get("type") != metric or obj.get("day") != day:
+            raise ValueError("缓存范围元数据不一致")
+        objects.append(obj)
+    return objects
+
+
+def collect_samples(objects):
+    by_key = {}
+    for obj in objects:
+        for sample in obj["samples"]:
+            if not isinstance(sample, dict):
+                continue
+            metric = sample.get("type") or obj.get("type", "unknown")
+            key = (metric, sample.get("id") or json.dumps(sample, sort_keys=True))
+            by_key[key] = dict(sample, type=metric)
+    return sorted(by_key.values(), key=lambda sample: sample.get("startDate", ""), reverse=True)
+
+
+def sync_status():
+    path = DATA_DIR / ".sync-status.json"
+    if not path.exists():
+        return {"status": "not_synced"}
+    status = read_file(path)
+    return status if isinstance(status, dict) else {"status": "unknown"}
+
+
+def encoded(obj):
+    return json.dumps(obj, ensure_ascii=False, allow_nan=False)
+
+
+def tool_list_available_data(args):
+    objects = load_files()
+    exports = [obj.get("exportedAt") for obj in objects if isinstance(obj.get("exportedAt"), str)]
+    return encoded({"mode": "local-only", "dataDirectory": str(DATA_DIR), "files": len(objects),
+                    "dates": sorted({obj.get("day", "") for obj in objects}),
+                    "types": sorted({obj.get("type", "unknown") for obj in objects}),
+                    "totalSamples": len(collect_samples(objects)),
+                    "latestExportAt": max(exports) if exports else None,
+                    "sync": sync_status(),
+                    "note": "读取的是上次成功同步的本地缓存，不是实时读数。无数据时请先配对并调用 sync_from_iphone。"})
+
+
+def tool_get_health_data(args):
+    limit = args.get("limit", 200)
+    if not isinstance(limit, int) or isinstance(limit, bool) or not 1 <= limit <= 2000:
+        raise ValueError("limit 必须是 1 到 2000 的整数。")
+    metric = args.get("type")
+    if metric is not None and not isinstance(metric, str):
+        raise ValueError("type 必须是字符串。")
+    objects = load_files(args.get("start"), args.get("end"), [metric] if metric else None)
+    samples = collect_samples(objects)
+    exports = [obj.get("exportedAt") for obj in objects if obj.get("exportedAt")]
+    start = args.get("start") or (date.today() - timedelta(days=30)).isoformat()
+    end = args.get("end") or date.today().isoformat()
+    expected_days = (date.fromisoformat(end) - date.fromisoformat(start)).days + 1
+    coverage = {obj.get("day") for obj in objects}
+    return encoded({"mode": "local-cache", "count": len(samples), "returned": min(limit, len(samples)),
+                    "samples": samples[:limit], "sync": sync_status(),
+                    "lastSuccessfulSync": min(exports) if exports else None,
+                    "coverage": sorted(coverage), "rangeComplete": bool(metric) and len(coverage) == expected_days,
+                    "truncated": len(samples) > limit,
+                    "note": "快照按Mac自然日，分页可能受新增样本影响；没有样本不代表没有健康数据或权限已获准。"})
+
+
+def tool_health_data_summary(args):
+    samples = collect_samples(load_files(args.get("start"), args.get("end")))
+    grouped = {}
+    for sample in samples:
+        grouped.setdefault(sample["type"], []).append(sample)
+    result = {}
+    for metric, rows in sorted(grouped.items()):
+        units = sorted({str(sample.get("unit", "")) for sample in rows})
+        entry = {"sampleCount": len(rows), "units": units}
+        if metric in SLEEP_TYPES:
+            entry["note"] = "睡眠类别值不是小时数；请查 startDate/endDate 及类别，不将类别值求和。"
+        elif len(units) == 1:
+            numbers = [sample["value"] for sample in rows
+                       if isinstance(sample.get("value"), (int, float))
+                       and not isinstance(sample["value"], bool) and math.isfinite(sample["value"])]
+            if numbers:
+                entry.update(min=min(numbers), max=max(numbers), average=sum(numbers) / len(numbers))
+                if metric in ADDITIVE_TYPES:
+                    entry["rawSampleSum"] = sum(numbers)
+                    entry["note"] = "原始样本求和；不同来源可能重叠，不等于 Apple 健康去重后的官方总量。"
+        else:
+            entry["note"] = "包含不同单位，未直接合并计算。"
+        result[metric] = entry
+    return encoded({"start": args.get("start"), "end": args.get("end"),
+                    "totalSamples": len(samples), "types": result, "sync": sync_status()})
+
+
+def tool_sync_from_iphone(args):
+    types = args.get("types")
+    if types is not None and (not isinstance(types, list) or any(not isinstance(t, str) for t in types)):
+        raise ValueError("types 必须是指标字符串数组。")
+    return encoded(sync(days=args.get("days", 1), types=types, timeout=45, directory=DATA_DIR))
+
+
+TOOLS = [
+    {"name": "list_available_data", "description": "查看本地健康缓存的日期、指标、样本数和最后同步状态。不会连接手机或云端。",
+     "inputSchema": {"type": "object", "properties": {}}},
+    {"name": "get_health_data", "description": "读取已同步到 Mac 的健康样本。不是实时读数，日期为 YYYY-MM-DD。",
+     "inputSchema": {"type": "object", "properties": {
+         "start": {"type": "string"}, "end": {"type": "string"}, "type": {"type": "string"},
+         "limit": {"type": "integer", "minimum": 1, "maximum": 2000, "default": 200}}}},
+    {"name": "health_data_summary", "description": "统计本地缓存，按指标分组。步数/能量仅原始样本和，睡眠类别值不作为时长。",
+     "inputSchema": {"type": "object", "properties": {"start": {"type": "string"}, "end": {"type": "string"}}}},
+    {"name": "sync_from_iphone", "description": "通过已有 TLS/证书固定/Keychain 配对，Mac 主动拉取局域网 iPhone 健康数据并更新缓存。手机须解锁且 HealthSync 前台 Start Sharing；不使用云端、隧道或 Mac 接收端口。需要缓存同意及精确配对IP授权；可能等待最多45秒。",
+     "inputSchema": {"type": "object", "properties": {
+         "days": {"type": "integer", "minimum": 1, "maximum": 7, "default": 1},
+         "types": {"type": "array", "items": {"type": "string"}, "description": "例如 steps、heartRate、sleepAnalysis；默认7类。"}}}},
+]
+TOOL_DISPATCH = {"list_available_data": tool_list_available_data,
+                 "get_health_data": tool_get_health_data,
+                 "health_data_summary": tool_health_data_summary,
+                 "sync_from_iphone": tool_sync_from_iphone}
+
+
+def handle_request(req):
+    if not isinstance(req, dict):
+        return {"jsonrpc": "2.0", "id": None, "error": {"code": -32600, "message": "Invalid request"}}
+    rid = req.get("id")
+    method = req.get("method")
+    params = req.get("params") or {}
+    if not isinstance(params, dict):
+        return {"jsonrpc": "2.0", "id": rid, "error": {"code": -32602, "message": "Invalid params"}}
+    if method == "initialize":
+        versions = {"2024-11-05", "2025-03-26", "2025-06-18"}
+        requested = params.get("protocolVersion")
+        result = {"protocolVersion": requested if requested in versions else "2024-11-05",
+                  "capabilities": {"tools": {}}, "serverInfo": {"name": "healthsync", "version": "1.1.0"}}
+    elif method == "tools/list":
+        result = {"tools": TOOLS}
+    elif method == "tools/call":
+        fn = TOOL_DISPATCH.get(params.get("name"))
+        if fn is None:
+            return {"jsonrpc": "2.0", "id": rid, "error": {"code": -32602, "message": "Unknown tool"}}
+        try:
+            args = params.get("arguments") or {}
+            if not isinstance(args, dict):
+                raise ValueError("arguments 必须是对象。")
+            permitted_args = {"list_available_data": set(),
+                "get_health_data": {"start", "end", "type", "limit"},
+                "health_data_summary": {"start", "end"}, "sync_from_iphone": {"days", "types"}}
+            if not set(args) <= permitted_args[params["name"]]:
+                raise ValueError("工具包含未声明参数")
+            result = {"content": [{"type": "text", "text": fn(args)}]}
+        except (SyncError, ValueError, TypeError) as error:
+            result = {"content": [{"type": "text", "text": str(error)}], "isError": True}
+        except Exception:
+            result = {"content": [{"type": "text", "text": "本地数据处理失败；请检查缓存权限和有效格式。"}], "isError": True}
+    elif method == "ping":
+        result = {}
+    elif rid is not None:
+        return {"jsonrpc": "2.0", "id": rid, "error": {"code": -32601, "message": "Method not found"}}
+    else:
+        return None
+    return {"jsonrpc": "2.0", "id": rid, "result": result} if rid is not None else None
+
+
+def main():
+    for line in sys.stdin:
+        try:
+            response = handle_request(json.loads(line))
+        except ValueError:
+            response = {"jsonrpc": "2.0", "id": None, "error": {"code": -32700, "message": "Parse error"}}
+        if response is not None:
+            sys.stdout.write(encoded(response) + "\n")
+            sys.stdout.flush()
+
+
+if __name__ == "__main__":
+    main()

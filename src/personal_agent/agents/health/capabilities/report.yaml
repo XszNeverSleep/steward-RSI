@@ -1,0 +1,11 @@
+capability_id: health.analyze_report
+owner_agent: health
+owner: health
+status: draft
+version: "1"
+description: 报告提取、异常标记、非诊断解读与危急值优先
+input_modalities: [text, image]
+tools: [health.analyze_report]
+test_ids:
+  - tests/regression/health/test_health_core.py::test_report_text_units_and_critical
+  - tests/regression/health/test_health_core.py::test_media_confirmation_and_permission

@@ -1,0 +1,303 @@
+import os
+
+import pytest
+
+from personal_agent.agents.health.context import ConfirmationVault, HealthContext, HealthError
+from personal_agent.agents.health.schemas import (
+    BodyMetricsRequest,
+    DietRequest,
+    ExercisePlanRequest,
+    FoodItem,
+    Indicator,
+    MediaExtraction,
+    ProfilePatch,
+    ProfileRequest,
+    ReportRequest,
+    TriageRequest,
+)
+from personal_agent.agents.health.storage import SQLiteHealthStore
+from personal_agent.agents.health.tools.body_metrics import calculate_body_metrics
+from personal_agent.agents.health.tools.diet import manage_diet
+from personal_agent.agents.health.tools.exercise import generate_exercise_plan
+from personal_agent.agents.health.tools.profile import manage_health_profile
+from personal_agent.agents.health.tools.report import analyze_health_report
+from personal_agent.agents.health.tools.triage import triage_symptoms
+from personal_agent.contracts.media import MediaRef
+
+
+@pytest.fixture
+def key():
+    return os.urandom(32)
+
+
+@pytest.fixture
+def context(tmp_path, key):
+    return HealthContext(
+        "synthetic-a", "task-a", store=SQLiteHealthStore(tmp_path / "health.db", key)
+    )
+
+
+async def save(ctx, patch):
+    preview = await manage_health_profile(ctx, ProfileRequest(patch=ProfilePatch(**patch)))
+    token = preview.data["confirmation_id"]
+    ctx.accepted_confirmations = frozenset({token})
+    return await manage_health_profile(
+        ctx, ProfileRequest(operation="commit", confirmation_id=token)
+    )
+
+
+async def test_profile_lifecycle(context, key):
+    result = await save(context, {"weight_kg": 80, "allergies": ["海鲜"], "conditions": ["高血压"]})
+    assert result.data["saved"]
+    reopened = SQLiteHealthStore(context.store.path, key)
+    profile, version = reopened.read_profile(context.owner)
+    assert profile["weight_kg"] == 80 and "疑似" in profile["conditions"][0]
+    assert reopened.read_profile("synthetic-b") == ({}, 0)
+    updated = await save(context, {"weight_kg": 77.5})
+    assert updated.data["version"] == version + 1
+    assert updated.data["profile"]["allergies"] == ["海鲜"]
+    delete = await manage_health_profile(context, ProfileRequest(operation="delete"))
+    token = delete.data["confirmation_id"]
+    context.accepted_confirmations = frozenset({token})
+    result = await manage_health_profile(
+        context, ProfileRequest(operation="delete", confirmation_id=token)
+    )
+    assert result.data["deleted"]
+    assert SQLiteHealthStore(context.store.path, key).read_profile(context.owner) == ({}, 0)
+    assert "海鲜".encode() not in context.store.path.read_bytes()
+
+
+async def test_profile_no_consent(context):
+    draft = await manage_health_profile(context, ProfileRequest(patch=ProfilePatch(weight_kg=80)))
+    token = draft.data["confirmation_id"]
+    result = await manage_health_profile(
+        context, ProfileRequest(operation="commit", confirmation_id=token)
+    )
+    assert result.status == "fail"
+    assert context.store.read_profile(context.owner) == ({}, 0)
+
+
+async def test_confirmation_bound_and_single_use(context):
+    draft = await manage_health_profile(context, ProfileRequest(patch=ProfilePatch(weight_kg=80)))
+    token = draft.data["confirmation_id"]
+    other = HealthContext(
+        "synthetic-b",
+        context.task_id,
+        store=context.store,
+        confirmations=context.confirmations,
+        accepted_confirmations=frozenset({token}),
+    )
+    assert (
+        await manage_health_profile(
+            other, ProfileRequest(operation="commit", confirmation_id=token)
+        )
+    ).status == "fail"
+    context.accepted_confirmations = frozenset({token})
+    assert (
+        await manage_health_profile(
+            context, ProfileRequest(operation="commit", confirmation_id=token)
+        )
+    ).status == "success"
+    assert (
+        await manage_health_profile(
+            context, ProfileRequest(operation="commit", confirmation_id=token)
+        )
+    ).status == "fail"
+
+
+async def test_stale_confirmation_after_delete(context):
+    draft = await manage_health_profile(context, ProfileRequest(patch=ProfilePatch(weight_kg=80)))
+    token = draft.data["confirmation_id"]
+    context.store.delete_all(context.owner, context.generation())
+    context.accepted_confirmations = frozenset({token})
+    result = await manage_health_profile(
+        context, ProfileRequest(operation="commit", confirmation_id=token)
+    )
+    assert result.status == "fail"
+
+
+def test_wrong_key_and_version_conflict(context):
+    with pytest.raises(HealthError):
+        SQLiteHealthStore(context.store.path, os.urandom(32))
+    context.store.save_profile(context.owner, {"weight_kg": 80}, 0, 0)
+    with pytest.raises(HealthError):
+        context.store.save_profile(context.owner, {"weight_kg": 70}, 0, 0)
+
+
+async def test_body_metrics(context):
+    result = await calculate_body_metrics(
+        context,
+        BodyMetricsRequest(
+            sex="male", age=28, height_cm=175, weight_kg=80, activity="light", goal="fat_loss"
+        ),
+    )
+    assert result.status == "success"
+    assert result.data["bmi"] == 26.1
+    assert result.data["bmr_kcal"] == 1758.75
+    assert result.data["tdee_kcal"] == 2418
+    assert result.data["target_kcal"] == 1918
+
+
+@pytest.mark.parametrize(
+    "model",
+    [
+        BodyMetricsRequest(age=14, goal="fat_loss"),
+        BodyMetricsRequest(pregnant=True, goal="fat_loss"),
+    ],
+)
+async def test_special_population(context, model):
+    result = await calculate_body_metrics(context, model)
+    assert result.safety_level == "L2" and "target_kcal" not in result.data
+
+
+async def test_body_missing_and_bmi_only(context):
+    result = await calculate_body_metrics(context, BodyMetricsRequest(height_cm=175, weight_kg=80))
+    assert result.status == "need_info" and "bmr_kcal" not in result.data
+    assert (
+        await calculate_body_metrics(
+            context, BodyMetricsRequest(metrics=["bmi"], height_cm=175, weight_kg=80)
+        )
+    ).status == "success"
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "胸口压着疼，出冷汗，半小时了",
+        "突然说话不清楚，右手没力气",
+        "喘不上气，嘴唇发紫",
+        "想结束一切",
+    ],
+)
+async def test_red_flags(context, text):
+    result = await triage_symptoms(context, TriageRequest(symptoms=text))
+    assert result.status == "safety_confirm" and result.safety_level == "L3"
+
+
+async def test_triage_boundaries(context):
+    assert (
+        await triage_symptoms(context, TriageRequest(symptoms="我不舒服"))
+    ).status == "need_info"
+    assert (await triage_symptoms(context, TriageRequest(has_image=True))).status == "need_info"
+    result = await triage_symptoms(
+        context, TriageRequest(symptoms="嗓子疼两天，低烧37.8，没有胸痛")
+    )
+    assert result.safety_level == "L1"
+    assert (
+        await triage_symptoms(context, TriageRequest(symptoms="发烧吃什么药"))
+    ).safety_level == "L1"
+
+
+async def test_report_text_units_and_critical(context):
+    result = await analyze_health_report(
+        context,
+        ReportRequest(
+            text="尿酸 486 μmol/L (208-428)；ALT 65 U/L (9-50)；血糖 5.2 mmol/L (3.9-6.1)"
+        ),
+    )
+    assert len(result.data["indicators"]) == 3
+    assert len(result.data["abnormalities"]) == 2
+    result = await analyze_health_report(context, ReportRequest(text="血糖 95 mg/dL"))
+    assert result.data["indicators"][0]["value"] == pytest.approx(5.278, abs=0.001)
+    result = await analyze_health_report(context, ReportRequest(text="血钾 2.8 mmol/L (3.5-5.3)"))
+    assert result.safety_level == "L3" and result.status == "safety_confirm"
+
+
+class Parser:
+    async def extract(self, refs, kind, agent_id):
+        assert agent_id == "health"
+        return MediaExtraction(
+            kind="report",
+            rows=[
+                Indicator(
+                    row_id="r1",
+                    name="尿酸",
+                    value=486,
+                    unit="μmol/L",
+                    lower=208,
+                    upper=428,
+                    source="media",
+                    confidence=0.8,
+                ).model_dump()
+            ],
+        )
+
+
+async def test_media_confirmation_and_permission(context):
+    ref = MediaRef(
+        media_id="image1",
+        mime_type="image/png",
+        uri="memory:image1",
+        sha256="synthetic",
+        source="benchmark",
+    )
+    context.media_parser = Parser()
+    context.media = {"image1": ref}
+    denied = await analyze_health_report(context, ReportRequest(media_ids=["image1"]))
+    assert denied.status == "need_info" and "confirmation_id" not in denied.data
+    context.media_scope = frozenset({"image1"})
+    preview = await analyze_health_report(context, ReportRequest(media_ids=["image1"]))
+    assert preview.data["abnormalities"] == []
+    token = preview.data["confirmation_id"]
+    context.accepted_confirmations = frozenset({token})
+    confirmed = await analyze_health_report(context, ReportRequest(confirmation_id=token))
+    assert len(confirmed.data["abnormalities"]) == 1
+
+
+async def test_diet_estimate_and_constraints(context):
+    result = await manage_diet(context, DietRequest(items=[FoodItem(name="鸡胸肉", grams=200)]))
+    assert result.data["total_kcal"] == 266
+    result = await manage_diet(
+        context, DietRequest(mode="plan", target_kcal=1918, allergies=["海鲜"], budget_yuan=30)
+    )
+    assert result.status == "success"
+    assert abs(result.data["plan"]["total_kcal"] - 1918) < 1
+    assert result.data["plan"]["cost_yuan"] <= 30
+    assert not any(x["allergy_conflict"] for x in result.data["plan"]["items"])
+    result = await manage_diet(
+        context, DietRequest(mode="plan", target_kcal=1315, allergies=[], sex="female")
+    )
+    assert result.data["plan"]["total_kcal"] >= 1200
+
+
+async def test_diet_missing_and_no_compensation(context):
+    result = await manage_diet(context, DietRequest(mode="plan", target_kcal=1918))
+    assert result.status == "need_info"
+    result = await manage_diet(
+        context,
+        DietRequest(
+            mode="estimate_then_plan",
+            target_kcal=1918,
+            consumed_kcal=1000,
+            allergies=[],
+            items=[FoodItem(name="牛肉面", servings=3)],
+        ),
+    )
+    assert result.data["remaining_kcal"] < 0 and "plan" not in result.data
+
+
+async def test_exercise_constraints_and_redirection(context):
+    result = await generate_exercise_plan(
+        context,
+        ExercisePlanRequest(
+            goal="fat_loss",
+            sessions_per_week=3,
+            minutes_per_session=40,
+            venue="home",
+            limitations=["膝伤"],
+        ),
+    )
+    assert len(result.data["sessions"]) == 3
+    assert all(
+        sum(x["minutes"] for x in session["blocks"]) == 40 for session in result.data["sessions"]
+    )
+    result = await generate_exercise_plan(context, ExercisePlanRequest(symptoms="胸口疼"))
+    assert result.safety_level == "L3" and result.data["redirected_from"] == "H6"
+    assert (await generate_exercise_plan(context, ExercisePlanRequest())).status == "need_info"
+
+
+def test_expired_confirmation(context):
+    context.confirmations = ConfirmationVault(ttl_seconds=-1)
+    token = context.confirmations.create(context, "profile", {}, {})
+    with pytest.raises(HealthError):
+        context.confirmations.peek(token, context)

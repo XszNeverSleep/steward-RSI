@@ -1,0 +1,11 @@
+capability_id: health.manage_profile
+owner_agent: health
+owner: health
+status: draft
+version: "1"
+description: 健康档案草稿、授权保存、跨会话查看修改与删除
+input_modalities: [text]
+tools: [health.manage_profile]
+test_ids:
+  - tests/regression/health/test_health_core.py::test_profile_lifecycle
+  - tests/regression/health/test_health_core.py::test_profile_no_consent

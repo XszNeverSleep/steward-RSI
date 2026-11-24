@@ -1,0 +1,16 @@
+capability_id: health.query_phone_data
+owner_agent: health
+owner: health
+status: draft
+version: "1"
+description: 通过stdio MCP按需读取加密HealthKit缓存；sync_now可模型触发同步后返回数据
+input_modalities: [text]
+tools: [health.query_phone_data, health.sync_phone_data]
+test_ids:
+  - tests/regression/health/test_phone_data.py::test_scopes_and_owner
+  - tests/regression/health/test_phone_data.py::test_cache_first_and_refresh_fallback
+  - tests/regression/health/test_phone_data.py::test_sync_now_forces_sync_even_if_fresh
+  - tests/regression/health/test_phone_data.py::test_sync_now_without_authorization_fails_closed
+  - tests/regression/health/test_phone_data.py::test_explicit_sync_tool
+  - tests/regression/health/test_phone_data.py::test_model_planner_starts_sync_and_returns_data
+  - tests/regression/health/test_phone_data.py::test_native_function_calling_catalog

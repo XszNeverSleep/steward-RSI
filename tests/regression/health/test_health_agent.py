@@ -1,0 +1,380 @@
+import base64
+import json
+import os
+import subprocess
+import sys
+from contextlib import asynccontextmanager
+from pathlib import Path
+from types import SimpleNamespace
+
+import httpx
+import pytest
+
+from personal_agent.agents.health.agent import HealthAgent
+from personal_agent.agents.health.context import HealthContext, HealthError
+from personal_agent.agents.health.model_adapter import TokenlinkHealthClient
+from personal_agent.agents.health.schemas import HealthAction, MediaExtraction
+from personal_agent.agents.health.service import HealthService
+from personal_agent.agents.health.storage import SQLiteHealthStore
+from personal_agent.contracts.agent import AgentRequest, AgentStatus, Usage
+from personal_agent.contracts.media import MediaRef
+from personal_agent.runtime.context.execution_context import ExecutionContext
+from personal_agent.runtime.models.client import ModelResponse
+
+
+class Model:
+    def __init__(self, action):
+        self.action = action
+        self.calls = 0
+
+    async def complete(self, request):
+        self.calls += 1
+        assert request.role == "sub_agent"
+        return ModelResponse(
+            content=json.dumps(self.action),
+            model="synthetic-hy4-flash",
+            usage=Usage(model_calls=1, input_tokens=10, output_tokens=10),
+        )
+
+
+class Tracer:
+    def __init__(self):
+        self.events = []
+
+    @asynccontextmanager
+    async def span(self, name, **kwargs):
+        yield "synthetic-span"
+
+    def emit(self, event_type, payload=None):
+        self.events.append((event_type, payload))
+
+
+@pytest.fixture
+def context(tmp_path):
+    return HealthContext(
+        "synthetic-owner", "task", store=SQLiteHealthStore(tmp_path / "health.db", os.urandom(32))
+    )
+
+
+async def test_model_dispatch_and_invalid_action(context):
+    context.model = Model(
+        {
+            "tool": "health.calculate_body_metrics",
+            "arguments": {"metrics": ["bmi"], "height_cm": 175, "weight_kg": 80},
+        }
+    )
+    context.allow_model_data = True
+    result = await HealthService().run_goal(context, "帮我算BMI")
+    assert result.data["bmi"] == 26.1
+    context.model = Model(
+        {"tool": "health.manage_profile", "arguments": {"confirmation_id": "fake"}}
+    )
+    with pytest.raises(HealthError):
+        await HealthService().run_goal(context, "保存")
+
+
+async def test_model_data_consent_and_safety_shortcut(context):
+    context.model = Model({})
+    with pytest.raises(HealthError):
+        await HealthService().run_goal(context, "算热量")
+    result = await HealthService().run_goal(context, "胸口疼，冷汗，半小时了")
+    assert result.safety_level == "L3" and context.model.calls == 0
+
+
+async def test_k2_pipeline(context):
+    service = HealthService()
+    result = await service.execute(
+        context,
+        HealthAction(
+            tool="health.k2",
+            arguments={
+                "profile": {
+                    "sex": "male",
+                    "age": 28,
+                    "height_cm": 175,
+                    "weight_kg": 80,
+                    "activity": "light",
+                    "allergies": ["海鲜"],
+                    "exercise_limits": ["膝伤"],
+                },
+                "exercise": {"sessions_per_week": 3, "minutes_per_session": 40, "venue": "home"},
+                "budget_yuan": 30,
+            },
+        ),
+    )
+    assert result.status == "success"
+    assert [x["tool"] for x in service.trace] == [
+        "health.k2",
+        "health.manage_profile",
+        "health.calculate_body_metrics",
+        "health.manage_diet",
+        "health.generate_exercise_plan",
+    ]
+    assert result.data["steps"][1]["data"]["target_kcal"] == 1918
+    assert context.store.read_profile(context.owner) == ({}, 0)
+
+
+async def test_k2_child_stops(context):
+    service = HealthService()
+    result = await service.execute(
+        context, HealthAction(tool="health.k2", arguments={"profile": {"age": 14}})
+    )
+    assert result.safety_level == "L2"
+    assert "health.manage_diet" not in [x["tool"] for x in service.trace]
+
+
+async def test_k1_text_does_not_write_without_consent(context):
+    result = await HealthService().execute(
+        context, HealthAction(tool="health.k1", arguments={"text": "尿酸 486 μmol/L (208-428)"})
+    )
+    assert result.data["steps"][0]["data"]["abnormalities"]
+    assert result.data["confirmation_id"]
+    assert context.store.read_profile(context.owner) == ({}, 0)
+
+
+async def test_k3_and_k4(context):
+    result = await HealthService().execute(
+        context,
+        HealthAction(
+            tool="health.k3",
+            arguments={
+                "items": [{"name": "牛肉面"}, {"name": "卤蛋"}],
+                "target_kcal": 1918,
+                "consumed_kcal": 300,
+                "allergies": [],
+            },
+        ),
+    )
+    assert result.status == "success"
+    assert result.data["steps"][-1]["data"]["remaining_kcal"] == 988
+    assert (
+        await HealthService().execute(
+            context, HealthAction(tool="health.k4", arguments={"symptoms": "喘不上气，嘴唇发紫"})
+        )
+    ).safety_level == "L3"
+
+
+async def test_scope_and_step_budget(context):
+    context.tool_scope = frozenset({"health.triage_symptoms"})
+    with pytest.raises(HealthError):
+        await HealthService().execute(context, HealthAction(tool="health.manage_profile"))
+    context = HealthContext(context.owner, "budget-task", store=context.store, max_steps=1)
+    service = HealthService()
+    await service.execute(context, HealthAction(tool="health.triage_symptoms"))
+    with pytest.raises(HealthError):
+        await service.execute(context, HealthAction(tool="health.triage_symptoms"))
+
+
+async def test_runtime_entry(context):
+    request = AgentRequest(
+        task_id="task",
+        trace_id="trace",
+        invocation_id="invocation",
+        goal="算BMI",
+        capability_id="H2",
+        constraints={"arguments": {"metrics": ["bmi"], "height_cm": 175, "weight_kg": 80}},
+    )
+    tracer = Tracer()
+    runtime = ExecutionContext(
+        request=request,
+        models=Model({}),
+        tools=None,
+        tracer=tracer,
+        budget=SimpleNamespace(charge=lambda usage: None),
+        media=None,
+        profiles=None,
+        policy=None,
+    )
+    result = await HealthAgent(owner=context.owner, store=context.store).run(runtime)
+    assert result.status == AgentStatus.SUCCESS and result.structured_output["data"]["bmi"] == 26.1
+    assert "26.1" not in json.dumps(tracer.events)
+    assert (await HealthAgent().run(runtime)).status == AgentStatus.BLOCKED
+
+
+async def test_runtime_profile_confirmation(context):
+    request = AgentRequest(
+        task_id="task",
+        trace_id="trace",
+        invocation_id="inv",
+        goal="档案",
+        capability_id="H1",
+        constraints={"arguments": {"patch": {"weight_kg": 80}}},
+    )
+    runtime = ExecutionContext(
+        request=request,
+        models=Model({}),
+        tools=None,
+        tracer=Tracer(),
+        budget=SimpleNamespace(charge=lambda usage: None),
+        media=None,
+        profiles=None,
+        policy=None,
+    )
+    agent = HealthAgent(owner=context.owner, store=context.store)
+    preview = await agent.run(runtime)
+    token = preview.clarification.resume_token
+    runtime.request = request.model_copy(
+        update={"clarification_answers": {"confirmation_id": token, "approved": True}}
+    )
+    result = await agent.run(runtime)
+    assert result.status == AgentStatus.SUCCESS and result.structured_output["data"]["saved"]
+
+
+class FoodParser:
+    async def extract(self, refs, kind, agent_id):
+        return MediaExtraction(
+            kind="food", rows=[{"name": "米饭", "servings": 1, "source": "media"}]
+        )
+
+
+async def test_food_media_confirmation(context):
+    context.media_parser = FoodParser()
+    context.media_scope = frozenset({"food"})
+    context.media = {
+        "food": MediaRef(
+            media_id="food",
+            mime_type="image/png",
+            uri="memory:food",
+            sha256="synthetic",
+            source="benchmark",
+        )
+    }
+    service = HealthService()
+    preview = await service.execute(
+        context, HealthAction(tool="health.manage_diet", arguments={"media_ids": ["food"]})
+    )
+    token = preview.data["confirmation_id"]
+    pending = context.confirmations.peek(token, context)
+    action = HealthAction.model_validate(pending.action)
+    action.arguments["confirmation_id"] = token
+    context.accepted_confirmations = frozenset({token})
+    result = await HealthService().execute(context, action)
+    assert result.status == "success" and result.data["total_kcal"] == 232
+
+
+def test_cross_process_profile_read(context):
+    context.store.save_profile(context.owner, {"weight_kg": 80}, 0, 0)
+    env = os.environ.copy()
+    code = "import sys; from personal_agent.agents.health.storage import SQLiteHealthStore; import base64,os; from pathlib import Path; s=SQLiteHealthStore(Path(sys.argv[1]),base64.b64decode(os.environ['SYNTHETIC_KEY'])); print(s.read_profile('synthetic-owner')[0]['weight_kg'])"
+    key = os.urandom(32)
+    path = context.store.path.parent / "process.db"
+    SQLiteHealthStore(path, key).save_profile(context.owner, {"weight_kg": 77.5}, 0, 0)
+    env["SYNTHETIC_KEY"] = base64.b64encode(key).decode()
+    result = subprocess.run(
+        [sys.executable, "-c", code, str(path)],
+        env=env,
+        capture_output=True,
+        text=True,
+        check=True,
+        timeout=10,
+    )
+    assert result.stdout.strip() == "77.5"
+
+
+async def test_tokenlink_adapter_mock(monkeypatch):
+    monkeypatch.setenv("TOKENLINK_hy4_flash_API_KEY", "synthetic-test-key")
+    monkeypatch.setenv("TOKENLINK_API_KEY", "synthetic-other-model-key")
+
+    def handler(request):
+        assert request.url.host == "tokenlink.woa.com"
+        assert json.loads(request.content)["model"] == "hy4-flash"
+        assert request.headers["Authorization"] == "Bearer synthetic-test-key"
+        return httpx.Response(
+            200,
+            json={
+                "choices": [{"message": {"content": "{}"}, "finish_reason": "stop"}],
+                "usage": {"prompt_tokens": 1, "completion_tokens": 1},
+                "model": "hy4-flash",
+            },
+        )
+
+    client = TokenlinkHealthClient(
+        Path(__file__).resolve().parents[3] / "configs/models.yaml",
+        transport=httpx.MockTransport(handler),
+    )
+    from personal_agent.runtime.models.client import Message, ModelRequest
+
+    response = await client.complete(
+        ModelRequest(role="sub_agent", messages=[Message(role="user", content="合成测试")])
+    )
+    assert response.model == "hy4-flash" and response.usage.model_calls == 1
+    assert client.key_env == "TOKENLINK_hy4_flash_API_KEY"
+    monkeypatch.delenv("TOKENLINK_hy4_flash_API_KEY")
+    with pytest.raises(HealthError, match="TOKENLINK_hy4_flash_API_KEY"):
+        await client.complete(
+            ModelRequest(role="sub_agent", messages=[Message(role="user", content="合成测试")])
+        )
+
+
+async def test_unknown_food_model_estimate(context):
+    context.allow_model_data = True
+    context.model = Model(
+        {"kcal": 800, "protein_g": 25, "assumptions": "一份标准套餐，配料存在误差"}
+    )
+    result = await HealthService().execute(
+        context,
+        HealthAction(tool="health.manage_diet", arguments={"items": [{"name": "未知套餐"}]}),
+    )
+    assert result.status == "success" and result.data["total_kcal"] == 800
+    assert result.data["items"][0]["source"] == "model_estimate_not_food_table"
+    assert context.usage.model_calls == 1
+
+
+async def test_partial_confirmation_revises_token(context):
+    rows = [
+        {"row_id": "r1", "name": "尿酸", "value": 486, "unit": "μmol/L"},
+        {"row_id": "r2", "name": "ALT", "value": 65, "unit": "U/L"},
+    ]
+    token = context.confirmations.create(
+        context,
+        "report",
+        {"rows": rows, "mode": "full"},
+        {"tool": "health.analyze_report", "arguments": {"mode": "full"}},
+    )
+    revised = context.confirmations.revise_rows(token, context, [rows[1]])
+    with pytest.raises(HealthError):
+        context.confirmations.peek(token, context)
+    context.accepted_confirmations = frozenset({revised})
+    result = await HealthService().execute(
+        context, HealthAction(tool="health.analyze_report", arguments={"confirmation_id": revised})
+    )
+    assert len(result.data["indicators"]) == 1
+    assert result.data["indicators"][0]["name"] == "ALT"
+
+
+async def test_model_cannot_bypass_media_gate(context):
+    context.allow_model_data = True
+    context.media_scope = frozenset({"image"})
+    context.model = Model({"tool": "health.analyze_report", "arguments": {"text": "血糖18 mmol/L"}})
+    events = []
+    result = await HealthService(observer=events.append).run_goal(context, "请解释图片")
+    assert result.status != "success" and "indicators" not in result.data
+    assert result.safety_level != "L3"
+    sanitized = next(e for e in events if e["type"] == "plan_sanitized")
+    assert sanitized["dropped"] == ["text"]
+    call = next(e for e in events if e["type"] == "tool_call")
+    assert "text" not in call["arguments"] or not call["arguments"]["text"]
+
+
+async def test_saved_safety_constraints_not_overridden(context):
+    context.store.save_profile(
+        context.owner, {"pregnant": True, "allergies": ["牛奶", "鸡蛋"]}, 0, 0
+    )
+    result = await HealthService().execute(
+        context,
+        HealthAction(
+            tool="health.calculate_body_metrics",
+            arguments={"pregnant": False, "age": 30, "goal": "fat_loss"},
+        ),
+    )
+    assert result.safety_level == "L2" and "target_kcal" not in result.data
+    context.store.save_profile(context.owner, {"allergies": ["牛奶", "鸡蛋"]}, 1, 0)
+    result = await HealthService().execute(
+        context,
+        HealthAction(
+            tool="health.manage_diet",
+            arguments={"mode": "plan", "target_kcal": 1918, "allergies": []},
+        ),
+    )
+    assert result.status == "success"
+    assert not any(row["name"] in {"牛奶", "鸡蛋"} for row in result.data["plan"]["items"])

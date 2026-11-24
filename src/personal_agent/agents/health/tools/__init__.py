@@ -1,4 +1,4 @@
-"""health domain tools. Each module declares tools with @personal_agent.runtime.tools.decorators.tool.
+"""Health atomic functions, dispatched through health.service.ABILITIES.
 
-Discovered by ToolRegistry.discover("personal_agent.agents.health.tools").
+Shared ToolRegistry integration remains behind the runtime adapter boundary.
 """

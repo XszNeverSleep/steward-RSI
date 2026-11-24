@@ -1,9 +1,9 @@
 # Agent-declared lifecycle stages. Each stage must map to >=1 regression test.
 # Adjust freely: the loop is owned by this agent, only the declaration is mandatory.
 stages:
-  - {stage_id: health.parse, description: parse sub-task and inputs (incl. media), test_ids: []}
-  - {stage_id: health.retrieve, description: fetch data via tools, test_ids: []}
-  - {stage_id: health.plan, description: domain plan, test_ids: []}
-  - {stage_id: health.execute, description: tool execution, test_ids: []}
-  - {stage_id: health.reflect, description: self-check, test_ids: []}
-  - {stage_id: health.finalize, description: build AgentResult, test_ids: []}
+  - {stage_id: health.parse, description: parse sub-task and inputs (incl. media), test_ids: ["tests/regression/health/test_health_agent.py::test_runtime_entry"]}
+  - {stage_id: health.retrieve, description: fetch data via tools, test_ids: ["tests/regression/health/test_health_agent.py::test_runtime_entry"]}
+  - {stage_id: health.plan, description: domain plan, test_ids: ["tests/regression/health/test_health_agent.py::test_runtime_entry"]}
+  - {stage_id: health.execute, description: tool execution, test_ids: ["tests/regression/health/test_health_agent.py::test_runtime_entry"]}
+  - {stage_id: health.reflect, description: self-check, test_ids: ["tests/regression/health/test_health_agent.py::test_runtime_entry"]}
+  - {stage_id: health.finalize, description: build AgentResult, test_ids: ["tests/regression/health/test_health_agent.py::test_runtime_entry"]}
