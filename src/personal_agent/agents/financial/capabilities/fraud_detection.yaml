@@ -1,0 +1,65 @@
+capability_id: financial.fraud
+owner_agent: financial
+owner: XszNeverSleep
+status: active
+version: "0.1"
+description: >
+  F6 诈骗风险识别：对照本地话术规则库（fraud/rules.yaml）判断用户描述或聊天 / 短信 / 网页截图命中的诈骗特征，
+  给出风险等级（低 / 低到中 / 中 / 中到高 / 高）和命中特征；用户正准备或正在转账、已泄露信息，
+  或对方要求转安全账户、索要验证码 / 密码 / 卡密时触发 L3 安全闸，提醒拨打 96110。
+  不评价具体产品，不代为执行或确认任何资金操作。
+input_modalities: [text, image]
+input_schema:
+  type: object
+  properties:
+    goal:
+      type: string
+      description: Raw user request.
+    fraud_state:
+      type: object
+      description: Prior-turn F6 state (matched rule ids, risk level); read from data.state.
+    fraud_request:
+      type: object
+      description: Structured extraction handoff; when present the agent skips LLM extraction.
+  required: [goal]
+output_schema:
+  type: object
+  required: [status, safety_level, sub_function, data, explanation]
+  properties:
+    status:
+      type: string
+      enum: [success, need_info, safety_confirm]
+    safety_level:
+      type: string
+      enum: [L2, L3]
+    sub_function:
+      type: string
+      enum: [F6]
+    data:
+      type: object
+      properties:
+        risk_level: {type: [string, "null"], enum: [low, low_medium, medium, medium_high, high, null]}
+        risk_label: {type: [string, "null"]}
+        matched: {type: array}
+        action_stage: {type: string}
+        amounts: {type: [object, "null"]}
+        screenshots: {type: array}
+        handoff: {type: [string, "null"]}
+        state: {type: object}
+        missing_fields: {type: array, items: {type: string}}
+        notes: {type: array, items: {type: string}}
+    explanation:
+      type: string
+    clarification:
+      type: [object, "null"]
+tools: []
+test_ids:
+  - tests/regression/financial/test_f6_fraud.py::test_rule_library_is_valid
+  - tests/regression/financial/test_f6_fraud.py::test_risk_levels
+  - tests/regression/financial/test_f6_fraud.py::test_l3_conditions
+  - tests/regression/financial/test_f6_fraud.py::test_amount_ratios
+  - tests/regression/financial/test_f6_fraud.py::test_agent_high_risk_success
+  - tests/regression/financial/test_f6_fraud.py::test_agent_safety_confirm
+  - tests/regression/financial/test_f6_fraud.py::test_agent_need_info_then_description
+  - tests/regression/financial/test_f6_fraud.py::test_agent_screenshot_flow
+  - tests/regression/financial/test_f6_fraud.py::test_agent_emits_stage_spans_and_redacts_trace

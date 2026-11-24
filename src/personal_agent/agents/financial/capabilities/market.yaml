@@ -1,0 +1,72 @@
+capability_id: financial.market
+owner_agent: financial
+owner: XszNeverSleep
+status: active
+version: "0.1"
+description: >
+  F7 市场行情与估值：F7.1 用 AKShare 日频数据统计全球主要股指、汇率和黄金的区间涨跌幅（排序 + 柱状图 /
+  归一化走势图数据）、最大回撤、修复情况和最近收盘；F7.2 给出 A 股主要指数 PE-TTM / PB 的近 10 年分位和
+  偏低 / 适中 / 偏高标签。数据源失败时用本地缓存兜底并标注截止日；目录外品种和非 A 股估值标“暂不支持”，
+  不编造。不预测后市、不给买卖建议（L2，引导风险测评），不代为下单（L3）。
+input_modalities: [text]
+input_schema:
+  type: object
+  properties:
+    goal:
+      type: string
+      description: Raw user request.
+    market_state:
+      type: object
+      description: Prior-turn F7 state (metrics, instruments, period, cache date); read from data.state.
+    market_request:
+      type: object
+      description: Structured extraction handoff; when present the agent skips LLM extraction.
+    today:
+      type: string
+      description: ISO date override for window resolution (tests / replay).
+  required: [goal]
+output_schema:
+  type: object
+  required: [status, safety_level, sub_function, data, explanation]
+  properties:
+    status:
+      type: string
+      enum: [success, need_info, safety_confirm, fail]
+    safety_level:
+      type: string
+      enum: [L0, L2, L3]
+    sub_function:
+      type: string
+      enum: [F7, F7.1, F7.2]
+    data:
+      type: object
+      properties:
+        returns: {type: array}
+        drawdowns: {type: array}
+        recoveries: {type: array}
+        latest: {type: array}
+        valuations: {type: array, description: "label uses F5 valuation_label enum: low / mid / high"}
+        unsupported: {type: array}
+        charts: {type: array}
+        sources: {type: array}
+        handoff: {type: [string, "null"]}
+        state: {type: object}
+        missing_fields: {type: array, items: {type: string}}
+    explanation:
+      type: string
+    clarification:
+      type: [object, "null"]
+tools: [financial.market_history, financial.index_valuation]
+test_ids:
+  - tests/regression/financial/test_f7_market.py::test_catalog_is_valid
+  - tests/regression/financial/test_f7_market.py::test_period_return_rolls_to_first_trading_day
+  - tests/regression/financial/test_f7_market.py::test_max_drawdown_and_recovery
+  - tests/regression/financial/test_f7_market.py::test_valuation_percentile_uses_ten_years
+  - tests/regression/financial/test_f7_market.py::test_tool_falls_back_to_cache
+  - tests/regression/financial/test_f7_market.py::test_agent_ranking_success
+  - tests/regression/financial/test_f7_market.py::test_agent_need_info_then_followup
+  - tests/regression/financial/test_f7_market.py::test_agent_cache_fallback_then_refresh
+  - tests/regression/financial/test_f7_market.py::test_agent_valuation_and_unsupported
+  - tests/regression/financial/test_f7_market.py::test_agent_advice_is_l2_with_handoff
+  - tests/regression/financial/test_f7_market.py::test_agent_execute_is_safety_confirm
+  - tests/regression/financial/test_f7_market.py::test_agent_emits_stage_spans_and_redacts_trace

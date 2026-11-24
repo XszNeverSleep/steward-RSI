@@ -1,0 +1,71 @@
+capability_id: financial.ledger
+owner_agent: financial
+owner: XszNeverSleep
+status: active
+version: "0.1"
+description: >
+  F1 账本管理：F1.1 把口述流水、支付截图、小票解析成结构化收支记录并归入固定分类（截图识别结果需用户确认后才入账，
+  支持修改和撤销）；F1.2 按时间段汇总总收入、总支出、结余、分类占比、Top3、大额支出（单笔严格大于月收入 10%），
+  输出饼图 / 柱状图数据。只陈述事实，不给预算或理财建议；不代为转账、付款或申请贷款。
+input_modalities: [text, image]
+input_schema:
+  type: object
+  properties:
+    goal:
+      type: string
+      description: Raw user request.
+    ledger:
+      type: object
+      description: Current ledger.json content {entries, started_at?, next_seq}; the caller persists data.ledger.
+    ledger_state:
+      type: object
+      description: Prior-turn F1 state (pending drafts, screenshots awaiting confirmation, session entry ids).
+    ledger_request:
+      type: object
+      description: Structured extraction handoff; when present the agent skips LLM extraction.
+    today:
+      type: string
+      description: ISO date override for relative dates (tests / replay).
+  required: [goal]
+output_schema:
+  type: object
+  required: [status, safety_level, sub_function, data, explanation]
+  properties:
+    status:
+      type: string
+      enum: [success, need_info, safety_confirm, fail]
+    safety_level:
+      type: string
+      enum: [L0, L3]
+    sub_function:
+      type: string
+      description: F1.1 / F1.2, or F1 when recording and statistics ran in the same turn.
+    data:
+      type: object
+      properties:
+        ledger: {type: object}
+        state: {type: object}
+        sub_functions: {type: array, items: {type: string}}
+        changes: {type: array}
+        stats: {type: [object, "null"]}
+        comparison: {type: [object, "null"]}
+        charts: {type: array}
+        handoff: {type: [string, "null"]}
+        candidates: {type: array}
+        missing_fields: {type: array, items: {type: string}}
+        notes: {type: array, items: {type: string}}
+    explanation:
+      type: string
+    clarification:
+      type: [object, "null"]
+tools: []
+test_ids:
+  - tests/regression/financial/test_f1_ledger.py::test_records_three_expenses_today
+  - tests/regression/financial/test_f1_ledger.py::test_month_summary_matches_preset_ledger
+  - tests/regression/financial/test_f1_ledger.py::test_large_expense_threshold_is_strict
+  - tests/regression/financial/test_f1_ledger.py::test_record_then_query_includes_new_entry
+  - tests/regression/financial/test_f1_ledger.py::test_partial_confirmation_counts_only_confirmed
+  - tests/regression/financial/test_f1_ledger.py::test_agent_screenshots_confirm_then_count
+  - tests/regression/financial/test_f1_ledger.py::test_agent_multi_turn_round_trips_ledger
+  - tests/regression/financial/test_f1_ledger.py::test_agent_safety_confirm
+  - tests/regression/financial/test_f1_ledger.py::test_agent_emits_stage_spans_and_redacts_trace

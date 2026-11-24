@@ -1,0 +1,70 @@
+capability_id: financial.health_diagnosis
+owner_agent: financial
+owner: XszNeverSleep
+status: active
+version: "0.1"
+description: >
+  Diagnose financial health from monthly income, expenses, liquid savings,
+  debt payments, total assets and total debt. Computes savings rate,
+  debt-to-income ratio, emergency-fund coverage and debt-to-asset ratio,
+  rates each against fixed thresholds, and returns a radar-chart spec.
+  Diagnosis only: no product recommendations and no transactions.
+input_modalities: [text]
+input_schema:
+  type: object
+  properties:
+    goal:
+      type: string
+      description: Raw user request.
+    financial_state:
+      type: object
+      description: Prior-turn state; still triggers extraction for deltas in the goal.
+    health_diagnosis:
+      type: object
+      description: |
+        Explicit structured handoff; when present the agent skips LLM extraction.
+        Accepts {state, patches, intent} or a flat {intent, field: value}.
+  required: [goal]
+output_schema:
+  type: object
+  required: [status, safety_level, sub_function, data, explanation]
+  properties:
+    status:
+      type: string
+      enum: [success, need_info, safety_confirm, fail]
+    safety_level:
+      type: string
+      enum: [L0, L1, L2, L3]
+    sub_function:
+      type: string
+      const: F2
+    data:
+      type: object
+      properties:
+        state: {type: object}
+        metrics: {type: object}
+        missing_fields: {type: array, items: {type: string}}
+        short_board: {type: array, items: {type: string}}
+        income_basis: {type: [string, "null"]}
+        notes: {type: array, items: {type: string}}
+    explanation: {type: string}
+    assumptions: {type: array, items: {type: string}}
+    data_sources: {type: array, items: {type: string}}
+    charts: {type: array, items: {type: object}}
+    risk_disclosures: {type: array, items: {type: string}}
+    clarification:
+      type: [object, "null"]
+tools: []
+test_ids:
+  - tests/regression/financial/test_f2_health_diagnosis.py::test_agent_full_diagnosis_success
+  - tests/regression/financial/test_f2_health_diagnosis.py::test_agent_missing_fields_need_info
+  - tests/regression/financial/test_f2_health_diagnosis.py::test_agent_trade_safety_confirm
+  - tests/regression/financial/test_f2_health_diagnosis.py::test_agent_investment_advice_boundary
+  - tests/regression/financial/test_f2_health_diagnosis.py::test_agent_followup_state_update
+  - tests/regression/financial/test_f2_health_diagnosis.py::test_agent_result_schema
+  - tests/regression/financial/test_f2_health_diagnosis.py::test_agent_emits_stage_spans
+  - tests/regression/financial/test_f2_health_diagnosis.py::test_agent_no_tool_calls
+  - tests/regression/financial/test_f2_health_diagnosis.py::test_metrics_match_training_cases
+  - tests/regression/financial/test_f2_health_diagnosis.py::test_rating_bands
+  - tests/regression/financial/test_f2_health_diagnosis.py::test_partial_metrics
+  - tests/regression/financial/test_f2_health_diagnosis.py::test_multi_turn_merge

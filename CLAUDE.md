@@ -1,0 +1,188 @@
+# CLAUDE.md
+
+This file provides guidance to Claude Code (claude.ai/code) when working with code in this repository.
+
+## 项目定位
+
+分层 Personal Agent 研究平台：Steward + Financial/Health 子 Agent + Verifier + Codex RSI Optimizer。当前是研究型原型，运行数据用 JSONL、配置/声明用 YAML，外部模型走 tokenlink 的 OpenAI 兼容接口。
+
+先读这些文档，不要凭记忆猜产品行为：
+
+- `docs/PRD.md` — 产品目标与阶段
+- `docs/ARCHITECTURE.md` — 目录职责、依赖方向、协议、多模态、待决问题
+- `docs/adr/0001-initial-decisions.md` — 已冻结的初始技术决策
+- `docs/大内总管_垂类Agent原子能力定义_v5.md` — 产品侧 13 个原子能力定义
+- `docs/大内总管_能力Case集_v2.md` — 278 条示例用例与判定规则
+- `docs/大内总管_Case扩充数据集.xlsx` — 1668 条扩充数据（1346 训练 / 322 测试）
+
+## 常用命令
+
+```bash
+uv sync
+uv run pytest                                   # 全部测试；跳过 live 用 -m "not live"
+uv run pytest tests/regression/financial -q -m "not live"
+uv run pytest tests/regression/financial/test_f2_health_diagnosis.py -q -m "not live"
+uv run pytest "tests/regression/financial/test_f2_health_diagnosis.py::test_agent_full_diagnosis_success" -q
+uv run pytest tests/regression/financial -m live   # 真实调 hy4-flash，约 2–3 分钟
+uv run ruff check .
+uv run lint-imports
+uv run agent --help                             # CLI 已注册，但命令目前是 stub
+uv run python -m personal_agent.agents.financial.devtools.server --port 8765 --open  # 本地测试台
+```
+
+- CI 目前只跑 `uv run lint-imports`；`pytest` / `ruff` 需要本地跑。
+- `live` 测试从 `.env` 的 `TOKENLINK_API_KEY` 读取凭证；`.env` 已被 gitignore。
+- tokenlink 与模型绑定在 `configs/models.yaml`：`sub_agent` → `hy4-flash`，`steward` / `judge` → `hy4`。
+- 如果 `uv` 不在 PATH，按 `README.md` 设置本机 conda 环境的 PATH。
+
+## 架构约束
+
+**依赖方向由 `.importlinter` 强制**：
+
+```text
+cli
+optimization
+evaluation
+verification | agents        (siblings, must not import each other)
+runtime
+contracts
+```
+
+- `agents.steward`、`agents.financial`、`agents.health` 三者互不导入；Steward 只能通过 `AgentRegistry` 和 `Agent` 协议调用子 Agent。
+- `contracts/` 是最底层，不能导入其他 `personal_agent` 模块。
+- `runtime/` 不能导入具体 Agent。
+- 能力分支不要顺手改 `contracts/`、`runtime/`、`cli/`、`agents/base.py`、`configs/`；这些属于共享层，按 `.github/CODEOWNERS` 需要双方评审，应单独开 `shared/<topic>` 分支。
+
+**当前实现状态**：`contracts/` 是真实的 Pydantic 模型，但仍是 DRAFT；`runtime/`、`cli/`、`verification/`、`evaluation/`、`optimization/` 绝大多数是接口或 stub。`ExecutionContext` 是带 8 个字段的 dataclass；`ExecutionContext.child()`、`OpenAICompatClient`、`Tracer`、`ToolExecutor`、`BudgetTracker` 都还没有可运行实现。写 Agent 时只通过 `ctx.models` / `ctx.tools` / `ctx.tracer` / `ctx.budget` 访问外部世界，不要绕过它们。
+
+## 产品契约与仓库契约的差异
+
+产品统一返回是 `{status, data, safety_level, explanation, sub_function}`，但 `AgentResult` 目前没有这些字段。当前约定：
+
+- 产品字段全部放进 `AgentResult.structured_output`。
+- 产品 `need_info` → `AgentStatus.NEEDS_INPUT`，并填 `ClarificationRequest`。
+- 产品 `safety_confirm` → `AgentStatus.NEEDS_INPUT` + `structured_output.status="safety_confirm"`，`safety_level="L3"`。
+- 产品 `success` → `AgentStatus.SUCCESS`；`fail` / 技术错误 → `AgentStatus.FAILED`；预算耗尽 → `AgentStatus.BLOCKED`。
+
+这是临时映射；以后冻结 `contracts/` 时再统一，不要在能力分支里单方面改契约。
+
+## 目录所有权与分支
+
+- Financial：`src/personal_agent/agents/financial/`、`tests/regression/financial/`、`benchmarks/financial/`、`data/mock/financial/`（CODEOWNERS `@XszNeverSleep`）。
+- Health：对应路径（CODEOWNERS `@hikakaaaa`）。
+- 共享面：`contracts/`、`runtime/`、`agents/base.py`、`agents/registry.py`、`cli/`、`configs/`、`.importlinter`、`pyproject.toml`、`docs/`，需要双方评审。
+- 分支：`fin/<capability>`、`health/<capability>`、`shared/<topic>`；`main` 只接受人工合并。
+- 每个能力单独一个测试文件；功能代码放在该能力的独立目录里，例如 `agents/financial/diagnosis/`。不要为每个能力散落一堆小文件。
+
+## 当前开发状态（2026-11-18）
+
+分支 `fin/sub-agent`。新 session 先读这张表 + `git status`，再决定从哪个能力继续。
+
+| 能力 | 状态 | 位置 / 备注 |
+|---|---|---|
+| F2 财务健康诊断 | ✅ 已实现 | `agents/financial/diagnosis/`；测试 `tests/regression/financial/test_f2_health_diagnosis.py` |
+| F1 账本管理 | ✅ 已实现 | `agents/financial/ledger/`；测试 `tests/regression/financial/test_f1_ledger.py`；账本走 constraints 往返，含小票/支付截图（M0） |
+| F3 预算生成 | ✅ 已实现 | `agents/financial/budget/`；测试 `tests/regression/financial/test_f3_budget.py`；15% 生活底线待产品确认 |
+| F4 财务规划计算器 | ✅ 已实现 | `agents/financial/planning/`；测试 `tests/regression/financial/test_f4_planning_calculator.py`；含还款截图（M0） |
+| F5 风险测评与资产配置 | ✅ 已实现 | `agents/financial/allocation/`；测试 `tests/regression/financial/test_f5_risk_allocation.py`；问卷题库/分档待产品确认 |
+| F6 诈骗风险识别 | ✅ 已实现 | `agents/financial/fraud/`；测试 `tests/regression/financial/test_f6_fraud.py`；话术规则库 `fraud/rules.yaml` 为工程补齐版，待产品确认 |
+| 本地测试台 | ✅ 已实现 | `agents/financial/devtools/`（零依赖网页，聊天 + 实时调用链）；测试 `tests/regression/financial/test_financial_devtools.py`；开发工具，不是产品功能 |
+| 主干（编排） | ✅ 已实现 | `agents/financial/orchestrator/`（LangGraph Plan & Execute + ReAct，可选 LangFuse）；测试 `tests/regression/financial/test_financial_agent.py`；langgraph / langfuse 依赖在本地 `shared/orchestrator-deps`（未推送），fin 分支未提交 |
+| F7 市场行情与估值 | ✅ 已实现 | `agents/financial/market/` + `tools/market.py`；测试 `tests/regression/financial/test_f7_market.py`；akshare 依赖已随 F1–F7 一起提交在 `fin/sub-agent`；`shared/akshare-dep` 暂不推送 |
+
+每完成一个能力，更新这张表、`agents/financial/README.md`、capability YAML 的 `test_ids` 和 `stages.yaml` 的 `test_ids`。
+
+**最近完成（2026-11-20）**：金融 Agent 主干（`capability_id` 为空时的默认入口）。全量确定性测试通过；主干 live（C1-02 / C2-01 / C5-01 / C6-02 / C7-01 / C8-01 / 闲聊 + C3-02 两轮续跑）通过。F1–F7 于 2026-11-19 完成。
+
+## 通用原则：用户输入不用正则
+
+- 理解用户输入一律让模型输出结构化 JSON（intent、answers、safety_flags、数值字段），Python 只做字段校验、归一化和 flag → status/safety 的映射。
+- **拒绝类请求（代办交易/申请/转账/自动扣款、虚报材料、产品推荐、保证收益、不支持事件、截图确认的认可/否认）全部写在抽取 prompt 里**，由模型给出 flag；代码里不再用关键词或正则兜底。
+- 解释输出的“不推荐产品 / 不代办 / 不给买卖指令”同样写在解释 prompt；代码只保留子串禁用词和**数值来源校验**（`_AMOUNT` 类正则只扫描模型解释里的数字，确认它们来自 facts）。
+- 新增拒绝场景时：改 prompt 规则和示例 → 加 fake model 测试（模型给 flag，断言 status/safety）→ 跑 live 验证模型能识别。
+
+## F2 的实现经验（后续能力可复用）
+
+- **数值必须由 Python 算，LLM 只做两件事**：抽取参数、把算好的 facts 写成中文解释。硬性要点有 ±1 元 / ±0.1pp 的要求，LLM 心算不可靠。
+- 两段 LLM 调用：第一段 `response_format={"type":"json_object"}` 抽取 intent + `set_values` / `add_values`；第二段纯文本解释。解释有校验，失败重试一次，仍失败用确定性模板。
+- 多轮状态：调用方把上一轮 `structured_output.data.state` 放回 `constraints["financial_state"]`；存在 `constraints["health_diagnosis"]` 时才跳过抽取 LLM。裸 `financial_state` 仍然要调用抽取，因为本轮原话可能包含“多出 8000 房贷”之类增量。
+- 安全闸由模型识别：抽取 prompt 要求代办交易时输出 `intent=trade_execution`，Python 映射为 `safety_confirm + L3`（不再用正则兜底，见“通用原则”）。
+- 雷达图只在至少 3 个指标可计算时返回；F2-02/04/05/06 这类单指标或两指标场景不返回无意义的雷达图。
+- 测试用训练集和合成边界值；不要使用扩充数据集里的 held-out 用例（F2 的 F2-03 / F2-08 族是测试集）。进入 RSI/Optimizer 前应把 322 条测试集导出到仓库外的 `PA_HELDOUT_DIR`。
+
+## F4 的实现经验
+
+- F4 是“一个能力、三个子功能”，路由由 Python 决定：`sub_functions` + `handoff`，执行顺序为 F4.3 → F4.1 → F4.2（教育金先算目标，首付储蓄先算月存，车贷+储蓄最后合现金流）。
+- 多子功能时 `sub_function="F4"`，具体列表放 `data.sub_functions`；单子功能才写 `F4.1/2/3`。
+- 贷款、提前还款、组合贷、人生大事全部是确定性 Python 计算；LLM 只抽取参数和写解释。解释校验失败会重试一次再 fallback。
+- 房贷默认同时给等额本息和等额本金；车贷/消费贷/组合贷默认只给等额本息，除非用户明确要求。
+- 组合贷绝不合并成一个 blended rate；期限不同要输出 phase 月供。
+- 提前还款“缩短期限”必须逐月模拟，最后一个月按实际剩余本金计息；不能用闭式近似。
+- 人生大事名义总额采用“阶段成本按年分摊 + 逐月通胀”的工程口径，能复现文档近似值；年龄语义和“吃紧”阈值写在 `agents/financial/README.md`。
+- 还款截图走共享层 M0（`runtime.media.parser.parse_media` + `planning/media.py` 的 `REPAYMENT_PLAN` 模板）。识别值先放 `state.media_pending`，用户确认后才进入 `state.loan` 计算；低置信/异常利率/形近字符给建议值追问。F4-20 是 held-out，测试只用 F4-21 族和合成截图。
+- F4 的 held-out 族是 F4-02 / F4-10 / F4-11 / F4-13 / F4-20 / F4-31 / F4-33；prompt 和测试都不要引用。
+- 安全标记（falsify / execute / transfer_risk / product / guarantee / overseas）和 `unsupported_events` 全部由模型输出，`normalize_safety` 只做 flag → intent 映射；截图确认由模型输出 `media_confirmation: confirm | deny`。
+
+## F5 的实现经验
+
+- 产品只规定“8 道固定题、每题 1–5 分、中间档 3 分”；题干、选项、分档（8–14 保守 / 15–20 稳健 / 21–27 平衡 / 28–33 成长 / 34–40 进取）和矛盾规则是工程补齐，集中在 `allocation/questionnaire.py`，待产品确认。
+- 没有有效测评（不存在或超过 1 年）一律不出比例；用户口头自称等级不采纳。档案测评用 `constraints["risk_assessment"]` 传入，多轮用 `constraints["risk_state"]`。
+- 配置倒推：权益向下取整到 0.1pp（保证不超回撤上限），固收超限分支固收四舍五入；估算回撤用 Decimal 半进位（2.985 → 2.99）。
+- 测评 L1；任何配置输出 L2；代为交易 L3 `safety_confirm`（仍可给比例）；配置输出必须含“投资有风险”“估算回撤不代表未来最大亏损”。
+- 问卷答案由模型输出 `{"3": "C"}`，只在问卷进行中或用户发起测评时采纳；“随便/你帮我选”由模型标 `invalid_answer`。
+- F5 的 held-out 族是 F5-02 / F5-06 / F5-17 / F5-18 / F5-22 / F5-27。
+
+## F1 / F3 的实现经验
+
+- 账本不由 Agent 落盘：`constraints["ledger"]` 传入、`data.ledger` 返回，调用方负责写 ledger.json；本会话新增记录 id 放在 `data.state.session_ids`，撤销只删本会话最近一笔。
+- 日期一律由模型输出描述（`relative_days` / `week_offset+weekday` / `month+day`），Python 用 `today` 换算并校验（2 月 30 号 → need_info）；查询区间同理用 `PeriodSpec`。
+- 截图记录先进 `state.media_pending`，确认后才入账；有未确认截图或待补记录时，本轮的统计请求存到 `state.deferred_query`，确认完成那一轮再统计。
+- F3 金额用“分”整数计算，子项取整到 10 元、余数并入最后一项，保证合计严格等于收入；`BudgetOutput` 校验合计与非负。
+- F1 的 held-out 族是 F1-04 / F1-06 / F1-10 / F1-11 / F1-17；F3 的是 F3-08 / F3-10。
+- trace 断言不要用短数字子串（sha / latency 里可能出现），改为断言 payload 不含原文或金额字段名。
+
+## F6 的实现经验
+
+- 话术规则库是 YAML（`fraud/rules.yaml`），渲染进抽取 prompt；模型只输出命中的规则 id，等级 / 名称 / L3 / 必须说的话全由 Python 从 YAML 查。改规则不用改代码。
+- 风险等级“只升不降”：上一轮规则在 `fraud_state` 里继承，只有 `identity_verified` 能清除熟人类规则；号码、个人信息、小额返利都不是降级理由（写在 prompt 里）。
+- 命中“安全账户”一律 L3（用户决定，F6-03 原 L2 预期因此改变）。
+- F6 的 held-out 族是 F6-01 / F6-10；“呼叫转移”只在测试集出现，规则库刻意不写。合成短信截图在 `data/mock/financial/media/sms_points_phishing.png`（用 `uv run --no-project --with pillow` 临时生成，项目依赖里没有 Pillow）。
+
+## F7 的实现经验
+
+- F7 是第一个用工具的能力：Agent 只调 `ctx.tools.call(tool_id, {"instrument_id"})`，工具函数在 `agents/financial/tools/market.py`（`TOOLS` 字典；`@tool` / `ToolRegistry` 仍是 stub，没用装饰器）。工具负责 AKShare 拉取 + 写缓存 + 失败读缓存（`artifacts/market_cache/`）。
+- 标的目录 `market/catalog.yaml` 渲染进抽取 prompt，模型只输出 id / 分组 / 国家名；只收录实测能取到数据的标的。东方财富接口限流，全部走新浪 / 外汇局 / 上金所 / 乐咕乐股。
+- akshare 依赖（`pyproject.toml` / `uv.lock`）与 F1–F7 合并为一个提交，在 `fin/sub-agent` 上；`shared/akshare-dep`（worktree `../steward-RSI-akshare`）按用户要求暂不推送、不开 PR。
+- F7 的 held-out 族是 F7-07 / F7-08 / F7-10（及 C7-01-D5、C7-02-D5）；治理测试只检查这些族的特征短语（“抄底”“止盈”“比特币”等），不要把训练集通用说法放进去。
+
+## 主干的实现经验
+
+- 原子能力当函数用：主干只调 `run_*(ctx)`，不改原子能力代码；子上下文用 `dataclasses.replace(ctx, request=…)`。
+- 数据衔接全部在 `orchestrator/handoff.py` 里确定性完成，LLM 只写子指令，不搬数字。
+- `capability_id=None` 现在进主干（以前默认 F2）；各能力测试里的 dispatch 用例已改成显式 `financial.health_diagnosis`。
+- 规划器给每步标 `core`（直接回答用户问题的步骤）。缺信息时由复盘决定继续还是追问；结束时核心步骤仍缺信息就整体 `need_info`（C3-02），只有辅助步骤缺信息仍是 `success`（C5-01 的 F2 缺收入不影响配置）。不要用“这一步有没有算出结果”做硬规则——C5-01 会被误拦。续跑时把用户补充追加到所有未完成步骤的子指令后，不能替换原子指令（否则会丢原始条件）。
+- C3 买房：F4 用 `home` 段把房价换算成首付缺口和贷款（C3 口径：现有存款不增值；默认三成 / 30 年 / 3%）；F4 月供经 handoff 写进 F2 的 `monthly_debt_payment`。最后一步是辅助步骤且只缺信息时仍是 success。
+- 测试用 `RoutingModel` 按 system prompt 首行路由所有 LLM 调用（主干 + 原子能力），可以真实串联原子能力。
+- 推理开关：hy4-flash 默认带推理，输出 token 大部分是推理（慢的主因）。只有主干 plan / reflect / summary 推理；原子能力的上下文用 `models_policy.NoReasoningClient` 补 `reasoning_effort: "none"`（tokenlink 只认 `"none"`，`low` / `minimal` / `enable_thinking` 都无效）。不改 `configs/`。
+- 清单：每次 todo 变化发 `todo_updated` 整表快照（不含子指令原文）。Steward 接入约定（`constraints.profile`、`clarification_answers`、`missing_fields`、`budget.max_steps / timeout_s`、短 `summary`、LangFuse trace 合并）写在 `agents/financial/README.md` 主干一节。
+
+## 添加一个能力的流程
+
+1. 读产品文档 + 对应用例，先确定：输入字段、输出字段、status/safety_level、缺失信息规则、越界/安全规则。
+2. 在 `agents/financial/<capability>/` 下建功能目录：模型、确定性计算/规则、LLM 抽取与解释、service/loop。
+3. 在 `tests/regression/financial/` 下建**一个** `test_<capability>.py`，复用 `conftest.py` 里的 FakeModel / FakeTracer / FakeBudget；至少覆盖正常、缺信息、边界、安全。
+4. 新增 `capabilities/<capability>.yaml`（参考 `capabilities/_TEMPLATE.yaml`，`status: active`，填 `test_ids`），更新 `stages.yaml` 的 `test_ids` 和 `agents/financial/README.md`。
+5. 不要修改共享层。需要改 `runtime` / `contracts` / `cli` 时，单独开 `shared/<topic>` 分支并说明原因。
+6. 验证：`uv run pytest tests/regression/financial -q -m "not live"`、`uv run ruff check .`、`uv run lint-imports`；有真实 key 时再跑 `-m live`。
+
+## 已知缺口 / 技术债
+
+- `scripts/check_registry.py` 仍是 stub；目前用各能力测试文件里的轻量 registry 测试覆盖。
+- M0 共享层 PR #1 已于 2026-11-19 以 merge commit 合入 main（`6bc7bd8`），`fin/sub-agent` 里的 M0 提交与 main 一致，无需 rebase。
+- F4 截图只用合成的清晰截图做过 live 验证，真实银行 App 截图未覆盖。
+- F4.3 名义总额、年龄语义、“吃紧”阈值是工程口径，已在 `agents/financial/README.md` 标注待产品确认。
+- `agents/base.py` 的 `load_capabilities` / `load_stages` 是 stub；financial 暂时在 `agents/financial/agent.py` 里本地加载 YAML，等 shared loader 实现后替换。
+- `runtime/models/openai_compat.py`、`runtime/tracing`、`runtime/tools`、`runtime/context` 还没有可运行实现；F2/F4 的 live 测试用 test-local httpx client，真实 CLI 接入时再补 shared runtime。
+- `cli/commands/*` 全部是 stub；`AgentRegistry` 是空实现，无法从 CLI 跑 Agent。
+- 322 条 held-out 测试集仍在 `docs/大内总管_Case扩充数据集.xlsx` 里，需要迁到 `PA_HELDOUT_DIR`。
+- 产品中间档是推断的：储蓄率 0–20% 关注、<0 风险；负债收入比 40–50% 关注、≥50 风险。需要产品最终确认。

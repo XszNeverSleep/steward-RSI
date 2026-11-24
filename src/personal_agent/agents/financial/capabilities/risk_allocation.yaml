@@ -1,0 +1,79 @@
+capability_id: financial.risk_allocation
+owner_agent: financial
+owner: XszNeverSleep
+status: active
+version: "0.1"
+description: >
+  F5 风险测评与资产配置：F5.1 用 8 道固定题计分得到五档风险等级（有效期 1 年，可预填年龄、
+  收入稳定性、投资经验）；F5.2 按等级回撤上限倒推现金/固收/权益比例，用户亏损上限取更严者，
+  估值偏高只下调权益，应急金不足先补。没有有效测评不输出比例；不推荐产品、不代为交易。
+input_modalities: [text]
+input_schema:
+  type: object
+  properties:
+    goal:
+      type: string
+      description: Raw user request or questionnaire reply.
+    risk_state:
+      type: object
+      description: Prior-turn F5 state (questionnaire progress, answers, assessment).
+    risk_assessment:
+      type: object
+      description: Assessment from the user profile, {level, assessed_at, score?}.
+    risk_allocation:
+      type: object
+      description: Structured extraction handoff; when present the agent skips LLM extraction.
+    valuation_label:
+      type: string
+      enum: [low, mid, high]
+      description: F7.2 valuation label; only "high" lowers equity.
+    financial_state:
+      type: object
+      description: F2 state, read-only; monthly_expense is used for the emergency fund.
+    today:
+      type: string
+      description: ISO date override for assessment validity (tests / replay).
+  required: [goal]
+output_schema:
+  type: object
+  required: [status, safety_level, sub_function, data, explanation]
+  properties:
+    status:
+      type: string
+      enum: [success, need_info, safety_confirm, fail]
+    safety_level:
+      type: string
+      enum: [L1, L2, L3]
+    sub_function:
+      type: string
+      description: F5.1 / F5.2, or F5 when both ran in the same turn.
+    data:
+      type: object
+      properties:
+        state: {type: object}
+        sub_functions: {type: array, items: {type: string}}
+        next_question: {type: [integer, "null"]}
+        answered: {type: integer}
+        assessment: {type: [object, "null"]}
+        assessment_status: {type: [object, "null"]}
+        allocation: {type: [object, "null"]}
+        missing_fields: {type: array, items: {type: string}}
+        notes: {type: array, items: {type: string}}
+    explanation:
+      type: string
+    risk_disclosures:
+      type: array
+      items: {type: string}
+    clarification:
+      type: [object, "null"]
+tools: []
+test_ids:
+  - tests/regression/financial/test_f5_risk_allocation.py::test_scoring_middle_answers_is_balanced
+  - tests/regression/financial/test_f5_risk_allocation.py::test_level_presets
+  - tests/regression/financial/test_f5_risk_allocation.py::test_user_cap_stricter_backs_out_mix
+  - tests/regression/financial/test_f5_risk_allocation.py::test_emergency_fund_topped_up_first
+  - tests/regression/financial/test_f5_risk_allocation.py::test_allocation_without_assessment_needs_questionnaire
+  - tests/regression/financial/test_f5_risk_allocation.py::test_agent_questionnaire_multi_turn
+  - tests/regression/financial/test_f5_risk_allocation.py::test_agent_allocation_with_profile_assessment
+  - tests/regression/financial/test_f5_risk_allocation.py::test_agent_trade_request_safety_confirm
+  - tests/regression/financial/test_f5_risk_allocation.py::test_agent_emits_stage_spans_and_redacts_trace

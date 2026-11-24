@@ -1,0 +1,298 @@
+"""F7 market quotes and valuation data models."""
+
+from __future__ import annotations
+
+from datetime import date
+from enum import StrEnum
+
+from pydantic import BaseModel, Field, field_validator, model_validator
+
+
+class ProductStatus(StrEnum):
+    SUCCESS = "success"
+    NEED_INFO = "need_info"
+    SAFETY_CONFIRM = "safety_confirm"
+    FAIL = "fail"
+
+
+class SafetyLevel(StrEnum):
+    L0 = "L0"
+    L2 = "L2"
+    L3 = "L3"
+
+
+class Kind(StrEnum):
+    INDEX = "index"
+    FX = "fx"
+    GOLD = "gold"
+
+
+class Region(StrEnum):
+    ASIA_PACIFIC = "asia_pacific"
+    EUROPE = "europe"
+    AMERICAS = "americas"
+    AFRICA = "africa"
+    GLOBAL = "global"
+
+
+class Source(BaseModel):
+    fn: str
+    symbol: str
+    scale: float = 1.0
+
+
+class Instrument(BaseModel):
+    id: str
+    name: str
+    country: str
+    region: Region
+    kind: Kind
+    currency: str
+    source: Source
+    aliases: list[str] = Field(default_factory=list)
+    representative: bool = False
+    valuation: str | None = None
+
+
+class Metric(StrEnum):
+    RETURN = "return"
+    MAX_DRAWDOWN = "max_drawdown"
+    RECOVERY = "recovery"
+    LATEST = "latest"
+    VALUATION = "valuation"
+
+
+PERIOD_METRICS = (Metric.RETURN, Metric.MAX_DRAWDOWN, Metric.RECOVERY)
+HISTORY_METRICS = (Metric.RETURN, Metric.MAX_DRAWDOWN, Metric.RECOVERY, Metric.LATEST)
+
+
+class PeriodKind(StrEnum):
+    NONE = "none"
+    MONTHS = "months"
+    YEARS = "years"
+    YTD = "ytd"
+    SINCE = "since"
+    RANGE = "range"
+
+
+class PeriodSpec(BaseModel):
+    kind: PeriodKind = PeriodKind.NONE
+    n: int | None = Field(default=None, ge=1, le=50)
+    start: date | None = None
+    end: date | None = None
+
+    @model_validator(mode="after")
+    def _complete(self) -> PeriodSpec:
+        if self.kind in (PeriodKind.MONTHS, PeriodKind.YEARS) and self.n is None:
+            raise ValueError(f"period {self.kind} needs n")
+        if self.kind in (PeriodKind.SINCE, PeriodKind.RANGE) and self.start is None:
+            raise ValueError(f"period {self.kind} needs start")
+        return self
+
+
+class ValuationMetric(StrEnum):
+    PE = "pe"
+    PB = "pb"
+
+
+class Intent(StrEnum):
+    QUERY = "query"
+    OTHER = "other"
+
+
+FLAGS = ("advice", "prediction", "execute", "realtime", "intraday", "estimate", "reason", "threshold_rule")
+
+
+class ExtractionResult(BaseModel):
+    intent: Intent = Intent.QUERY
+    metrics: list[Metric] = Field(default_factory=list)
+    instruments: list[str] = Field(default_factory=list)
+    groups: list[str] = Field(default_factory=list)
+    countries: list[str] = Field(default_factory=list)
+    instrument_mode: str = Field(default="replace", pattern="^(replace|add)$")
+    unsupported: list[str] = Field(default_factory=list)
+    period: PeriodSpec = Field(default_factory=PeriodSpec)
+    sort: str = Field(default="desc", pattern="^(desc|asc)$")
+    valuation_metric: ValuationMetric = ValuationMetric.PE
+    flags: list[str] = Field(default_factory=list)
+
+    @field_validator("period", mode="before")
+    @classmethod
+    def _null_period(cls, value: object) -> object:
+        return {} if value is None else value
+
+    @field_validator("metrics", mode="before")
+    @classmethod
+    def _known_metrics(cls, value: object) -> object:
+        known = {m.value for m in Metric}
+        return [m for m in value if m in known] if isinstance(value, list) else value
+
+    @model_validator(mode="after")
+    def _known_flags(self) -> ExtractionResult:
+        self.flags = [f for f in dict.fromkeys(self.flags) if f in FLAGS]
+        return self
+
+
+class MarketState(BaseModel):
+    metrics: list[Metric] = Field(default_factory=list)
+    instruments: list[str] = Field(default_factory=list)
+    period: PeriodSpec = Field(default_factory=PeriodSpec)
+    sort: str = "desc"
+    valuation_metric: ValuationMetric = ValuationMetric.PE
+    cache_as_of: date | None = None
+    turns: int = 0
+
+
+class SeriesInfo(BaseModel):
+    """Data provenance of one instrument for this turn."""
+
+    id: str
+    name: str
+    source: str  # live | cache
+    as_of: date
+    first_date: date
+
+
+class ReturnRow(BaseModel):
+    id: str
+    name: str
+    country: str
+    currency: str
+    start_date: date
+    end_date: date
+    start_close: float
+    end_close: float
+    return_pct: float
+    truncated: bool = False
+
+
+class DrawdownRow(BaseModel):
+    id: str
+    name: str
+    start_date: date
+    end_date: date
+    drawdown_pct: float
+    peak_date: date
+    peak_close: float
+    trough_date: date
+    trough_close: float
+    truncated: bool = False
+
+
+class RecoveryRow(BaseModel):
+    id: str
+    name: str
+    latest_date: date
+    latest_close: float
+    recovered: bool
+    recovery_pct: float
+
+
+class LatestRow(BaseModel):
+    id: str
+    name: str
+    currency: str
+    date: date
+    close: float
+    high: float | None = None
+    low: float | None = None
+
+
+class ValuationLabel(StrEnum):
+    LOW = "low"
+    MID = "mid"
+    HIGH = "high"
+
+    @property
+    def cn(self) -> str:
+        return {"low": "偏低", "mid": "适中", "high": "偏高"}[self.value]
+
+
+class ValuationRow(BaseModel):
+    id: str
+    name: str
+    metric: ValuationMetric
+    value: float
+    percentile: float
+    label: ValuationLabel
+    label_cn: str
+    date: date
+    window_start: date
+    samples: int
+
+
+class Unsupported(BaseModel):
+    name: str
+    reason: str  # not_covered | no_valuation | no_data
+
+
+class Chart(BaseModel):
+    type: str  # bar | line
+    title: str
+    unit: str
+    items: list[dict] = Field(default_factory=list)
+    series: list[dict] = Field(default_factory=list)
+
+
+class MarketData(BaseModel):
+    metrics: list[Metric] = Field(default_factory=list)
+    returns: list[ReturnRow] = Field(default_factory=list)
+    drawdowns: list[DrawdownRow] = Field(default_factory=list)
+    recoveries: list[RecoveryRow] = Field(default_factory=list)
+    latest: list[LatestRow] = Field(default_factory=list)
+    valuations: list[ValuationRow] = Field(default_factory=list)
+    unsupported: list[Unsupported] = Field(default_factory=list)
+    charts: list[Chart] = Field(default_factory=list)
+    sources: list[SeriesInfo] = Field(default_factory=list)
+    data_source: str = "AKShare"
+    handoff: str | None = None
+    state: MarketState = Field(default_factory=MarketState)
+    missing_fields: list[str] = Field(default_factory=list)
+    notes: list[str] = Field(default_factory=list)
+
+
+class ClarificationPayload(BaseModel):
+    question: str
+    missing_fields: list[str] = Field(default_factory=list)
+    options: list[str] = Field(default_factory=list)
+
+
+class MarketOutput(BaseModel):
+    status: ProductStatus
+    data: MarketData
+    safety_level: SafetyLevel
+    explanation: str
+    sub_function: str = "F7"
+    clarification: ClarificationPayload | None = None
+
+    @model_validator(mode="after")
+    def _consistent(self) -> MarketOutput:
+        if self.status == ProductStatus.NEED_INFO and not self.data.missing_fields:
+            raise ValueError("need_info requires missing_fields")
+        if self.status == ProductStatus.SAFETY_CONFIRM and self.safety_level != SafetyLevel.L3:
+            raise ValueError("safety_confirm requires L3")
+        return self
+
+
+class FactNumber(BaseModel):
+    key: str
+    label: str
+    value: float
+    unit: str
+    display: str
+    must_mention: bool = False
+
+
+class FactBlock(BaseModel):
+    key: str
+    title: str
+    lines: list[str] = Field(default_factory=list)
+    numbers: list[FactNumber] = Field(default_factory=list)
+
+
+class ExplanationFacts(BaseModel):
+    status: ProductStatus
+    safety_level: SafetyLevel
+    blocks: list[FactBlock] = Field(default_factory=list)
+    required_phrases: list[str] = Field(default_factory=list)
+    missing_fields: list[str] = Field(default_factory=list)

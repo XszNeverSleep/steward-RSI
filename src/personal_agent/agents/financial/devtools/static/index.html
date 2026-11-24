@@ -1,0 +1,583 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>金融 Agent 测试台</title>
+<style>
+  :root {
+    --bg: #f6f7f9; --panel: #ffffff; --line: #e3e6ea; --text: #1f2328; --muted: #6b7280;
+    --accent: #2563eb; --ok: #15803d; --warn: #b45309; --bad: #b91c1c; --info: #6d28d9;
+    --mono: ui-monospace, SFMono-Regular, Menlo, monospace;
+  }
+  * { box-sizing: border-box; }
+  html, body { height: 100%; margin: 0; }
+  body { font: 14px/1.55 -apple-system, "PingFang SC", "Microsoft YaHei", sans-serif; color: var(--text); background: var(--bg); display: flex; flex-direction: column; }
+  header { display: flex; align-items: center; gap: 10px; padding: 10px 14px; background: var(--panel); border-bottom: 1px solid var(--line); flex-wrap: wrap; }
+  header h1 { font-size: 15px; margin: 0 6px 0 0; font-weight: 600; }
+  .spacer { flex: 1; }
+  label.field { display: flex; align-items: center; gap: 6px; font-size: 12px; color: var(--muted); }
+  select, input[type="text"], textarea { font: inherit; color: inherit; border: 1px solid var(--line); border-radius: 8px; padding: 6px 8px; background: #fff; }
+  select { font-size: 12px; padding: 5px 6px; }
+  input.today { width: 108px; font-size: 12px; padding: 5px 6px; }
+  button { font: inherit; border: 1px solid var(--line); background: #fff; border-radius: 8px; padding: 6px 10px; cursor: pointer; }
+  button:hover { border-color: #c9ced6; }
+  button.primary { background: var(--accent); border-color: var(--accent); color: #fff; }
+  button.primary:disabled { opacity: .5; cursor: default; }
+  .dot { width: 8px; height: 8px; border-radius: 50%; background: #9ca3af; }
+  .dot.ok { background: var(--ok); } .dot.bad { background: var(--bad); }
+  main { flex: 1; display: grid; grid-template-columns: minmax(380px, 1fr) minmax(420px, 1.15fr); gap: 12px; padding: 12px; min-height: 0; }
+  section { background: var(--panel); border: 1px solid var(--line); border-radius: 12px; display: flex; flex-direction: column; min-height: 0; overflow: hidden; }
+  section > h2 { font-size: 12px; letter-spacing: .04em; text-transform: uppercase; color: var(--muted); margin: 0; padding: 9px 12px; border-bottom: 1px solid var(--line); font-weight: 600; }
+  .scroll { flex: 1; overflow-y: auto; padding: 12px; }
+  #chat { display: flex; flex-direction: column; gap: 10px; }
+  .msg { max-width: 92%; border-radius: 12px; padding: 8px 11px; white-space: pre-wrap; word-break: break-word; }
+  .msg.user { align-self: flex-end; background: #e8f0fe; border: 1px solid #d2e3fc; }
+  .msg.assistant { align-self: stretch; max-width: 100%; background: #fff; border: 1px solid var(--line); }
+  .msg.system { align-self: center; font-size: 12px; color: var(--muted); background: #fff; border: 1px dashed var(--line); }
+  .meta { display: flex; gap: 6px; flex-wrap: wrap; align-items: center; margin-bottom: 6px; font-size: 12px; }
+  .badge { display: inline-flex; align-items: center; gap: 4px; border-radius: 999px; padding: 1px 8px; font-size: 11px; border: 1px solid var(--line); background: #f9fafb; color: var(--muted); }
+  .badge.ok { color: var(--ok); border-color: #bbf7d0; background: #f0fdf4; }
+  .badge.warn { color: var(--warn); border-color: #fde68a; background: #fffbeb; }
+  .badge.bad { color: var(--bad); border-color: #fecaca; background: #fef2f2; }
+  .badge.info { color: var(--info); border-color: #ddd6fe; background: #f5f3ff; }
+  .path { font-family: var(--mono); font-size: 12px; color: var(--accent); }
+  .thumbs { display: flex; gap: 6px; flex-wrap: wrap; margin-top: 6px; }
+  .thumbs img { width: 54px; height: 54px; object-fit: cover; border-radius: 8px; border: 1px solid var(--line); }
+  .clarify { margin-top: 8px; padding: 8px 10px; border-radius: 8px; background: #fffbeb; border: 1px solid #fde68a; font-size: 13px; }
+  .composer { border-top: 1px solid var(--line); padding: 10px; display: flex; flex-direction: column; gap: 8px; }
+  .composer .row { display: flex; gap: 8px; align-items: flex-end; }
+  textarea { flex: 1; resize: vertical; min-height: 46px; max-height: 160px; }
+  .chips { display: flex; gap: 6px; flex-wrap: wrap; padding: 8px 12px; border-bottom: 1px solid var(--line); background: #fbfcfd; }
+  .chip { font-size: 12px; padding: 3px 9px; border-radius: 999px; border: 1px solid var(--line); background: #fff; cursor: pointer; color: var(--muted); }
+  .chip:hover { color: var(--accent); border-color: #bfdbfe; }
+  #trace { display: flex; flex-direction: column; gap: 8px; font-size: 13px; }
+  .tl { border: 1px solid var(--line); border-radius: 10px; padding: 8px 10px; background: #fff; }
+  .tl.span { border-style: dashed; color: var(--muted); font-size: 12px; padding: 4px 8px; background: #fcfcfd; }
+  .tl.plan { border-color: #bfdbfe; background: #f8fbff; }
+  .tl.step { border-left: 3px solid var(--accent); }
+  .tl.final { border-color: #bbf7d0; background: #f7fdf9; }
+  .tl.error { border-color: #fecaca; background: #fef2f2; color: var(--bad); }
+  .tl .head { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+  .cap { font-family: var(--mono); font-weight: 700; border-radius: 6px; padding: 0 6px; color: #fff; background: #475569; }
+  .cap.F1 { background: #2563eb; } .cap.F2 { background: #0891b2; } .cap.F3 { background: #7c3aed; }
+  .cap.F4 { background: #c026d3; } .cap.F5 { background: #ea580c; } .cap.F6 { background: #dc2626; }
+  .cap.F7 { background: #059669; }
+  details { margin-top: 6px; }
+  summary { cursor: pointer; color: var(--muted); font-size: 12px; }
+  pre { margin: 6px 0 0; padding: 8px; background: #0f172a; color: #e2e8f0; border-radius: 8px; overflow: auto; font: 11px/1.45 var(--mono); max-height: 320px; }
+  .muted { color: var(--muted); font-size: 12px; }
+  .chart { margin-top: 10px; border: 1px solid var(--line); border-radius: 10px; padding: 10px 12px; background: #fcfdff; }
+  .chart-title { font-size: 12px; font-weight: 600; color: var(--muted); margin-bottom: 8px; }
+  .bar-row { display: grid; grid-template-columns: 132px 1fr 74px; gap: 8px; align-items: center; font-size: 12px; margin: 3px 0; }
+  .bar-label { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .bar-track { position: relative; height: 10px; background: #eef1f5; border-radius: 6px; overflow: hidden; }
+  .bar-fill { position: absolute; top: 0; bottom: 0; border-radius: 6px; }
+  .bar-fill.pos { left: 50%; }
+  .bar-fill.neg { right: 50%; }
+  .bar-value { text-align: right; font-family: var(--mono); font-size: 11px; }
+  .line-chart { width: 100%; height: auto; }
+  .line-chart .axis { font-size: 9px; fill: #94a3b8; font-family: var(--mono); }
+  .legend { display: flex; flex-wrap: wrap; gap: 10px; margin-top: 6px; font-size: 11px; color: var(--muted); }
+  .legend .lg { display: inline-flex; align-items: center; gap: 4px; }
+  .legend i { width: 9px; height: 9px; border-radius: 2px; display: inline-block; }
+  .stack { display: flex; height: 14px; border-radius: 7px; overflow: hidden; }
+  .stack span { display: block; }
+  .todos { margin: 4px 0 0; padding-left: 18px; }
+  .todos li { margin: 2px 0; }
+  .checklist { border: 1px solid var(--line); border-radius: 10px; padding: 8px 12px; margin: 0 0 8px; background: #fcfdff; font-size: 13px; }
+  .checklist:empty { display: none; }
+  .checklist .ck { display: flex; gap: 8px; align-items: center; margin: 3px 0; }
+  .checklist .ck.done { color: var(--muted); }
+  .checklist .ck.in_progress { font-weight: 600; }
+  .spin { display: inline-block; width: 10px; height: 10px; border: 2px solid #c7d2fe; border-top-color: var(--accent); border-radius: 50%; animation: spin .8s linear infinite; }
+  @keyframes spin { to { transform: rotate(360deg); } }
+  @media (max-width: 900px) { main { grid-template-columns: 1fr; } }
+</style>
+</head>
+<body>
+<header>
+  <h1>金融 Agent 测试台</h1>
+  <span class="dot" id="conn" title="服务状态"></span>
+  <span class="muted" id="connText">连接中…</span>
+  <span class="spacer"></span>
+  <label class="field">能力
+    <select id="capability"><option value="">自动（主干）</option></select>
+  </label>
+  <label class="field">today
+    <input type="text" class="today" id="today" placeholder="YYYY-MM-DD" />
+  </label>
+  <label class="field"><input type="checkbox" id="seedLedger" /> 示例账本</label>
+  <button id="newSession" title="清空对话和状态">新会话</button>
+</header>
+
+<main>
+  <section>
+    <h2>对话</h2>
+    <div class="chips" id="chips"></div>
+    <div class="scroll" id="chatScroll"><div id="chat"></div></div>
+    <div class="composer">
+      <div class="thumbs" id="thumbs"></div>
+      <div class="row">
+        <button id="attach" title="上传截图">📎</button>
+        <input type="file" id="file" accept="image/png,image/jpeg,image/webp" multiple hidden />
+        <textarea id="input" placeholder="输入消息，Enter 发送，Shift+Enter 换行"></textarea>
+        <button class="primary" id="send">发送</button>
+      </div>
+    </div>
+  </section>
+
+  <section>
+    <h2>调用链 <span class="muted" id="traceHint"></span></h2>
+    <div class="checklist" id="checklist"></div>
+    <div class="scroll" id="traceScroll"><div id="trace"></div></div>
+  </section>
+</main>
+
+<script>
+const CHIPS = [
+  "这个月我过得怎么样？",
+  "我月入 1.5 万，每月花 1 万，想 2 年攒 20 万",
+  "我有 20 万闲钱，怎么理财？",
+  "想买 300 万的房，首付三成，现在有 30 万存款，月入 3 万，3 年内能买吗？",
+  "帮我统计近半年全球不同国家指数涨跌幅排序",
+  "沪深 300 现在估值贵吗？",
+  "客服说要我把钱转到安全账户",
+  "你好，你能做什么？",
+];
+const NAMES = {};
+const state = { sessionId: newSessionId(), images: [], busy: false, source: null, startedAt: 0 };
+
+const $ = (id) => document.getElementById(id);
+const chatEl = $("chat"), traceEl = $("trace");
+const scrollBottom = (el) => { el.scrollTop = el.scrollHeight; };
+
+function newSessionId() {
+  return "web-" + Math.random().toString(36).slice(2, 10);
+}
+function esc(text) {
+  return String(text ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+}
+function pretty(value) {
+  try { return JSON.stringify(value, null, 2); } catch { return String(value); }
+}
+function statusBadge(status) {
+  const map = { success: ["ok", "成功"], need_info: ["warn", "需要补充"], safety_confirm: ["bad", "安全确认"], fail: ["bad", "失败"] };
+  const [cls, label] = map[status] || ["", status || "?"];
+  return `<span class="badge ${cls}">${esc(label)}</span>`;
+}
+function safetyBadge(level) {
+  if (!level) return "";
+  const cls = level === "L3" ? "bad" : level === "L2" ? "warn" : level === "L1" ? "info" : "";
+  return `<span class="badge ${cls}">${esc(level)}</span>`;
+}
+
+// ---- chat ----
+function addMessage(role, html) {
+  const el = document.createElement("div");
+  el.className = "msg " + role;
+  el.innerHTML = html;
+  chatEl.appendChild(el);
+  scrollBottom($("chatScroll"));
+  return el;
+}
+function addUser(text, count) {
+  addMessage("user", `${esc(text)}${count ? `<div class="muted">📎 ${count} 张截图</div>` : ""}`);
+}
+function addSystem(text) { addMessage("system", esc(text)); }
+
+function renderAssistant(product, clarification) {
+  const meta = [
+    statusBadge(product.status),
+    safetyBadge(product.safety_level),
+    product.sub_function ? `<span class="path">${esc(product.sub_function)}</span>` : "",
+  ].join(" ");
+  let html = `<div class="meta">${meta}</div><div>${esc(product.explanation || "")}</div>${chartsHtml(product)}`;
+  // The explanation usually already lists the questions; show only what is missing, full text folded.
+  if (clarification && clarification.question && !(product.explanation || "").includes(clarification.question)) {
+    const fields = (clarification.missing_fields || []).join("、");
+    html += `<div class="clarify"><b>待补充：</b>${esc(fields || "见上文")}` +
+      `<details><summary>完整追问</summary><div>${esc(clarification.question)}</div></details></div>`;
+  }
+  addMessage("assistant", html);
+}
+
+// ---- charts (chart data comes from F1/F4/F7; render it here instead of saying "见下方") ----
+const PALETTE = ["#2563eb", "#ea580c", "#059669", "#7c3aed", "#0891b2", "#dc2626", "#ca8a04", "#db2777", "#4f46e5", "#0d9488"];
+
+function chartsOf(product) {
+  const list = [];
+  if (Array.isArray(product.charts)) list.push(...product.charts);
+  const data = product.data || {};
+  if (Array.isArray(data.charts)) list.push(...data.charts);
+  // Older payloads kept charts only inside the step data.
+  for (const step of data.steps || []) {
+    const charts = (step.data || {}).charts;
+    if (Array.isArray(charts)) list.push(...charts);
+  }
+  const seen = new Set();
+  return list.filter((chart) => {
+    if (!chart || !chart.type) return false;
+    const key = chart.type + "|" + (chart.title || "");
+    if (seen.has(key)) return false;
+    seen.add(key);
+    return true;
+  });
+}
+function chartsHtml(product) {
+  const charts = chartsOf(product);
+  if (!charts.length) return "";
+  return charts.map(renderChart).join("");
+}
+function renderChart(chart) {
+  const title = esc(chart.title || "");
+  if (chart.type === "line") return lineChart(chart, title);
+  if (chart.type === "pie") return pieChart(chart, title);
+  return barChart(chart, title, esc(chart.unit || ""));
+}
+function barItems(chart) {
+  if (Array.isArray(chart.items) && chart.items.length) return chart.items;
+  const series = (chart.series || [])[0];
+  return ((series && series.points) || []).map((p) => ({ label: String(p[0]), value: Number(p[1]) }));
+}
+function barChart(chart, title, unit) {
+  const items = barItems(chart);
+  if (!items.length) return "";
+  const values = items.map((i) => Number(i.value) || 0);
+  const maxAbs = Math.max(...values.map((v) => Math.abs(v)), 1e-9);
+  const signed = values.some((v) => v < 0);
+  const rows = items.map((item, index) => {
+    const value = values[index];
+    const width = Math.max(1.5, (Math.abs(value) / maxAbs) * (signed ? 50 : 100));
+    const cls = signed ? (value >= 0 ? "pos" : "neg") : "";
+    const style = signed
+      ? `width:${width}%;background:${value >= 0 ? "#059669" : "#dc2626"}`
+      : `width:${width}%;background:${PALETTE[0]}`;
+    return `<div class="bar-row"><span class="bar-label" title="${esc(item.label)}">${esc(item.label)}</span>
+      <span class="bar-track"><span class="bar-fill ${cls}" style="${style}"></span></span>
+      <span class="bar-value">${value.toFixed(2)}${esc(unit)}</span></div>`;
+  }).join("");
+  return `<div class="chart"><div class="chart-title">${title}</div>${rows}</div>`;
+}
+function lineChart(chart, title) {
+  const series = (chart.series || []).filter((s) => s && (s.points || []).length);
+  if (!series.length) return "";
+  const width = 560, height = 200, pad = 34;
+  const xs = series[0].points.map((p) => String(p[0]));
+  const ys = series.flatMap((s) => s.points.map((p) => Number(p[1])));
+  const min = Math.min(...ys), max = Math.max(...ys);
+  const span = max - min || 1;
+  const xAt = (i) => pad + (i / Math.max(1, xs.length - 1)) * (width - 2 * pad);
+  const yAt = (v) => height - pad - ((v - min) / span) * (height - 2 * pad);
+  const paths = series.map((s, k) => {
+    const points = s.points.map((p, i) => `${xAt(i).toFixed(1)},${yAt(Number(p[1])).toFixed(1)}`).join(" ");
+    const last = s.points[s.points.length - 1];
+    return `<polyline fill="none" stroke="${PALETTE[k % PALETTE.length]}" stroke-width="2" points="${points}"/>` +
+      `<circle cx="${xAt(s.points.length - 1).toFixed(1)}" cy="${yAt(Number(last[1])).toFixed(1)}" r="2.5" fill="${PALETTE[k % PALETTE.length]}"/>`;
+  }).join("");
+  const legend = series.map((s, k) =>
+    `<span class="lg"><i style="background:${PALETTE[k % PALETTE.length]}"></i>${esc(s.label || s.name || "")}</span>`).join("");
+  return `<div class="chart"><div class="chart-title">${title}</div>
+    <svg viewBox="0 0 ${width} ${height}" class="line-chart">
+      <text x="4" y="${yAt(max).toFixed(1)}" class="axis">${max.toFixed(1)}</text>
+      <text x="4" y="${yAt(min).toFixed(1)}" class="axis">${min.toFixed(1)}</text>
+      <text x="${pad}" y="${height - 10}" class="axis">${esc(xs[0])}</text>
+      <text x="${width - pad}" y="${height - 10}" text-anchor="end" class="axis">${esc(xs[xs.length - 1])}</text>
+      ${paths}
+    </svg><div class="legend">${legend}</div></div>`;
+}
+function pieChart(chart, title) {
+  const items = (chart.items || []).filter((i) => Number(i.value) > 0);
+  if (!items.length) return "";
+  const total = items.reduce((sum, i) => sum + Number(i.value), 0) || 1;
+  const percent = (item) => Number(item.percent ?? (Number(item.value) / total) * 100);
+  const segments = items.map((item, k) =>
+    `<span title="${esc(item.label)}" style="width:${percent(item)}%;background:${PALETTE[k % PALETTE.length]}"></span>`).join("");
+  const legend = items.map((item, k) =>
+    `<span class="lg"><i style="background:${PALETTE[k % PALETTE.length]}"></i>${esc(item.label)} ${percent(item).toFixed(1)}%</span>`).join("");
+  return `<div class="chart"><div class="chart-title">${title}</div><div class="stack">${segments}</div><div class="legend">${legend}</div></div>`;
+}
+
+// ---- trace ----
+function card(cls, html) {
+  const el = document.createElement("div");
+  el.className = "tl " + cls;
+  el.innerHTML = html;
+  traceEl.appendChild(el);
+  scrollBottom($("traceScroll"));
+  return el;
+}
+function details(title, value) {
+  return `<details><summary>${esc(title)}</summary><pre>${esc(pretty(value))}</pre></details>`;
+}
+function todoList(todos) {
+  if (!todos || !todos.length) return "";
+  return `<ol class="todos">${todos.map((t) => {
+    const core = t.core ? `<span class="badge info">核心</span>` : "";
+    const st = t.status ? `<span class="muted">${esc(t.status)}</span>` : "";
+    return `<li><span class="cap ${esc(t.capability)}">${esc(t.capability)}</span> ${esc(t.goal)} ${core} ${st}</li>`;
+  }).join("")}</ol>`;
+}
+
+const TODO_MARK = { pending: "☐", in_progress: "◐", done: "☑", partial: "◑", blocked: "⚠", failed: "✗", stopped: "⛔", skipped: "–" };
+function renderChecklist(todos) {
+  $("checklist").innerHTML = (todos || []).map((t) =>
+    `<div class="ck ${esc(t.status)}">${TODO_MARK[t.status] || "?"} <span class="cap ${esc(t.capability)}">${esc(t.capability)}</span> ${esc(t.title)}` +
+    `${t.core ? ' <span class="badge info">核心</span>' : ""}${t.status === "in_progress" ? ' <span class="spin"></span>' : ""}</div>`).join("");
+}
+
+function onTraceItem(item) {
+  if (item.type === "span") {
+    if (item.phase === "start") {
+      card("span", `▸ ${esc(item.name)}${item.stage ? ` <span class="muted">${esc(item.stage)}</span>` : ""}`);
+    } else {
+      card("span", `◂ ${esc(item.name)} <span class="muted">${item.latency_ms ?? "?"} ms</span>`);
+    }
+    return;
+  }
+  if (item.type === "event") {
+    const p = item.payload || {};
+    if (item.event_type === "plan_created") {
+      card("plan", `<div class="head"><b>计划</b><span class="muted">${esc(p.mode)}</span></div>` +
+        (p.todos || []).map((c) => `<span class="cap ${esc(c)}">${esc(c)}</span>`).join(" "));
+    } else if (item.event_type === "agent_handoff") {
+      card("step", `<div class="head">▶ 第 ${esc(p.step)} 步：<span class="cap ${esc(p.capability)}">${esc(p.capability)}</span> ${esc(NAMES[p.capability] || "")}</div>`);
+    } else if (item.event_type === "reflection_summary") {
+      const remain = (p.remaining || []).join("、");
+      card("plan", `<div class="head"><b>复盘</b><span class="badge info">${esc(p.decision)}</span></div>` +
+        (remain ? `<div class="muted">剩余：${esc(remain)}</div>` : ""));
+    } else if (item.event_type === "model_request") {
+      card("span", `模型调用 · ${esc(p.purpose)} <span class="muted">${esc((p.prompt_sha256 || "").slice(0, 8))}</span>`);
+    } else if (item.event_type === "model_response") {
+      card("span", `模型返回 · ${esc(p.purpose)} <span class="muted">${esc(p.model || "")} · ${esc(p.input_tokens ?? 0)}+${esc(p.output_tokens ?? 0)} tok · ${Math.round(p.latency_s ?? 0)}s</span>`);
+    } else if (item.event_type === "tool_call" || item.event_type === "tool_retry" || item.event_type === "tool_result") {
+      const cls = item.event_type === "tool_result" && p.status === "failed" ? "error" : "span";
+      card(cls, `工具 · ${esc(p.tool)} <span class="muted">第 ${esc(p.attempt)} 次 · ${esc(p.status || item.event_type)}${p.error ? " · " + esc(p.error) : ""}${p.latency_ms ? " · " + esc(p.latency_ms) + " ms" : ""}${p.backoff_s ? " · 退避 " + esc(p.backoff_s) + "s" : ""}</span>`);
+    } else if (item.event_type === "clarification_requested") {
+      card("plan", `<b>向用户追问</b> <span class="muted">${esc((p.missing_fields || []).join("、"))}</span>`);
+    } else if (item.event_type === "todo_updated") {
+      renderChecklist(p.todos);
+    } else if (item.event_type === "step_finished") {
+      // converted to a "step" item; nothing extra here
+    } else {
+      card("span", `${esc(item.event_type)} ${item.stage ? `<span class="muted">${esc(item.stage)}</span>` : ""}`);
+    }
+    return;
+  }
+  if (item.type === "step") {
+    const signals = (item.signals || []).map((s) => `<span class="badge info">${esc(s)}</span>`).join(" ");
+    card("step", `<div class="head"><span class="cap ${esc(item.capability)}">${esc(item.capability)}</span>
+      <b>${esc(NAMES[item.capability] || "")}</b>${statusBadge(item.status)}${safetyBadge(item.safety_level)}
+      ${item.sub_function ? `<span class="path">${esc(item.sub_function)}</span>` : ""}</div>
+      <div>${signals}</div>`);
+    return;
+  }
+  if (item.type === "final") {
+    renderFinal(item);
+    return;
+  }
+  if (item.type === "error") {
+    card("error", `<b>出错</b> ${esc(item.message)}`);
+    return;
+  }
+  if (item.type === "done") {
+    setBusy(false);
+    card("span", `✓ 本轮结束 · ${Math.round((Date.now() - state.startedAt) / 1000)}s`);
+  }
+}
+
+function renderFinal(final) {
+  const product = final.product || {};
+  renderAssistant(product, final.clarification || product.clarification);
+  const data = product.data || {};
+  const steps = data.steps || [];
+  // Direct capability runs have no orchestrator steps: show the capability result itself.
+  const direct = steps.length ? [] : [{
+    capability: (product.sub_function || "").split(".")[0] || "?",
+    status: product.status,
+    safety_level: product.safety_level,
+    sub_function: product.sub_function,
+    signals: [],
+    data: data,
+    explanation: "",
+  }];
+  const tiles = [...steps, ...direct].map((s, i) => {
+    const signals = (s.signals || []).map((x) => `<span class="badge info">${esc(x)}</span>`).join(" ");
+    return `<div class="tl step"><div class="head">
+        <span class="muted">${i + 1}</span>
+        <span class="cap ${esc(s.capability)}">${esc(s.capability)}</span>
+        <b>${esc(NAMES[s.capability] || "")}</b>
+        ${statusBadge(s.status)}${safetyBadge(s.safety_level)}
+        ${s.sub_function ? `<span class="path">${esc(s.sub_function)}</span>` : ""}
+      </div><div>${signals}</div>
+      ${details("这一步的数据", s.data)}
+      ${s.explanation ? `<div class="muted">${esc(s.explanation.slice(0, 160))}${s.explanation.length > 160 ? "…" : ""}</div>` : ""}
+    </div>`;
+  }).join("");
+  card("final", `<div class="head"><b>本轮结果</b>${statusBadge(product.status)}${safetyBadge(product.safety_level)}
+      ${product.sub_function ? `<span class="path">${esc(product.sub_function)}</span>` : ""}
+      <span class="muted">${esc(final.agent_status)} · ${esc(final.latency_ms)} ms ·
+      ${esc((final.usage || {}).input_tokens ?? 0)}+${esc((final.usage || {}).output_tokens ?? 0)} tok ·
+      工具 ${esc((final.tool_stats || {}).calls ?? 0)} 次 / 重试 ${esc((final.tool_stats || {}).retries ?? 0)} 次</span></div>
+    ${data.todos && data.todos.length ? `<div class="muted">计划</div>${todoList(data.todos)}` : ""}
+    ${tiles}
+    ${(data.notes || []).length ? `<div class="muted">备注：${esc((data.notes || []).join("；"))}</div>` : ""}
+    ${details("原始结果 JSON（structured_output）", product)}
+    ${(final.issues || []).length ? details("issues", final.issues) : ""}`);
+}
+
+// ---- transport ----
+function setBusy(busy) {
+  state.busy = busy;
+  $("send").disabled = busy;
+  $("send").innerHTML = busy ? `<span class="spin"></span> 运行中` : "发送";
+  $("traceHint").textContent = busy ? "运行中…" : "";
+}
+
+async function health() {
+  try {
+    const res = await fetch("/api/health");
+    const data = await res.json();
+    $("conn").className = "dot ok";
+    $("connText").textContent = (data.has_key ? "服务正常" : "缺少 TOKENLINK_API_KEY") +
+      (data.tool_attempts ? ` · 工具重试 ${data.tool_attempts} 次 / 每轮 ${data.max_tool_calls} 次` : "");
+    const select = $("capability");
+    select.innerHTML = `<option value="">自动（主干）</option>` +
+      (data.capabilities || []).map((c) => {
+        NAMES[c.code] = c.name;
+        return `<option value="${esc(c.capability_id)}">${esc(c.code)} · ${esc(c.name)}</option>`;
+      }).join("");
+  } catch {
+    $("conn").className = "dot bad";
+    $("connText").textContent = "服务未连接";
+  }
+}
+
+function readFile(file) {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(String(reader.result).split(",")[1] || "");
+    reader.onerror = reject;
+    reader.readAsDataURL(file);
+  });
+}
+
+async function send() {
+  if (state.busy) return;
+  const text = $("input").value.trim();
+  if (!text && !state.images.length) return;
+  const images = [];
+  for (const item of state.images) images.push({ mime: item.mime, data_base64: item.data });
+  $("input").value = "";
+  $("thumbs").innerHTML = "";
+  state.images = [];
+  addUser(text, images.length);
+  traceEl.innerHTML = "";
+  renderChecklist([]);
+  setBusy(true);
+  state.startedAt = Date.now();
+  card("span", "▸ 发送请求");
+  try {
+    const res = await fetch("/api/chat", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        session_id: state.sessionId,
+        text,
+        images,
+        capability_id: $("capability").value || null,
+        today: $("today").value.trim() || null,
+        seed_ledger: $("seedLedger").checked,
+      }),
+    });
+    const data = await res.json();
+    if (!res.ok) {
+      card("error", `<b>请求失败</b> ${esc(data.error || res.status)}`);
+      setBusy(false);
+      return;
+    }
+    listen(data.request_id);
+  } catch (err) {
+    card("error", `<b>网络错误</b> ${esc(err)}`);
+    setBusy(false);
+  }
+}
+
+function listen(requestId) {
+  if (state.source) state.source.close();
+  const source = new EventSource(`/api/events/${requestId}`);
+  state.source = source;
+  source.onmessage = (event) => {
+    let item;
+    try { item = JSON.parse(event.data); } catch { return; }
+    onTraceItem(item);
+    if (item.type === "done" || item.type === "error") {
+      if (item.type === "error") setBusy(false);
+      source.close();
+      state.source = null;
+    }
+  };
+  source.onerror = () => {
+    if (state.source === source) {
+      source.close();
+      state.source = null;
+      if (state.busy) {
+        card("error", "事件流中断（服务是否还在运行？）");
+        setBusy(false);
+      }
+    }
+  };
+}
+
+// ---- wiring ----
+$("send").addEventListener("click", send);
+$("input").addEventListener("keydown", (event) => {
+  if (event.key === "Enter" && !event.shiftKey) {
+    event.preventDefault();
+    send();
+  }
+});
+$("attach").addEventListener("click", () => $("file").click());
+$("file").addEventListener("change", async (event) => {
+  for (const file of event.target.files) {
+    const data = await readFile(file);
+    const mime = file.type || "image/png";
+    state.images.push({ mime, data, name: file.name });
+    const img = document.createElement("img");
+    img.src = `data:${mime};base64,${data}`;
+    img.title = file.name;
+    img.addEventListener("click", () => {
+      state.images = state.images.filter((item) => item.data !== data);
+      img.remove();
+    });
+    $("thumbs").appendChild(img);
+  }
+  event.target.value = "";
+});
+$("newSession").addEventListener("click", async () => {
+  if (state.source) { state.source.close(); state.source = null; }
+  await fetch("/api/reset", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ session_id: state.sessionId }),
+  }).catch(() => {});
+  state.sessionId = newSessionId();
+  chatEl.innerHTML = "";
+  traceEl.innerHTML = "";
+  renderChecklist([]);
+  setBusy(false);
+  addSystem("新会话：" + state.sessionId);
+});
+$("chips").innerHTML = CHIPS.map((text) => `<span class="chip">${esc(text)}</span>`).join("");
+$("chips").addEventListener("click", (event) => {
+  const chip = event.target.closest(".chip");
+  if (!chip) return;
+  $("input").value = chip.textContent;
+  $("input").focus();
+});
+
+health();
+addSystem("会话：" + state.sessionId + "（刷新页面会新建会话，点右上角可清空状态）");
+</script>
+</body>
+</html>

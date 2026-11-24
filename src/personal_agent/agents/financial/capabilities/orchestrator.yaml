@@ -1,0 +1,84 @@
+capability_id: financial.orchestrator
+owner_agent: financial
+owner: XszNeverSleep
+status: active
+version: "0.1"
+description: >
+  金融 Agent 主干（默认入口，capability_id 为空时使用）：LangGraph 实现 Plan & Execute + ReAct。先把用户指令拆成
+  todo list（单能力指令只排一步，复杂能力按 C1–C9、C11 的参考编排），逐步调用 F1–F7 原子能力；能力之间的数据由
+  Python 确定性传递（financial_state / ledger / risk_assessment / valuation_label）；出现不可行、应急金不足、
+  数据缺失、部分缺信息等信号时由复盘步决定继续 / 改计划 / 结束；安全闸（L3）直达用户并停止后续步骤；需要用户补充时
+  保存断点，下一轮续跑。多步结果前加一段经校验的总结论。可选接入 LangFuse 追踪（只上报 id / 计数 / 标签）。
+input_modalities: [text, image]
+input_schema:
+  type: object
+  properties:
+    goal:
+      type: string
+      description: Raw user request.
+    orchestrator_state:
+      type: object
+      description: Prior-turn backbone state (todos + shared capability context); read from data.state.
+    today:
+      type: string
+      description: ISO date override passed to every capability.
+    ledger:
+      type: object
+      description: Optional F1 ledger seeded into the shared context.
+    risk_assessment:
+      type: object
+      description: Optional F5 profile assessment seeded into the shared context.
+    profile:
+      type: object
+      description: >
+        Known user numbers from the caller (Steward profile / memory), merged into financial_state:
+        monthly_income, monthly_expense, monthly_debt_payment, liquid_savings, total_assets, total_debt.
+    clarification_answers:
+      type: object
+      description: AgentRequest field; profile keys answering a previous clarification.missing_fields.
+  required: [goal]
+output_schema:
+  type: object
+  required: [status, safety_level, sub_function, data, explanation]
+  properties:
+    status:
+      type: string
+      enum: [success, need_info, safety_confirm, fail]
+    safety_level:
+      type: string
+      enum: [L0, L1, L2, L3]
+    sub_function:
+      type: string
+      description: Executed path, e.g. "F2→F4.1→F3"; "none" for direct replies.
+    data:
+      type: object
+      properties:
+        todos: {type: array, description: "checklist; also streamed as todo_updated events (full snapshot)"}
+        steps: {type: array, description: "per step: capability, status, safety_level, signals, explanation, data"}
+        charts: {type: array, description: "chart data hoisted from steps (bar / line / pie)"}
+        reply_kind: {type: [string, "null"]}
+        state: {type: object}
+        notes: {type: array}
+    explanation:
+      type: string
+    clarification:
+      type: [object, "null"]
+      description: >
+        question for the user; missing_fields lists profile keys a caller may fill before asking.
+        Resume by passing data.state back as constraints.orchestrator_state.
+tools: []
+test_ids:
+  - tests/regression/financial/test_financial_agent.py::test_single_step_returns_capability_result
+  - tests/regression/financial/test_financial_agent.py::test_multi_step_summary_is_validated
+  - tests/regression/financial/test_financial_agent.py::test_need_info_then_resume
+  - tests/regression/financial/test_financial_agent.py::test_safety_confirm_stops_immediately
+  - tests/regression/financial/test_financial_agent.py::test_failed_step_reflects_and_continues
+  - tests/regression/financial/test_financial_agent.py::test_reflect_revise_replaces_remaining_todos
+  - tests/regression/financial/test_financial_agent.py::test_c2_savings_plan_chains_real_capabilities
+  - tests/regression/financial/test_financial_agent.py::test_c8_market_label_reaches_real_allocation
+  - tests/regression/financial/test_financial_agent.py::test_trace_spans_and_redaction
+  - tests/regression/financial/test_financial_agent.py::test_langfuse_receives_redacted_tree
+  - tests/regression/financial/test_financial_agent.py::test_todo_checklist_is_streamed
+  - tests/regression/financial/test_financial_agent.py::test_atomic_capabilities_run_without_reasoning
+  - tests/regression/financial/test_financial_agent.py::test_steward_profile_and_answers_reach_capabilities
+  - tests/regression/financial/test_financial_agent.py::test_clarify_reports_machine_readable_missing_fields

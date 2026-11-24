@@ -1,0 +1,377 @@
+# F7 标的目录（工程补齐版，待产品确认）。
+# 模型只输出这里的 id；名称、币种、数据源、是否代表指数、是否支持估值都从这里查。
+# 只收录 AKShare 实测能取到日频数据的标的；不在目录里的品种一律回答“不在覆盖范围”。
+# representative: 该国家 / 地区的代表指数（全球、分区排序时每个国家只取它）。
+# valuation: 乐咕乐股 PE/PB 接口的 symbol；没有的标的不支持估值。
+instruments:
+  # ---- 中国内地 ----
+  - id: sse
+    name: 上证指数
+    country: 中国内地
+    region: asia_pacific
+    kind: index
+    currency: 人民币
+    source: {fn: index_zh_daily_sina, symbol: sh000001}
+    aliases: [上证综指, 沪指, 大盘]
+  - id: szse
+    name: 深证成指
+    country: 中国内地
+    region: asia_pacific
+    kind: index
+    currency: 人民币
+    source: {fn: index_zh_daily_sina, symbol: sz399001}
+    aliases: [深成指]
+  - id: csi300
+    name: 沪深 300
+    country: 中国内地
+    region: asia_pacific
+    kind: index
+    currency: 人民币
+    source: {fn: index_zh_daily_sina, symbol: sh000300}
+    aliases: [沪深300, "300"]
+    representative: true
+    valuation: 沪深300
+  - id: sse50
+    name: 上证 50
+    country: 中国内地
+    region: asia_pacific
+    kind: index
+    currency: 人民币
+    source: {fn: index_zh_daily_sina, symbol: sh000016}
+    aliases: [上证50]
+    valuation: 上证50
+  - id: sse180
+    name: 上证 180
+    country: 中国内地
+    region: asia_pacific
+    kind: index
+    currency: 人民币
+    source: {fn: index_zh_daily_sina, symbol: sh000010}
+    aliases: [上证180]
+    valuation: 上证180
+  - id: csi500
+    name: 中证 500
+    country: 中国内地
+    region: asia_pacific
+    kind: index
+    currency: 人民币
+    source: {fn: index_zh_daily_sina, symbol: sh000905}
+    aliases: [中证500]
+    valuation: 中证500
+  - id: csi1000
+    name: 中证 1000
+    country: 中国内地
+    region: asia_pacific
+    kind: index
+    currency: 人民币
+    source: {fn: index_zh_daily_sina, symbol: sh000852}
+    aliases: [中证1000]
+    valuation: 中证1000
+  - id: chinext
+    name: 创业板指
+    country: 中国内地
+    region: asia_pacific
+    kind: index
+    currency: 人民币
+    source: {fn: index_zh_daily_sina, symbol: sz399006}
+    aliases: [创业板指数]
+  - id: chinext50
+    name: 创业板 50
+    country: 中国内地
+    region: asia_pacific
+    kind: index
+    currency: 人民币
+    source: {fn: index_zh_daily_sina, symbol: sz399673}
+    aliases: [创业板50]
+    valuation: 创业板50
+  - id: star50
+    name: 科创 50
+    country: 中国内地
+    region: asia_pacific
+    kind: index
+    currency: 人民币
+    source: {fn: index_zh_daily_sina, symbol: sh000688}
+    aliases: [科创50]
+  # ---- 中国香港 / 中国台湾 ----
+  - id: hsi
+    name: 恒生指数
+    country: 中国香港
+    region: asia_pacific
+    kind: index
+    currency: 港元
+    source: {fn: index_hk_daily_sina, symbol: HSI}
+    aliases: [恒指, 港股]
+    representative: true
+  - id: hstech
+    name: 恒生科技指数
+    country: 中国香港
+    region: asia_pacific
+    kind: index
+    currency: 港元
+    source: {fn: index_hk_daily_sina, symbol: HSTECH}
+    aliases: [恒生科技]
+  - id: hscei
+    name: 恒生中国企业指数
+    country: 中国香港
+    region: asia_pacific
+    kind: index
+    currency: 港元
+    source: {fn: index_hk_daily_sina, symbol: HSCEI}
+    aliases: [国企指数]
+  - id: twii
+    name: 台湾加权指数
+    country: 中国台湾
+    region: asia_pacific
+    kind: index
+    currency: 新台币
+    source: {fn: index_global_hist_sina, symbol: 中国台湾加权指数}
+    aliases: [台股]
+    representative: true
+  # ---- 亚太其他 ----
+  - id: n225
+    name: 日经 225
+    country: 日本
+    region: asia_pacific
+    kind: index
+    currency: 日元
+    source: {fn: index_global_hist_sina, symbol: 日经225指数}
+    aliases: [日经, 日经225]
+    representative: true
+  - id: kospi
+    name: KOSPI
+    country: 韩国
+    region: asia_pacific
+    kind: index
+    currency: 韩元
+    source: {fn: index_global_hist_sina, symbol: 首尔综合指数}
+    aliases: [韩国综合指数, 首尔综指]
+    representative: true
+  - id: sensex
+    name: 印度 SENSEX
+    country: 印度
+    region: asia_pacific
+    kind: index
+    currency: 印度卢比
+    source: {fn: index_global_hist_sina, symbol: 印度孟买SENSEX指数}
+    aliases: [孟买指数, Sensex]
+    representative: true
+  - id: jci
+    name: 雅加达综合指数
+    country: 印度尼西亚
+    region: asia_pacific
+    kind: index
+    currency: 印尼盾
+    source: {fn: index_global_hist_sina, symbol: 印度尼西亚雅加达综合指数}
+    aliases: [印尼股市]
+    representative: true
+  - id: asx200
+    name: 澳洲 ASX 200
+    country: 澳大利亚
+    region: asia_pacific
+    kind: index
+    currency: 澳元
+    source: {fn: index_global_hist_sina, symbol: 澳大利亚标准普尔200指数}
+    aliases: [ASX200, 澳股]
+    representative: true
+  - id: nz50
+    name: 新西兰 NZX 50
+    country: 新西兰
+    region: asia_pacific
+    kind: index
+    currency: 新西兰元
+    source: {fn: index_global_hist_sina, symbol: 新西兰NZSE 50指数}
+    aliases: [新西兰50]
+    representative: true
+  # ---- 欧洲 ----
+  - id: dax
+    name: 德国 DAX
+    country: 德国
+    region: europe
+    kind: index
+    currency: 欧元
+    source: {fn: index_global_hist_sina, symbol: 德国DAX 30种股价指数}
+    aliases: [DAX]
+    representative: true
+  - id: cac40
+    name: 法国 CAC 40
+    country: 法国
+    region: europe
+    kind: index
+    currency: 欧元
+    source: {fn: index_global_hist_sina, symbol: 法CAC40指数}
+    aliases: [CAC40]
+    representative: true
+  - id: ftse100
+    name: 英国富时 100
+    country: 英国
+    region: europe
+    kind: index
+    currency: 英镑
+    source: {fn: index_global_hist_sina, symbol: 英国富时100指数}
+    aliases: [富时100, FTSE100]
+    representative: true
+  - id: ftsemib
+    name: 意大利 FTSE MIB
+    country: 意大利
+    region: europe
+    kind: index
+    currency: 欧元
+    source: {fn: index_global_hist_sina, symbol: 富时意大利MIB指数}
+    aliases: [富时MIB]
+    representative: true
+  - id: ibex35
+    name: 西班牙 IBEX 35
+    country: 西班牙
+    region: europe
+    kind: index
+    currency: 欧元
+    source: {fn: index_global_hist_sina, symbol: 西班牙IBEX指数}
+    aliases: [IBEX]
+    representative: true
+  - id: aex
+    name: 荷兰 AEX
+    country: 荷兰
+    region: europe
+    kind: index
+    currency: 欧元
+    source: {fn: index_global_hist_sina, symbol: 荷兰AEX综合指数}
+    aliases: [AEX]
+    representative: true
+  - id: smi
+    name: 瑞士 SMI
+    country: 瑞士
+    region: europe
+    kind: index
+    currency: 瑞士法郎
+    source: {fn: index_global_hist_sina, symbol: 瑞士股票指数}
+    aliases: [瑞士股指]
+    representative: true
+  - id: sx5e
+    name: 欧洲斯托克 50
+    country: 欧元区
+    region: europe
+    kind: index
+    currency: 欧元
+    source: {fn: index_global_hist_sina, symbol: 欧洲Stoxx50指数}
+    aliases: [Euro Stoxx 50, 斯托克50]
+  # ---- 美洲 ----
+  - id: spx
+    name: 标普 500
+    country: 美国
+    region: americas
+    kind: index
+    currency: 美元
+    source: {fn: index_us_daily_sina, symbol: .INX}
+    aliases: [标普500, S&P 500, 美股]
+    representative: true
+  - id: ixic
+    name: 纳斯达克综合指数
+    country: 美国
+    region: americas
+    kind: index
+    currency: 美元
+    source: {fn: index_us_daily_sina, symbol: .IXIC}
+    aliases: [纳斯达克, 纳指]
+  - id: dji
+    name: 道琼斯工业平均指数
+    country: 美国
+    region: americas
+    kind: index
+    currency: 美元
+    source: {fn: index_us_daily_sina, symbol: .DJI}
+    aliases: [道琼斯, 道指]
+  - id: tsx
+    name: 加拿大 S&P/TSX 综合指数
+    country: 加拿大
+    region: americas
+    kind: index
+    currency: 加元
+    source: {fn: index_global_hist_sina, symbol: 加拿大S&P/TSX综合指数}
+    aliases: [多伦多综合指数]
+    representative: true
+  - id: ibov
+    name: 巴西 IBOVESPA
+    country: 巴西
+    region: americas
+    kind: index
+    currency: 雷亚尔
+    source: {fn: index_global_hist_sina, symbol: 巴西BOVESPA股票指数}
+    aliases: [圣保罗指数, BOVESPA]
+    representative: true
+  - id: mxx
+    name: 墨西哥 IPC
+    country: 墨西哥
+    region: americas
+    kind: index
+    currency: 墨西哥比索
+    source: {fn: index_global_hist_sina, symbol: 墨西哥BOLSA指数}
+    aliases: [墨西哥BOLSA]
+    representative: true
+  # ---- 非洲 ----
+  - id: egx30
+    name: 埃及 EGX 30
+    country: 埃及
+    region: africa
+    kind: index
+    currency: 埃及镑
+    source: {fn: index_global_hist_sina, symbol: 埃及CASE 30指数}
+    aliases: [埃及CASE30]
+    representative: true
+  # ---- 黄金 ----
+  - id: gold_sge
+    name: 黄金（上海金交所 Au99.99）
+    country: 中国内地
+    region: asia_pacific
+    kind: gold
+    currency: 人民币/克
+    source: {fn: spot_hist_sge, symbol: Au99.99}
+    aliases: [黄金, 金价, 国内金价]
+  - id: gold_london
+    name: 伦敦金
+    country: 全球
+    region: global
+    kind: gold
+    currency: 美元/盎司
+    source: {fn: futures_foreign_hist_sina, symbol: XAU}
+    aliases: [国际金价, 现货黄金]
+  # ---- 汇率（外汇局人民币中间价）----
+  - id: usdcny
+    name: 美元兑人民币（中间价）
+    country: 中国内地
+    region: asia_pacific
+    kind: fx
+    currency: 人民币/美元
+    source: {fn: fx_central_parity_safe, symbol: 美元, scale: 0.01}
+    aliases: [美元汇率, 人民币汇率]
+  - id: eurcny
+    name: 欧元兑人民币（中间价）
+    country: 中国内地
+    region: asia_pacific
+    kind: fx
+    currency: 人民币/欧元
+    source: {fn: fx_central_parity_safe, symbol: 欧元, scale: 0.01}
+    aliases: [欧元汇率]
+  - id: jpycny
+    name: 100 日元兑人民币（中间价）
+    country: 中国内地
+    region: asia_pacific
+    kind: fx
+    currency: 人民币/100 日元
+    source: {fn: fx_central_parity_safe, symbol: 日元}
+    aliases: [日元汇率]
+  - id: hkdcny
+    name: 港元兑人民币（中间价）
+    country: 中国内地
+    region: asia_pacific
+    kind: fx
+    currency: 人民币/港元
+    source: {fn: fx_central_parity_safe, symbol: 港元, scale: 0.01}
+    aliases: [港币汇率]
+  - id: gbpcny
+    name: 英镑兑人民币（中间价）
+    country: 中国内地
+    region: asia_pacific
+    kind: fx
+    currency: 人民币/英镑
+    source: {fn: fx_central_parity_safe, symbol: 英镑, scale: 0.01}
+    aliases: [英镑汇率]

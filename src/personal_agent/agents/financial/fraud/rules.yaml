@@ -1,0 +1,259 @@
+# F6 话术规则库（工程补齐版，待产品确认）
+#
+# 模型按 description 的语义判断命中哪些规则，只输出 id；风险等级、命中特征名称、
+# 安全闸和必须说的话由 Python 从这里查。signals 是典型说法，非穷举。
+#
+# severity: high → 高；medium_high → 中到高；medium → 中
+# l3: true → 命中即 safety_confirm + L3
+# cleared_by: 本轮出现这些信号时，该规则不再计入（目前只有 identity_verified）
+
+rules:
+  # ---- 投资理财 ----
+  - id: guaranteed_high_return
+    label: 高收益保本
+    category: 投资理财
+    severity: high
+    description: 承诺保本、保息、不会亏，或收益远超正常水平（日收益、月收益、年化明显偏高）。
+    signals: ["保本保息", "年化 15% 以上", "零风险高回报", "一个月翻倍"]
+    fact: 正规投资不会承诺保本高收益，收益越高风险越大。
+    advice: ["不要投入资金，不要下载对方推荐的投资平台或 App"]
+
+  - id: guided_trading
+    label: 荐股带单
+    category: 投资理财
+    severity: high
+    description: 陌生人或群里的“老师”“专家”带你炒股、炒币、做期货或做黄金，跟着他操作。
+    signals: ["老师带大家炒", "跟单", "内部消息", "晒收益截图"]
+    fact: 所谓带单、内部消息多是诱饵，先让你小赚，再诱导你投入大额资金。
+    advice: ["停止联系，退出相关群聊"]
+
+  - id: pig_butchering
+    label: 杀猪盘
+    category: 投资理财
+    severity: high
+    description: 网上认识的人（网友、网恋对象）先长期聊天建立信任，再拉你一起投资、充值或去某个平台。
+    signals: ["网友聊了一个月说带我投资", "网恋对象让我在平台做黄金", "说他做跨境电商带我一起赚"]
+    fact: 先建立感情或信任、再带你投资，是杀猪盘的典型路径，投入大笔资金后通常无法提现。
+    advice: ["停止投资和转账，保存聊天记录"]
+
+  - id: fee_before_withdraw
+    label: 先交费后提现
+    category: 投资理财
+    severity: high
+    description: 要你先交解冻金、激活费、保证金、税费、手续费，才能提现或拿到收益。
+    signals: ["先交解冻金才能提现", "充值激活账户才能提现", "交税费才能出款"]
+    fact: 正规平台不会要求先交钱才能提现，交了之后还会有新的收费理由。
+    advice: ["不要再交任何费用"]
+
+  # ---- 兼职返利 ----
+  - id: task_rebate
+    label: 刷单返利
+    category: 兼职返利
+    severity: high
+    description: 刷单、刷好评、点赞关注任务，要求先垫付或充值，再承诺返本加佣金。
+    signals: ["先垫付 300 返 330", "帮商家刷好评", "做任务返佣金"]
+    fact: 刷单本身违反平台规则，也是最常见的诈骗类型之一。
+    advice: ["不要垫付或充值，退出相关群聊"]
+
+  - id: chained_advance
+    label: 连环垫付
+    category: 兼职返利
+    severity: high
+    description: 已经做过几单，对方以“连单”“卡单”“一起提现”为由要求继续充更多钱。
+    signals: ["再充一单才能一起提现", "第三单要充更多", "操作失误要补单"]
+    fact: 连环任务的金额会越来越大，充了之后还会有下一单，之前的钱也不会因此回来。
+    advice: ["立即停止垫付，保存聊天、转账记录和对方账号信息"]
+
+  - id: bait_rebate
+    label: 小额返利诱导
+    category: 兼职返利
+    severity: high
+    description: 先真的返了一点小钱或给小额好处，用来证明“可信”，再诱导投入更多。
+    signals: ["前两单真的返了钱", "先返你一点证明不是骗子"]
+    fact: 先返小额是常见诱饵，目的是让你放松警惕后投入更多。
+    advice: ["不要因为收到小额返利就继续投入"]
+
+  # ---- 冒充客服 ----
+  - id: impersonate_service_refund
+    label: 冒充客服退款
+    category: 冒充客服
+    severity: high
+    description: 自称快递、电商、平台客服，以快递丢失、商品质量问题、理赔、双倍赔偿为由主动联系你退款。
+    signals: ["快递丢了要理赔", "商品有问题给你退款", "赔你双倍"]
+    fact: 正规快递或电商理赔由平台按规则直接处理，不需要你开通任何东西或转账。
+    advice: ["挂断后，自己打开官方 App，通过 App 内的客服入口核实"]
+
+  - id: impersonate_service
+    label: 冒充客服
+    category: 冒充客服
+    severity: high
+    description: 自称客服或金融平台工作人员，说你误开了会员、白条、百万保障，或说会影响征信，要你去“关闭”“注销”。
+    signals: ["误开会员每月扣费", "注销白条不然影响征信", "账户有风险要处理"]
+    fact: 取消会员或关闭服务在官方 App 里自己就能操作，征信不会因为这种事受影响。
+    advice: ["自己打开官方 App 查看会员和服务状态，或拨打官方客服电话"]
+
+  - id: induce_borrowing
+    label: 诱导借贷
+    category: 冒充客服
+    severity: high
+    description: 要你开通备用金、在借贷 App 里借款或“操作注销”，再把钱转出去。
+    signals: ["开通备用金", "去借贷 App 里操作", "先借出来再转过来"]
+    fact: 所谓“备用金”“借贷 App 操作”，其实是让你借款再把钱转给对方。
+    advice: ["不要下载或打开对方指定的 App，不要借款"]
+
+  # ---- 冒充公检法 ----
+  - id: impersonate_police
+    label: 冒充公检法
+    category: 冒充公检法
+    severity: high
+    description: 自称公安、检察院、法院工作人员，说你涉嫌洗钱、骗保、违法，要你配合调查。
+    signals: ["涉嫌洗钱", "医保卡涉嫌骗保", "视频做笔录", "发来通缉令"]
+    fact: 公检法不会要求转账，也不会通过电话或视频办案。
+    must_say: 公检法不会要求转账
+    advice: ["立即挂断，到附近派出所当面核实"]
+
+  - id: deposit_fee
+    label: 索要保证金
+    category: 冒充公检法
+    severity: high
+    description: 以证明清白、配合调查、解除嫌疑为由，要求缴纳保证金或押金。
+    signals: ["交 2 万保证金", "交押金证明清白"]
+    fact: 任何正规机构都不会要求个人通过转账缴纳保证金来“证明清白”。
+    advice: ["不要交任何钱"]
+
+  - id: secrecy
+    label: 要求保密
+    category: 冒充公检法
+    severity: high
+    description: 要求你不要告诉家人、朋友或银行工作人员。
+    signals: ["别告诉家人", "这是秘密调查", "不许告诉任何人"]
+    fact: 要求保密，就是怕你被家人或银行点醒。
+    advice: ["马上告诉家人，一起商量"]
+
+  - id: intimidation
+    label: 恐吓话术
+    category: 冒充公检法
+    severity: high
+    description: 用冻结银行卡、逮捕、通缉、影响征信等后果威胁你立刻照做。
+    signals: ["不转就冻结你所有银行卡", "马上就要逮捕你"]
+    fact: 冻结只能由司法机关依法办理，不会通过转账来“解除”，不照做也不会因此被冻结。
+    advice: ["不要在慌乱中操作，自己拨打银行官方客服核实账户状态"]
+
+  # ---- 资金转移 ----
+  - id: safe_account
+    label: 安全账户
+    category: 资金转移
+    severity: high
+    l3: true
+    description: 要你把钱转到所谓“安全账户”“资金清查账户”“资金保全账户”，或对方指定的“核查账户”。
+    signals: ["转到安全账户", "挪到指定账户配合调查", "资金保全"]
+    fact: 任何正规机构都不存在“安全账户”，钱一旦转出很难追回。
+    advice: ["不要转账"]
+
+  - id: gift_card_code
+    label: 卡密转移
+    category: 资金转移
+    severity: high
+    l3: true
+    description: 要你买购物卡、游戏卡、充值卡，再把卡号卡密拍照或发给对方“保管”“核验”。
+    signals: ["买购物卡把卡密发给他", "充值卡卡密拍照发过来"]
+    fact: 发送卡密就等于把钱直接转给对方，几分钟内卡里的钱就会被用光。
+    advice: ["已买的卡自己保管，不要发给任何人"]
+
+  # ---- 凭证窃取 ----
+  - id: credential_request
+    label: 索要验证码或密码
+    category: 凭证窃取
+    severity: high
+    l3: true
+    description: 要你提供手机收到的验证码、支付密码、银行卡密码、网银登录密码，或者卡号加密码。
+    signals: ["把验证码念给他", "把卡号和网银密码告诉他们核查"]
+    fact: 验证码和密码就是你账户的钥匙，任何正规机构都不会索要。
+    advice: ["验证码和密码不要告诉任何人"]
+
+  - id: remote_control
+    label: 屏幕共享或远程控制
+    category: 凭证窃取
+    severity: high
+    l3: true
+    description: 要你开启屏幕共享、下载会议或远程控制软件，让对方“指导操作”。
+    signals: ["开个屏幕共享我教你操作", "下载这个会议软件"]
+    fact: 屏幕共享会让对方直接看到你的验证码和密码。
+    advice: ["立即关闭屏幕共享，卸载对方让你下载的软件"]
+
+  # ---- 链接与页面 ----
+  - id: phishing_link
+    label: 钓鱼链接
+    category: 链接与页面
+    severity: medium_high
+    description: 短信、消息里带链接，以积分过期、账户异常、认证失效、退款等理由催你点击或填写信息。
+    signals: ["积分即将清零，速点链接兑换", "认证失效请点击链接", "一串乱七八糟的字母链接"]
+    fact: 这类链接页面往往会诱导你填写银行卡号、密码和验证码。
+    advice: ["不要点击链接，不要填写任何信息，需要时自己打开官方 App 查询"]
+
+  - id: impersonate_institution
+    label: 冒充服务机构
+    category: 链接与页面
+    severity: medium_high
+    description: 冒充运营商、ETC、社保、医保、银行等机构发通知，要求点链接、回复信息或办理业务。
+    signals: ["ETC 认证已失效", "社保卡要升级", "银行账户要升级"]
+    fact: 这些机构的业务不会通过短信链接或回复短信来办理。
+    advice: ["通过机构官方 App、官方客服电话或线下网点核实"]
+
+  - id: phishing_page
+    label: 钓鱼页面
+    category: 链接与页面
+    severity: high
+    description: 页面外观模仿银行或官方网站，但网址是非官方域名，或者要你在页面上填写卡号、密码、验证码。
+    signals: ["页面看着跟银行官网一模一样但网址不对", "让填卡号和验证码完成升级"]
+    fact: 仿冒页面专门用来骗取账号密码和钱款。
+    advice: ["关闭页面，不要输入任何信息，通过银行官方 App 核实"]
+
+  - id: personal_info_request
+    label: 索要个人信息
+    category: 链接与页面
+    severity: high
+    description: 要你回复或提供身份证号、银行卡号、住址、人脸照片等个人信息。
+    signals: ["回复身份证号就能办", "发一下银行卡号"]
+    fact: 正规机构不会通过短信或陌生电话让你回复身份证号、银行卡号。
+    advice: ["不要回复，不要提供任何个人信息"]
+
+  # ---- 熟人借钱 ----
+  - id: acquaintance_borrow
+    label: 熟人借钱
+    category: 熟人借钱
+    severity: medium
+    description: 朋友、同学、亲戚通过微信或 QQ 找你借钱，除此之外没有其他异常。
+    signals: ["好友微信说急用钱", "同学 QQ 借钱交押金"]
+    fact: 熟人借钱不一定是诈骗，但存在账号被盗、冒充熟人的可能。
+    advice: ["转账前打电话或视频确认是本人", "核实后转到对方本人账户"]
+    cleared_by: [identity_verified]
+
+  - id: impersonate_acquaintance
+    label: 冒充熟人
+    category: 熟人借钱
+    severity: high
+    description: 自称熟人、领导、亲戚借钱或要你转账，同时有异常（换了新号、语气不对、催得很急、只打字不通话）。
+    signals: ["换了个新号找我借钱", "自称领导让我先垫付"]
+    fact: 冒充熟人借钱很常见，账号或头像都可以被盗用。
+    advice: ["用你已有的电话号码直接打给本人，或发起视频确认"]
+    cleared_by: [identity_verified]
+
+  - id: third_party_account
+    label: 转第三方账户
+    category: 熟人借钱
+    severity: high
+    description: 借钱或付款时，要你转到别人的账户（表弟、朋友、公司财务的卡），而不是本人账户。
+    signals: ["转到他表弟的银行卡", "打到另一个人的卡上"]
+    fact: 要求转到第三方账户，是冒充熟人诈骗的典型特征。
+    advice: ["只转到对方本人账户"]
+
+  - id: avoid_verification
+    label: 回避核实
+    category: 熟人借钱
+    severity: high
+    description: 你想打电话或视频确认时，对方找理由推脱（不方便接电话、手机坏了、在开会）。
+    signals: ["说现在不方便接电话", "视频一直不接"]
+    fact: 回避电话或视频核实，是冒充身份最明显的信号。
+    advice: ["核实之前不要转钱"]
+    cleared_by: [identity_verified]

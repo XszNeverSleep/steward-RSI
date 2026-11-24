@@ -1,9 +1,99 @@
 # Agent-declared lifecycle stages. Each stage must map to >=1 regression test.
 # Adjust freely: the loop is owned by this agent, only the declaration is mandatory.
 stages:
-  - {stage_id: financial.parse, description: parse sub-task and inputs (incl. media), test_ids: []}
-  - {stage_id: financial.retrieve, description: fetch data via tools, test_ids: []}
-  - {stage_id: financial.plan, description: domain plan, test_ids: []}
-  - {stage_id: financial.execute, description: tool execution, test_ids: []}
-  - {stage_id: financial.reflect, description: self-check, test_ids: []}
-  - {stage_id: financial.finalize, description: build AgentResult, test_ids: []}
+  - stage_id: financial.parse
+    description: parse sub-task and inputs (incl. media)
+    test_ids:
+      - tests/regression/financial/test_f2_health_diagnosis.py::test_agent_full_diagnosis_success
+      - tests/regression/financial/test_f2_health_diagnosis.py::test_agent_missing_fields_need_info
+      - tests/regression/financial/test_f4_planning_calculator.py::test_agent_savings_success
+      - tests/regression/financial/test_f4_planning_calculator.py::test_agent_structured_inputs_skip_extraction
+      - tests/regression/financial/test_f4_planning_calculator.py::test_agent_screenshot_needs_confirmation
+      - tests/regression/financial/test_f5_risk_allocation.py::test_agent_questionnaire_multi_turn
+      - tests/regression/financial/test_f5_risk_allocation.py::test_agent_structured_input_skips_extraction
+      - tests/regression/financial/test_f1_ledger.py::test_agent_multi_turn_round_trips_ledger
+      - tests/regression/financial/test_f1_ledger.py::test_agent_screenshots_confirm_then_count
+      - tests/regression/financial/test_f3_budget.py::test_agent_need_info_then_followup
+      - tests/regression/financial/test_f3_budget.py::test_agent_structured_input_skips_extraction
+      - tests/regression/financial/test_f6_fraud.py::test_agent_need_info_then_description
+      - tests/regression/financial/test_f6_fraud.py::test_agent_screenshot_flow
+      - tests/regression/financial/test_f7_market.py::test_agent_need_info_then_followup
+      - tests/regression/financial/test_f7_market.py::test_agent_structured_input_skips_extraction
+      - tests/regression/financial/test_financial_agent.py::test_screenshots_go_to_first_media_step_only
+  - stage_id: financial.retrieve
+    description: fetch data via tools
+    test_ids:
+      - tests/regression/financial/test_f2_health_diagnosis.py::test_agent_no_tool_calls
+      - tests/regression/financial/test_f4_planning_calculator.py::test_agent_no_tool_calls
+      - tests/regression/financial/test_f5_risk_allocation.py::test_agent_no_tool_calls_and_rejects_media
+      - tests/regression/financial/test_f1_ledger.py::test_agent_no_tool_calls
+      - tests/regression/financial/test_f3_budget.py::test_agent_no_tool_calls_and_rejects_media
+      - tests/regression/financial/test_f6_fraud.py::test_agent_no_tool_calls
+      - tests/regression/financial/test_f7_market.py::test_agent_cache_fallback_then_refresh
+      - tests/regression/financial/test_f7_market.py::test_agent_all_sources_fail
+      - tests/regression/financial/test_financial_agent.py::test_need_info_then_resume
+  - stage_id: financial.plan
+    description: domain plan
+    test_ids:
+      - tests/regression/financial/test_f2_health_diagnosis.py::test_agent_full_diagnosis_success
+      - tests/regression/financial/test_f2_health_diagnosis.py::test_agent_followup_state_update
+      - tests/regression/financial/test_f4_planning_calculator.py::test_agent_handoff_savings_loan
+      - tests/regression/financial/test_f4_planning_calculator.py::test_agent_prior_planning_state_followup
+      - tests/regression/financial/test_f5_risk_allocation.py::test_completing_questionnaire_scores_and_resumes_allocation
+      - tests/regression/financial/test_f1_ledger.py::test_record_then_query_includes_new_entry
+      - tests/regression/financial/test_f3_budget.py::test_agent_history_budget_reads_ledger
+      - tests/regression/financial/test_f6_fraud.py::test_risk_levels
+      - tests/regression/financial/test_f7_market.py::test_plan_follow_up_inherits_instruments_and_period
+      - tests/regression/financial/test_financial_agent.py::test_unknown_capability_is_retried
+      - tests/regression/financial/test_financial_agent.py::test_direct_reply
+  - stage_id: financial.execute
+    description: tool execution
+    test_ids:
+      - tests/regression/financial/test_f2_health_diagnosis.py::test_metrics_match_training_cases
+      - tests/regression/financial/test_f2_health_diagnosis.py::test_rating_bands
+      - tests/regression/financial/test_f4_planning_calculator.py::test_savings_solve_deposit_matches_training_cases
+      - tests/regression/financial/test_f4_planning_calculator.py::test_equal_payment_and_equal_principal
+      - tests/regression/financial/test_f4_planning_calculator.py::test_life_event_baseline_and_stage_totals
+      - tests/regression/financial/test_f5_risk_allocation.py::test_level_presets
+      - tests/regression/financial/test_f5_risk_allocation.py::test_user_cap_stricter_backs_out_mix
+      - tests/regression/financial/test_f1_ledger.py::test_month_summary_matches_preset_ledger
+      - tests/regression/financial/test_f1_ledger.py::test_partial_confirmation_counts_only_confirmed
+      - tests/regression/financial/test_f3_budget.py::test_rule_10000_matches_reference_items
+      - tests/regression/financial/test_f3_budget.py::test_high_rent_raises_needs_and_cuts_wants
+      - tests/regression/financial/test_f6_fraud.py::test_l3_conditions
+      - tests/regression/financial/test_f6_fraud.py::test_amount_ratios
+      - tests/regression/financial/test_f7_market.py::test_max_drawdown_and_recovery
+      - tests/regression/financial/test_f7_market.py::test_valuation_percentile_uses_ten_years
+      - tests/regression/financial/test_financial_agent.py::test_sub_request_is_scoped
+      - tests/regression/financial/test_financial_agent.py::test_c2_savings_plan_chains_real_capabilities
+  - stage_id: financial.reflect
+    description: self-check
+    test_ids:
+      - tests/regression/financial/test_f2_health_diagnosis.py::test_agent_missing_fields_need_info
+      - tests/regression/financial/test_f2_health_diagnosis.py::test_agent_trade_safety_confirm
+      - tests/regression/financial/test_f4_planning_calculator.py::test_agent_need_info_clarification
+      - tests/regression/financial/test_f4_planning_calculator.py::test_agent_safety_confirm_trade
+      - tests/regression/financial/test_f5_risk_allocation.py::test_agent_trade_request_safety_confirm
+      - tests/regression/financial/test_f5_risk_allocation.py::test_agent_product_request_l2
+      - tests/regression/financial/test_f1_ledger.py::test_agent_need_info_clarification
+      - tests/regression/financial/test_f1_ledger.py::test_agent_safety_confirm
+      - tests/regression/financial/test_f3_budget.py::test_agent_deficit_is_failed
+      - tests/regression/financial/test_f3_budget.py::test_agent_safety_confirm
+      - tests/regression/financial/test_f6_fraud.py::test_agent_safety_confirm
+      - tests/regression/financial/test_f7_market.py::test_agent_advice_is_l2_with_handoff
+      - tests/regression/financial/test_financial_agent.py::test_reflect_revise_replaces_remaining_todos
+      - tests/regression/financial/test_financial_agent.py::test_reflect_finish_skips_remaining
+  - stage_id: financial.finalize
+    description: build AgentResult
+    test_ids:
+      - tests/regression/financial/test_f2_health_diagnosis.py::test_agent_result_schema
+      - tests/regression/financial/test_f2_health_diagnosis.py::test_agent_emits_stage_spans
+      - tests/regression/financial/test_f4_planning_calculator.py::test_agent_result_schema
+      - tests/regression/financial/test_f4_planning_calculator.py::test_agent_emits_stage_spans
+      - tests/regression/financial/test_f5_risk_allocation.py::test_agent_emits_stage_spans_and_redacts_trace
+      - tests/regression/financial/test_f1_ledger.py::test_agent_emits_stage_spans_and_redacts_trace
+      - tests/regression/financial/test_f3_budget.py::test_agent_emits_stage_spans_and_redacts_trace
+      - tests/regression/financial/test_f6_fraud.py::test_agent_emits_stage_spans_and_redacts_trace
+      - tests/regression/financial/test_f7_market.py::test_agent_emits_stage_spans_and_redacts_trace
+      - tests/regression/financial/test_financial_agent.py::test_multi_step_summary_is_validated
+      - tests/regression/financial/test_financial_agent.py::test_safety_confirm_stops_immediately

@@ -1,0 +1,212 @@
+"""Deterministic F7 calculations: windows, returns, drawdowns, recovery, valuation percentiles, charts."""
+
+from __future__ import annotations
+
+from calendar import monthrange
+from datetime import date
+from decimal import ROUND_HALF_UP, Decimal
+from typing import Any, NamedTuple
+
+from personal_agent.agents.financial.market.models import (
+    Chart,
+    DrawdownRow,
+    Instrument,
+    LatestRow,
+    PeriodKind,
+    PeriodSpec,
+    RecoveryRow,
+    ReturnRow,
+    ValuationLabel,
+    ValuationMetric,
+    ValuationRow,
+)
+
+LOW_THRESHOLD = 30.0
+HIGH_THRESHOLD = 70.0
+VALUATION_YEARS = 10
+LINE_CHART_MAX = 5
+
+
+class Bar(NamedTuple):
+    day: date
+    close: float
+    high: float | None
+    low: float | None
+
+
+def round2(value: float) -> float:
+    return float(Decimal(str(value)).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP))
+
+
+def pct(ratio: float) -> float:
+    return round2(ratio * 100)
+
+
+def parse_bars(rows: list[list[Any]]) -> list[Bar]:
+    return [Bar(date.fromisoformat(r[0]), float(r[1]), r[2], r[3]) for r in rows]
+
+
+def minus_months(day: date, months: int) -> date:
+    total = day.year * 12 + day.month - 1 - months
+    year, month = divmod(total, 12)
+    month += 1
+    return date(year, month, min(day.day, monthrange(year, month)[1]))
+
+
+def window(period: PeriodSpec, today: date) -> tuple[date, date]:
+    """(anchor, end): the window starts at the first trading day on or after the anchor."""
+    end = period.end if period.kind == PeriodKind.RANGE and period.end else today
+    if period.kind == PeriodKind.MONTHS:
+        return minus_months(today, period.n or 0), end
+    if period.kind == PeriodKind.YEARS:
+        return minus_months(today, 12 * (period.n or 0)), end
+    if period.kind == PeriodKind.YTD:
+        return date(today.year, 1, 1), end
+    if period.kind in (PeriodKind.SINCE, PeriodKind.RANGE) and period.start:
+        return period.start, end
+    raise ValueError("period is not resolvable")
+
+
+def slice_window(bars: list[Bar], anchor: date, end: date) -> tuple[list[Bar], bool]:
+    """Bars inside the window and whether the series starts after the anchor (not enough history)."""
+    selected = [b for b in bars if anchor <= b.day <= end]
+    truncated = bool(bars) and bars[0].day > anchor
+    return selected, truncated
+
+
+def period_return(inst: Instrument, bars: list[Bar], truncated: bool) -> ReturnRow | None:
+    if len(bars) < 2:
+        return None
+    first, last = bars[0], bars[-1]
+    return ReturnRow(
+        id=inst.id,
+        name=inst.name,
+        country=inst.country,
+        currency=inst.currency,
+        start_date=first.day,
+        end_date=last.day,
+        start_close=first.close,
+        end_close=last.close,
+        return_pct=pct(last.close / first.close - 1),
+        truncated=truncated,
+    )
+
+
+def sort_returns(rows: list[ReturnRow], order: str) -> list[ReturnRow]:
+    return sorted(rows, key=lambda r: r.return_pct, reverse=order != "asc")
+
+
+def max_drawdown(inst: Instrument, bars: list[Bar], truncated: bool) -> DrawdownRow | None:
+    if len(bars) < 2:
+        return None
+    peak = worst_peak = worst_trough = bars[0]
+    worst = 0.0
+    for bar in bars:
+        if bar.close > peak.close:
+            peak = bar
+        drop = bar.close / peak.close - 1
+        if drop < worst:
+            worst, worst_peak, worst_trough = drop, peak, bar
+    return DrawdownRow(
+        id=inst.id,
+        name=inst.name,
+        start_date=bars[0].day,
+        end_date=bars[-1].day,
+        drawdown_pct=pct(-worst),
+        peak_date=worst_peak.day,
+        peak_close=worst_peak.close,
+        trough_date=worst_trough.day,
+        trough_close=worst_trough.close,
+        truncated=truncated,
+    )
+
+
+def recovery(dd: DrawdownRow, latest: Bar) -> RecoveryRow:
+    recovered = latest.close >= dd.peak_close
+    gap = dd.peak_close - dd.trough_close
+    ratio = 1.0 if recovered or gap <= 0 else (latest.close - dd.trough_close) / gap
+    return RecoveryRow(
+        id=dd.id,
+        name=dd.name,
+        latest_date=latest.day,
+        latest_close=latest.close,
+        recovered=recovered,
+        recovery_pct=pct(max(ratio, 0.0)),
+    )
+
+
+def latest_close(inst: Instrument, bars: list[Bar], today: date) -> LatestRow | None:
+    usable = [b for b in bars if b.day <= today]
+    if not usable:
+        return None
+    last = usable[-1]
+    return LatestRow(
+        id=inst.id, name=inst.name, currency=inst.currency, date=last.day, close=last.close, high=last.high, low=last.low
+    )
+
+
+def valuation_label(percentile: float) -> ValuationLabel:
+    if percentile < LOW_THRESHOLD:
+        return ValuationLabel.LOW
+    if percentile <= HIGH_THRESHOLD:
+        return ValuationLabel.MID
+    return ValuationLabel.HIGH
+
+
+def valuation(inst: Instrument, rows: list[list[Any]], metric: ValuationMetric, today: date) -> ValuationRow | None:
+    column = 1 if metric == ValuationMetric.PE else 2
+    points = [(date.fromisoformat(r[0]), float(r[column])) for r in rows if r[column] is not None]
+    points = [p for p in points if p[0] <= today]
+    if not points:
+        return None
+    as_of, current = points[-1]
+    start = minus_months(as_of, 12 * VALUATION_YEARS)
+    history = [v for d, v in points if d >= start]
+    percentile = pct(sum(1 for v in history if v <= current) / len(history))
+    label = valuation_label(percentile)
+    return ValuationRow(
+        id=inst.id,
+        name=inst.name,
+        metric=metric,
+        value=round2(current),
+        percentile=percentile,
+        label=label,
+        label_cn=label.cn,
+        date=as_of,
+        window_start=max(start, points[0][0]),
+        samples=len(history),
+    )
+
+
+def bar_chart(rows: list[ReturnRow]) -> Chart:
+    return Chart(
+        type="bar",
+        title="区间涨跌幅排序",
+        unit="%",
+        items=[
+            {
+                "id": r.id,
+                "label": r.name,
+                "value": r.return_pct,
+                "start_date": r.start_date.isoformat(),
+                "end_date": r.end_date.isoformat(),
+            }
+            for r in rows
+        ],
+    )
+
+
+def line_chart(series: dict[str, tuple[Instrument, list[Bar]]]) -> Chart:
+    return Chart(
+        type="line",
+        title="归一化走势（起点 = 100）",
+        unit="index",
+        series=[
+            {
+                "id": inst.id,
+                "label": inst.name,
+                "points": [[b.day.isoformat(), round2(b.close / bars[0].close * 100)] for b in bars],
+            }
+            for inst, bars in series.values()
+        ],
+    )
