@@ -140,10 +140,27 @@ class Handler(BaseHTTPRequestHandler):
                 )
             )
         if path == "/api/memory":
-            action = str(payload.get("action") or "view")
-            ui_action = {"action": action, "key": payload.get("key"), "value": payload.get("value")}
-            return self._start(Turn(session_id=session_id, ui_action=ui_action))
+            return self._memory(session_id, payload)
         return self._send_json(HTTPStatus.NOT_FOUND, {"error": "not found"})
+
+    def _memory(self, session_id: str, payload: dict[str, Any]) -> None:
+        """Memory view/delete runs through the Steward and answers as plain JSON (no chat turn)."""
+        turn = Turn(
+            session_id=session_id,
+            ui_action={
+                "action": str(payload.get("action") or "view"),
+                "key": payload.get("key"),
+                "value": payload.get("value"),
+            },
+        )
+        try:
+            result = asyncio.run(self.app.runtime.run_turn(turn, lambda item: None))
+        except RuntimeError as exc:
+            return self._send_json(HTTPStatus.CONFLICT, {"error": str(exc)})
+        return self._send_json(
+            HTTPStatus.OK,
+            {"text": result.get("text", ""), "view": (result.get("memory") or {}).get("view") or {}},
+        )
 
     # -- handlers --------------------------------------------------------
 

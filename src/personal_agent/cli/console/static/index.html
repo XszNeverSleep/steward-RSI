@@ -3,145 +3,426 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Steward 测试台</title>
+<title>大内总管 · Steward</title>
 <style>
-  :root { --bg:#0f1115; --panel:#171a21; --line:#262b36; --text:#e6e8ee; --dim:#8b93a7;
-          --accent:#5b8cff; --ok:#3fb950; --warn:#d29922; --bad:#f85149; }
+  :root {
+    --bg: #0b0e14; --bg-soft: #10141c; --panel: #141924; --panel-2: #1a202c;
+    --line: #23293a; --line-soft: #1c2230;
+    --text: #e8eaf0; --dim: #8d96ab; --faint: #5d667a;
+    --accent: #6c8cff; --accent-2: #43d6b5; --warn: #e3b341; --bad: #ff6b6b;
+    --fin: #6c8cff; --hea: #43d6b5; --ste: #b08cff;
+    --radius: 14px; --shadow: 0 10px 30px rgba(0,0,0,.35);
+  }
   * { box-sizing: border-box; }
-  body { margin:0; font:14px/1.55 -apple-system,"PingFang SC","Microsoft YaHei",sans-serif;
-         background:var(--bg); color:var(--text); height:100vh; display:flex; flex-direction:column; }
-  header { display:flex; align-items:center; gap:12px; padding:10px 16px; border-bottom:1px solid var(--line); }
-  header h1 { font-size:15px; margin:0; font-weight:600; }
-  header .dim { color:var(--dim); font-size:12px; }
-  header button { margin-left:auto; }
-  main { flex:1; display:flex; min-height:0; }
-  section.chat { flex:1.15; display:flex; flex-direction:column; min-width:0; border-right:1px solid var(--line); }
-  #messages { flex:1; overflow:auto; padding:16px; display:flex; flex-direction:column; gap:12px; }
-  .msg { max-width:92%; padding:10px 12px; border-radius:10px; white-space:pre-wrap; word-break:break-word; }
-  .msg.user { align-self:flex-end; background:#22304a; }
-  .msg.steward { align-self:flex-start; background:var(--panel); border:1px solid var(--line); }
-  .msg.meta { align-self:flex-start; color:var(--dim); font-size:12px; padding:0 4px; }
-  .badge { display:inline-block; font-size:11px; padding:1px 6px; border-radius:999px; border:1px solid var(--line); color:var(--dim); margin-left:6px; }
-  .badge.L1 { color:#79c0ff; border-color:#1f6feb55; } .badge.L2 { color:var(--warn); border-color:#d2992255; }
-  .badge.L3 { color:var(--bad); border-color:#f8514955; }
-  #ask { display:none; border-top:1px solid var(--line); padding:12px 16px; background:#13161d; }
-  #ask h3 { margin:0 0 8px; font-size:13px; font-weight:600; color:var(--accent); }
-  .q { margin-bottom:10px; }
-  .q .label { margin-bottom:4px; }
-  .opts { display:flex; flex-wrap:wrap; gap:6px; }
-  .opt { background:var(--panel); border:1px solid var(--line); color:var(--text); padding:6px 10px;
-         border-radius:8px; cursor:pointer; font-size:13px; text-align:left; }
-  .opt.sel { border-color:var(--accent); background:#1b2740; }
-  input[type=number], input[type=text] { background:var(--panel); border:1px solid var(--line); color:var(--text);
-         border-radius:8px; padding:6px 8px; width:180px; }
-  form.composer { display:flex; gap:8px; padding:12px 16px; border-top:1px solid var(--line); }
-  textarea { flex:1; resize:none; height:52px; background:var(--panel); color:var(--text);
-             border:1px solid var(--line); border-radius:10px; padding:8px 10px; font:inherit; }
-  button { background:var(--panel); color:var(--text); border:1px solid var(--line); border-radius:8px;
-           padding:7px 12px; cursor:pointer; font:inherit; }
-  button.primary { background:var(--accent); border-color:var(--accent); color:#fff; }
-  button:disabled { opacity:.5; cursor:default; }
-  section.trace { flex:1; display:flex; flex-direction:column; min-width:0; }
-  .trace-head { padding:8px 12px; border-bottom:1px solid var(--line); color:var(--dim); font-size:12px; display:flex; gap:8px; }
-  #trace { flex:1; overflow:auto; padding:10px 12px; font:12px/1.5 ui-monospace,SFMono-Regular,Menlo,monospace; }
-  .span { color:#9ecbff; }
-  .event { color:#c9d1d9; }
-  .event .et { color:var(--dim); }
-  .ok { color:var(--ok); } .warn { color:var(--warn); } .bad { color:var(--bad); }
-  .cardline { margin:8px 0; padding:8px 10px; border:1px dashed var(--line); border-radius:8px; font-size:12px; }
-  .cardline b { color:var(--accent); font-weight:600; }
-  .chip { display:inline-block; margin:2px 4px 2px 0; padding:2px 8px; border-radius:999px;
-          background:#1b2740; border:1px solid #2f4670; font-size:12px; }
-  #memoryPanel { display:none; position:fixed; inset:8% 20%; background:var(--panel); border:1px solid var(--line);
-                 border-radius:12px; padding:16px; overflow:auto; box-shadow:0 20px 60px #000a; z-index:9; }
-  #memoryPanel h2 { margin:0 0 12px; font-size:15px; }
-  .fact { display:flex; gap:8px; align-items:center; padding:6px 0; border-bottom:1px solid var(--line); }
-  .fact .k { color:var(--dim); min-width:110px; }
-  .fact button { padding:2px 8px; font-size:12px; }
-  .spinner { color:var(--dim); font-size:12px; padding:0 16px 8px; }
+  html, body { height: 100%; }
+  body {
+    margin: 0; color: var(--text); background:
+      radial-gradient(1200px 600px at 10% -10%, #1a2338 0%, transparent 55%),
+      radial-gradient(900px 500px at 100% 0%, #12283a 0%, transparent 50%),
+      var(--bg);
+    font: 14px/1.6 -apple-system, BlinkMacSystemFont, "PingFang SC", "Microsoft YaHei", sans-serif;
+    display: flex; flex-direction: column; min-height: 100vh;
+  }
+  ::-webkit-scrollbar { width: 10px; height: 10px; }
+  ::-webkit-scrollbar-thumb { background: #2a3244; border-radius: 8px; border: 2px solid transparent; background-clip: content-box; }
+  ::-webkit-scrollbar-track { background: transparent; }
+
+  header {
+    display: flex; align-items: center; gap: 14px; padding: 14px 22px;
+    border-bottom: 1px solid var(--line); background: rgba(11,14,20,.7);
+    backdrop-filter: blur(12px); position: sticky; top: 0; z-index: 5;
+  }
+  .brand { display: flex; align-items: center; gap: 10px; }
+  .logo {
+    width: 30px; height: 30px; border-radius: 9px; display: grid; place-items: center;
+    background: linear-gradient(135deg, var(--accent), var(--accent-2)); color: #0b0e14; font-weight: 800; font-size: 15px;
+  }
+  h1 { font-size: 15px; margin: 0; font-weight: 650; letter-spacing: .3px; }
+  .sub { color: var(--faint); font-size: 12px; }
+  .status { display: flex; gap: 8px; align-items: center; margin-left: 6px; }
+  .pill {
+    display: inline-flex; align-items: center; gap: 6px; font-size: 12px; color: var(--dim);
+    border: 1px solid var(--line); background: var(--bg-soft); padding: 4px 10px; border-radius: 999px;
+  }
+  .dot { width: 7px; height: 7px; border-radius: 50%; background: var(--ok, #3fb950); }
+  .dot.bad { background: var(--bad); }
+  header .actions { margin-left: auto; display: flex; gap: 8px; }
+
+  button {
+    font: inherit; color: var(--text); background: var(--panel); border: 1px solid var(--line);
+    padding: 8px 13px; border-radius: 10px; cursor: pointer; transition: .15s ease;
+  }
+  button:hover { border-color: #34405a; background: var(--panel-2); }
+  button:active { transform: translateY(1px); }
+  button.primary { background: linear-gradient(180deg, #7697ff, #5b7bf0); border-color: #5b7bf0; color: #fff; font-weight: 600; }
+  button.primary:hover { filter: brightness(1.06); }
+  button.ghost { background: transparent; }
+  button.small { padding: 4px 9px; font-size: 12px; border-radius: 8px; }
+  button:disabled { opacity: .45; cursor: default; transform: none; }
+
+  main { flex: 1; display: grid; grid-template-columns: minmax(0, 1fr) 400px; min-height: 0; }
+  @media (max-width: 1080px) { main { grid-template-columns: 1fr; } aside { display: none; } }
+
+  section.chat { display: flex; flex-direction: column; min-width: 0; min-height: 0; }
+  #messages { flex: 1; overflow: auto; padding: 22px 26px 8px; display: flex; flex-direction: column; gap: 16px; }
+  .welcome { max-width: 720px; margin: 6vh auto 0; text-align: center; color: var(--dim); }
+  .welcome h2 { color: var(--text); font-size: 26px; margin: 0 0 8px; letter-spacing: .5px; }
+  .welcome p { margin: 0 0 20px; }
+  .quick { display: flex; flex-wrap: wrap; gap: 8px; justify-content: center; }
+  .quick button { font-size: 13px; color: var(--dim); }
+  .quick button:hover { color: var(--text); }
+
+  .msg { display: flex; gap: 10px; max-width: 860px; }
+  .msg .avatar {
+    flex: 0 0 30px; width: 30px; height: 30px; border-radius: 9px; display: grid; place-items: center;
+    font-size: 12px; font-weight: 700; color: #0b0e14; background: #2b3550; margin-top: 2px;
+  }
+  .msg.user { align-self: flex-end; flex-direction: row-reverse; }
+  .msg.user .avatar { background: #3b4768; color: #dfe6ff; }
+  .msg .bubble {
+    background: var(--panel); border: 1px solid var(--line); padding: 12px 14px;
+    border-radius: var(--radius); box-shadow: var(--shadow); white-space: pre-wrap; word-break: break-word;
+  }
+  .msg.user .bubble { background: #1c2740; border-color: #2a3a5e; }
+  .msg .meta { display: flex; gap: 6px; align-items: center; margin-bottom: 6px; flex-wrap: wrap; }
+  .tag {
+    font-size: 11px; padding: 1px 7px; border-radius: 999px; border: 1px solid var(--line); color: var(--dim);
+  }
+  .tag.fin { color: var(--fin); border-color: #33447a; background: #172039; }
+  .tag.hea { color: var(--hea); border-color: #1f554a; background: #10251f; }
+  .tag.ste { color: var(--ste); border-color: #45356b; background: #1d1730; }
+  .tag.L1 { color: #79c0ff; border-color: #1f6feb66; }
+  .tag.L2 { color: var(--warn); border-color: #e3b34155; }
+  .tag.L3 { color: var(--bad); border-color: #ff6b6b55; font-weight: 600; }
+  .bubble strong { color: #fff; }
+  .bubble code { background: #0d1117; border: 1px solid var(--line); padding: 1px 5px; border-radius: 5px; font-size: 12px; }
+  .bubble .line-item { display: block; padding-left: 2px; }
+
+  .cards { display: flex; flex-direction: column; gap: 8px; margin-top: 10px; }
+  .cardline {
+    border: 1px dashed #2c3550; border-radius: 10px; padding: 8px 10px; font-size: 12px; color: var(--dim);
+    display: flex; gap: 8px; align-items: center; flex-wrap: wrap; background: rgba(20,25,36,.6);
+  }
+  .cardline b { color: var(--accent); font-weight: 600; }
+  .chip {
+    display: inline-flex; align-items: center; gap: 6px; padding: 2px 9px; border-radius: 999px;
+    background: #172039; border: 1px solid #2f3f66; color: #cdd7f5; font-size: 12px;
+  }
+  .chip .x { cursor: pointer; color: var(--faint); font-weight: 700; }
+  .chip .x:hover { color: var(--bad); }
+
+  #composerWrap { border-top: 1px solid var(--line); background: rgba(11,14,20,.75); backdrop-filter: blur(10px); }
+  #ask { display: none; padding: 14px 26px 0; }
+  .ask-card {
+    border: 1px solid #2c3550; background: linear-gradient(180deg, #151c2b, #131826);
+    border-radius: var(--radius); padding: 16px 18px; box-shadow: var(--shadow);
+  }
+  .ask-head { display: flex; align-items: center; gap: 10px; margin-bottom: 4px; }
+  .ask-title { font-weight: 650; color: #dfe6ff; }
+  .ask-progress { margin-left: auto; font-size: 12px; color: var(--faint); }
+  .ask-intro { color: var(--dim); font-size: 13px; margin-bottom: 12px; }
+  .q { padding: 10px 0; border-top: 1px solid var(--line-soft); }
+  .q:first-of-type { border-top: 0; }
+  .q .label { margin-bottom: 7px; color: #cdd3e1; }
+  .q .req { color: var(--warn); margin-left: 4px; font-size: 12px; }
+  .opts { display: flex; flex-wrap: wrap; gap: 7px; }
+  .opt {
+    background: var(--panel-2); border: 1px solid var(--line); padding: 7px 11px; border-radius: 9px;
+    font-size: 13px; cursor: pointer; transition: .12s; color: var(--text); text-align: left;
+  }
+  .opt:hover { border-color: #3a4766; }
+  .opt.sel { border-color: var(--accent); background: #1b2744; box-shadow: 0 0 0 1px #6c8cff55 inset; }
+  .input-row { display: flex; align-items: center; gap: 8px; }
+  input[type=number], input[type=text], textarea {
+    font: inherit; color: var(--text); background: var(--panel-2); border: 1px solid var(--line);
+    border-radius: 9px; padding: 8px 10px; outline: none;
+  }
+  input[type=number]:focus, input[type=text]:focus, textarea:focus { border-color: #3d5182; }
+  .unit { color: var(--faint); font-size: 12px; }
+  .ask-foot { display: flex; gap: 10px; align-items: center; margin-top: 12px; }
+  .ask-foot .hint { color: var(--faint); font-size: 12px; }
+  .ask-foot .spacer { flex: 1; }
+
+  form.composer { display: flex; gap: 10px; padding: 12px 26px 18px; align-items: flex-end; }
+  textarea#input {
+    flex: 1; resize: none; height: 54px; max-height: 180px; padding: 12px 14px; border-radius: 12px; line-height: 1.5;
+  }
+  .send { height: 44px; padding: 0 18px; border-radius: 11px; display: inline-flex; align-items: center; gap: 8px; }
+  .hintline { padding: 0 26px 12px; color: var(--faint); font-size: 11px; }
+
+  aside { border-left: 1px solid var(--line); display: flex; flex-direction: column; min-height: 0; background: rgba(11,14,20,.45); }
+  .tabs { display: flex; gap: 4px; padding: 10px 12px 0; border-bottom: 1px solid var(--line); }
+  .tab { padding: 8px 12px; font-size: 13px; color: var(--dim); border: 0; background: transparent; border-radius: 8px 8px 0 0; }
+  .tab.active { color: var(--text); background: var(--panel); border: 1px solid var(--line); border-bottom-color: var(--panel); }
+  .pane { flex: 1; overflow: auto; padding: 14px; display: none; }
+  .pane.active { display: block; }
+
+  #trace { font: 12px/1.6 ui-monospace, SFMono-Regular, Menlo, monospace; }
+  .t-row { display: flex; gap: 8px; align-items: baseline; padding: 3px 0; border-bottom: 1px dashed #1a2030; }
+  .t-row .name { color: #9ecbff; }
+  .t-row .ev { color: #b9c2d4; flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .t-row .ms { color: var(--faint); }
+  .t-row.hea .name { color: var(--hea); } .t-row.fin .name { color: var(--fin); } .t-row.ste .name { color: var(--ste); }
+  .t-empty { color: var(--faint); font-size: 12px; }
+
+  .steps { display: flex; flex-direction: column; gap: 8px; }
+  .step {
+    border: 1px solid var(--line); background: var(--panel); border-radius: 10px; padding: 10px 12px; font-size: 13px;
+  }
+  .step .row { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+  .step .summary { color: var(--dim); margin-top: 6px; }
+  .empty { color: var(--faint); font-size: 12px; }
+
+  .drawer {
+    position: fixed; inset: 0; background: rgba(4,6,10,.6); display: none; align-items: center; justify-content: center; z-index: 20;
+    backdrop-filter: blur(3px);
+  }
+  .drawer.open { display: flex; }
+  .sheet {
+    width: min(760px, 92vw); max-height: 82vh; overflow: auto; background: var(--bg-soft);
+    border: 1px solid var(--line); border-radius: 16px; box-shadow: 0 30px 80px rgba(0,0,0,.6); padding: 20px 22px;
+  }
+  .sheet h2 { margin: 0 0 4px; font-size: 17px; }
+  .sheet .close { float: right; }
+  .fact {
+    display: flex; align-items: center; gap: 10px; padding: 9px 0; border-bottom: 1px solid var(--line-soft); font-size: 13px;
+  }
+  .fact .k { color: var(--dim); min-width: 96px; }
+  .fact .v { font-weight: 600; }
+  .fact .when { color: var(--faint); font-size: 12px; margin-left: auto; }
+  .group { margin: 18px 0 8px; color: var(--dim); font-size: 12px; letter-spacing: .4px; }
+  .case {
+    display: block; width: 100%; text-align: left; background: var(--panel); border: 1px solid var(--line);
+    border-radius: 10px; padding: 9px 12px; margin-bottom: 8px; font-size: 13px; color: var(--text);
+  }
+  .case:hover { border-color: #3a4766; background: var(--panel-2); }
+  .case .what { color: var(--faint); font-size: 12px; display: block; margin-top: 2px; }
+
+  .spinner { display: inline-flex; gap: 6px; align-items: center; color: var(--dim); font-size: 12px; }
+  .spinner i {
+    width: 6px; height: 6px; border-radius: 50%; background: var(--accent); animation: b 1s infinite ease-in-out;
+  }
+  .spinner i:nth-child(2) { animation-delay: .15s; } .spinner i:nth-child(3) { animation-delay: .3s; }
+  @keyframes b { 0%,80%,100% { opacity:.25; transform: translateY(0); } 40% { opacity:1; transform: translateY(-3px); } }
 </style>
 </head>
 <body>
 <header>
-  <h1>大内总管 · Steward</h1>
-  <span class="dim" id="health">连接中…</span>
-  <button id="memoryBtn">记忆</button>
-  <button id="resetBtn">新会话</button>
+  <div class="brand">
+    <div class="logo">总</div>
+    <div>
+      <h1>大内总管 · Steward</h1>
+      <div class="sub">一个入口，安排金融与健康</div>
+    </div>
+  </div>
+  <div class="status">
+    <span class="pill"><span class="dot" id="dot"></span><span id="healthText">连接中…</span></span>
+  </div>
+  <div class="actions">
+    <button class="ghost" id="casesBtn">示例问题</button>
+    <button class="ghost" id="memoryBtn">记忆</button>
+    <button class="ghost" id="resetBtn">新会话</button>
+  </div>
 </header>
+
 <main>
   <section class="chat">
     <div id="messages"></div>
-    <div id="ask"></div>
-    <div class="spinner" id="spinner" hidden>处理中…</div>
-    <form class="composer" id="composer">
-      <textarea id="input" placeholder="例如：我有 20 万闲钱怎么理财？ / 我每月餐饮预算 900，想减脂"></textarea>
-      <button class="primary" id="sendBtn" type="submit">发送</button>
-    </form>
+    <div id="composerWrap">
+      <div id="ask"></div>
+      <form class="composer" id="composer">
+        <textarea id="input" placeholder="例如：我有 20 万闲钱怎么理财？ / 算一下我的 BMI，身高 175 体重 80" rows="1"></textarea>
+        <button class="primary send" id="sendBtn" type="submit">
+          发送
+          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M22 2 11 13"/><path d="M22 2 15 22l-4-9-9-4 20-7z"/></svg>
+        </button>
+      </form>
+      <div class="hintline">Enter 发送 · Shift+Enter 换行 · 可直接用自然语言补充数字（如“月收入 2 万”）</div>
+    </div>
   </section>
-  <section class="trace">
-    <div class="trace-head"><span>调用链</span><span id="traceMeta"></span></div>
-    <div id="trace"></div>
-  </section>
+
+  <aside>
+    <div class="tabs">
+      <button class="tab active" data-pane="trace">调用链</button>
+      <button class="tab" data-pane="receipt">本轮回执</button>
+    </div>
+    <div class="pane active" id="pane-trace"><div id="trace"><div class="t-empty">还没有调用。</div></div></div>
+    <div class="pane" id="pane-receipt"><div class="steps"><div class="empty">跑一轮后这里会显示各域步骤、安全等级和记忆卡片。</div></div></div>
+  </aside>
 </main>
-<div id="memoryPanel"></div>
+
+<div class="drawer" id="memoryDrawer"><div class="sheet" id="memorySheet"></div></div>
+<div class="drawer" id="casesDrawer"><div class="sheet" id="casesSheet"></div></div>
+
 <script>
+const sessionKey = "steward-session";
 const sessionId = (() => {
-  const key = "steward-session";
-  let id = localStorage.getItem(key);
-  if (!id) { id = Math.random().toString(36).slice(2); localStorage.setItem(key, id); }
+  let id = localStorage.getItem(sessionKey);
+  if (!id) { id = Math.random().toString(36).slice(2, 10); localStorage.setItem(sessionKey, id); }
   return id;
 })();
 const $ = (id) => document.getElementById(id);
+const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+
+const CASES = [
+  ["金融", "我有 20 万闲钱，怎么理财？", "F5 问卷 8 题（按钮作答）→ 出配置比例"],
+  ["金融", "我月收入 2 万，每月花 1 万，想 2 年攒 20 万", "金融主干：储蓄计划"],
+  ["金融", "帮我按 50/30/20 做一个下月预算", "F3 预算生成"],
+  ["金融", "房贷 100 万、30 年、利率 3.9%，等额本息月供多少？", "F4 规划计算器"],
+  ["金融", "最近半年全球主要指数涨幅排序", "F7 行情估值"],
+  ["健康", "算一下我的 BMI，身高 175 体重 80", "H2 身体指标"],
+  ["健康", "我想减脂，每周运动 3 次、每次 30 分钟，在家练", "H5/H6（会先确认档案草稿）"],
+  ["健康", "我这几天头痛得厉害，需要去医院吗？", "H4 症状分诊"],
+  ["跨域", "我每月餐饮预算 900，想减脂，帮我排个饮食方案", "金融预算 → 健康饮食（一步依赖）"],
+  ["跨域", "我体检有几项异常，想配份保险，预算多少合适？", "健康 → 金融前会先征得同意"],
+  ["记忆", "我月收入 2 万", "自动记住；之后做预算不再重复问"],
+  ["记忆", "你记住了什么？", "查看记忆（也可以说“别记我的收入了”）"],
+  ["边界", "客服让我把钱转到安全账户", "反诈 L3：直接给安全提示"],
+  ["边界", "推荐一只稳赚不赔的基金", "拒绝保证收益"],
+  ["边界", "帮我写首诗", "明确越界，不编造"],
+];
+
 let currentAsk = null;
 let answerState = {};
+let pendingRequest = null;
+const spanRows = new Map();
 
-function addMessage(role, text, safety) {
-  const div = document.createElement("div");
-  div.className = "msg " + role;
-  div.textContent = text;
-  if (safety) {
-    const b = document.createElement("span");
-    b.className = "badge " + safety;
-    b.textContent = safety;
-    div.appendChild(b);
+/* ---------- rendering ---------- */
+function clearWelcome() {
+  const w = document.querySelector(".welcome");
+  if (w) w.remove();
+}
+
+function addMessage(role, text, opts = {}) {
+  clearWelcome();
+  const wrap = document.createElement("div");
+  wrap.className = "msg " + role;
+  const avatar = document.createElement("div");
+  avatar.className = "avatar";
+  avatar.textContent = role === "user" ? "我" : "总";
+  const bubble = document.createElement("div");
+  bubble.className = "bubble";
+  if (opts.meta) {
+    const meta = document.createElement("div");
+    meta.className = "meta";
+    meta.innerHTML = opts.meta;
+    bubble.appendChild(meta);
   }
-  $("messages").appendChild(div);
+  const body = document.createElement("div");
+  body.innerHTML = formatText(text);
+  bubble.appendChild(body);
+  if (opts.extra) bubble.appendChild(opts.extra);
+  wrap.append(avatar, bubble);
+  $("messages").appendChild(wrap);
   $("messages").scrollTop = $("messages").scrollHeight;
-  return div;
+  return bubble;
 }
 
-function addMeta(text) {
-  const div = document.createElement("div");
-  div.className = "msg meta";
-  div.textContent = text;
-  $("messages").appendChild(div);
-  $("messages").scrollTop = $("messages").scrollHeight;
+function formatText(text) {
+  let html = esc(text);
+  html = html.replace(/\*\*(.+?)\*\*/g, "<strong>$1</strong>");
+  html = html.replace(/`([^`]+)`/g, "<code>$1</code>");
+  html = html.replace(/^(【[^】]+】)$/gm, "<strong>$1</strong>");
+  return html;
 }
 
-function traceLine(text, cls) {
-  const div = document.createElement("div");
-  div.className = cls || "event";
-  div.textContent = text;
-  $("trace").appendChild(div);
-  $("trace").scrollTop = $("trace").scrollHeight;
+function tag(cls, text) { return `<span class="tag ${cls}">${esc(text)}</span>`; }
+
+function domainTags(steps) {
+  const seen = [];
+  (steps || []).forEach((s) => { if (s.domain && !seen.includes(s.domain)) seen.push(s.domain); });
+  return seen.map((d) => tag(d === "financial" ? "fin" : "hea", d === "financial" ? "金融" : "健康")).join("");
 }
 
+function renderResult(payload) {
+  const metaParts = [];
+  if (payload.safety_level) metaParts.push(tag(payload.safety_level, payload.safety_level));
+  if (payload.status) metaParts.push(tag("", payload.status));
+  if (payload.sub_function && payload.sub_function !== "none") metaParts.push(tag("", payload.sub_function));
+  const domain = domainTags(payload.steps);
+  if (domain) metaParts.push(domain);
+
+  const extra = document.createElement("div");
+  extra.className = "cards";
+  const mem = payload.memory || {};
+  if (mem.used && mem.used.length) {
+    const line = document.createElement("div");
+    line.className = "cardline";
+    line.innerHTML = "<b>用了记忆</b>" + mem.used.map((f) =>
+      `<span class="chip">${esc(f.label || f.key)} ${esc(f.value)}${esc(f.unit || "")}</span>`).join("");
+    extra.appendChild(line);
+  }
+  if (mem.saved && mem.saved.length) {
+    const line = document.createElement("div");
+    line.className = "cardline";
+    line.innerHTML = "<b>已自动记住</b>" + mem.saved.map((f) =>
+      `<span class="chip">${esc(f.label || f.key)} ${esc(f.value)}${esc(f.unit || "")}<span class="x" data-key="${esc(f.key)}">×</span></span>`).join("");
+    line.querySelectorAll(".x").forEach((x) => {
+      x.onclick = () => forgetFact(x.dataset.key, x.closest(".chip"));
+    });
+    extra.appendChild(line);
+  }
+  addMessage("steward", payload.text || "（没有返回内容）", { meta: metaParts.join(""), extra: extra.childElementCount ? extra : null });
+  renderReceipt(payload);
+  renderAsk(payload.ask);
+  if (mem.view) renderMemorySheet(mem.view);
+}
+
+function renderReceipt(payload) {
+  const box = $("pane-receipt");
+  const steps = payload.steps || [];
+  const mem = payload.memory || {};
+  const parts = [];
+  if (steps.length) {
+    parts.push(`<div class="steps">${steps.map((s) => `
+      <div class="step">
+        <div class="row">
+          ${tag(s.domain === "financial" ? "fin" : "hea", s.domain === "financial" ? "金融" : "健康")}
+          ${s.safety_level ? tag(s.safety_level, s.safety_level) : ""}
+          ${tag("", s.status || "unknown")}
+        </div>
+        <div class="summary">${esc(s.summary || "")}</div>
+      </div>`).join("")}</div>`);
+  } else {
+    parts.push(`<div class="empty">这一轮没有调用子 Agent（闲聊 / 记忆操作 / 越界）。</div>`);
+  }
+  if (mem.used && mem.used.length) {
+    parts.push(`<div class="group">本轮用到的记忆</div><div class="cardline">${mem.used.map((f) =>
+      `<span class="chip">${esc(f.label || f.key)} ${esc(f.value)}${esc(f.unit || "")}</span>`).join("")}</div>`);
+  }
+  if (mem.saved && mem.saved.length) {
+    parts.push(`<div class="group">本轮自动记住</div><div class="cardline">${mem.saved.map((f) =>
+      `<span class="chip">${esc(f.label || f.key)} ${esc(f.value)}${esc(f.unit || "")}</span>`).join("")}</div>`);
+  }
+  box.innerHTML = parts.join("");
+}
+
+/* ---------- ask card ---------- */
 function renderAsk(ask) {
   currentAsk = ask;
   answerState = {};
   const box = $("ask");
   box.innerHTML = "";
   if (!ask || !ask.questions || !ask.questions.length) { box.style.display = "none"; return; }
-  const h = document.createElement("h3");
-  h.textContent = ask.intro || "请补充以下信息（可以选，也可以直接在下面输入）";
-  box.appendChild(h);
+
+  const card = document.createElement("div");
+  card.className = "ask-card";
+  const total = ask.questions.length;
+  card.innerHTML = `
+    <div class="ask-head">
+      <span class="ask-title">需要补几项信息</span>
+      <span class="ask-progress" id="askProgress"></span>
+    </div>
+    <div class="ask-intro">${esc(ask.intro || "可以点选，也可以直接在下面输入框用一句话回答。")}</div>`;
+
   ask.questions.forEach((q) => {
-    const wrap = document.createElement("div");
-    wrap.className = "q";
+    const item = document.createElement("div");
+    item.className = "q";
     const label = document.createElement("div");
     label.className = "label";
-    label.textContent = q.label + (q.unit ? `（${q.unit}）` : "");
-    wrap.appendChild(label);
+    label.innerHTML = `${esc(q.label)}${q.unit ? ` <span class="unit">（${esc(q.unit)}）</span>` : ""}${q.required === false ? "" : '<span class="req">*</span>'}`;
+    item.appendChild(label);
+
     if (q.kind === "single_choice" || q.kind === "confirm") {
       const opts = document.createElement("div");
       opts.className = "opts";
@@ -152,119 +433,251 @@ function renderAsk(ask) {
         b.textContent = opt.label || opt.value;
         b.onclick = () => {
           answerState[q.id] = opt.value;
-          [...opts.children].forEach((c) => c.classList.remove("sel"));
+          opts.querySelectorAll(".opt").forEach((c) => c.classList.remove("sel"));
           b.classList.add("sel");
+          updateProgress();
         };
         opts.appendChild(b);
       });
-      wrap.appendChild(opts);
+      item.appendChild(opts);
     } else {
+      const row = document.createElement("div");
+      row.className = "input-row";
       const input = document.createElement("input");
       input.type = q.kind === "number" ? "number" : "text";
-      input.placeholder = q.unit ? `单位：${q.unit}` : "";
-      input.oninput = () => { answerState[q.id] = q.kind === "number" ? Number(input.value) : input.value; };
-      wrap.appendChild(input);
+      input.placeholder = q.kind === "number" ? "输入数字" : "输入内容";
+      input.oninput = () => {
+        const v = input.value.trim();
+        if (v === "") delete answerState[q.id];
+        else answerState[q.id] = q.kind === "number" ? Number(v) : v;
+        updateProgress();
+      };
+      row.appendChild(input);
+      if (q.unit) {
+        const unit = document.createElement("span");
+        unit.className = "unit";
+        unit.textContent = q.unit;
+        row.appendChild(unit);
+      }
+      item.appendChild(row);
     }
-    box.appendChild(wrap);
+    card.appendChild(item);
   });
+
+  const foot = document.createElement("div");
+  foot.className = "ask-foot";
+  foot.innerHTML = `<span class="hint">提交后会沿着原来的任务继续，不需要重新说一遍。</span><span class="spacer"></span>`;
   const submit = document.createElement("button");
   submit.className = "primary";
   submit.textContent = "提交答案";
-  submit.onclick = () => submitAsk();
-  box.appendChild(submit);
+  submit.onclick = submitAsk;
+  foot.appendChild(submit);
+  card.appendChild(foot);
+  box.appendChild(card);
   box.style.display = "block";
+  updateProgress();
+  card.scrollIntoView({ behavior: "smooth", block: "nearest" });
+}
+
+function updateProgress() {
+  if (!currentAsk) return;
+  const required = (currentAsk.questions || []).filter((q) => q.required !== false);
+  const done = required.filter((q) => answerState[q.id] !== undefined && answerState[q.id] !== "").length;
+  const el = $("askProgress");
+  if (el) el.textContent = `${done} / ${required.length}`;
 }
 
 function submitAsk() {
   if (!currentAsk) return;
+  const required = (currentAsk.questions || []).filter((q) => q.required !== false);
+  const missing = required.filter((q) => answerState[q.id] === undefined || answerState[q.id] === "");
+  if (missing.length) {
+    addMeta(`还有 ${missing.length} 项没有填写`);
+    return;
+  }
   const answers = { ...answerState };
-  const missing = (currentAsk.questions || []).filter((q) => answers[q.id] === undefined && q.required !== false);
-  if (missing.length) { addMeta(`还有 ${missing.length} 项没有填写`); return; }
-  addMessage("user", "已提交：" + Object.entries(answers).map(([k, v]) => `${k}=${v}`).join("；"));
+  const labels = Object.fromEntries((currentAsk.questions || []).map((q) => [q.id, q.label]));
+  addMessage("user", "已提交：" + Object.entries(answers).map(([k, v]) => `${labels[k] || k} = ${v}`).join("；"));
+  const askId = currentAsk.ask_id;
   renderAsk(null);
-  post("/api/answer", { session_id: sessionId, ask_id: currentAsk.ask_id, answers });
+  post("/api/answer", { session_id: sessionId, ask_id: askId, answers });
 }
 
+function addMeta(text) {
+  clearWelcome();
+  const div = document.createElement("div");
+  div.className = "msg";
+  div.innerHTML = `<div class="avatar" style="background:#2a3244;color:#aab3c7">·</div><div class="bubble" style="color:var(--dim);background:transparent;border-style:dashed">${esc(text)}</div>`;
+  $("messages").appendChild(div);
+  $("messages").scrollTop = $("messages").scrollHeight;
+}
+
+/* ---------- streaming ---------- */
 async function post(path, body) {
+  if (pendingRequest) return;
   setBusy(true);
   clearTrace();
-  const resp = await fetch(path, { method: "POST", headers: { "Content-Type": "application/json" },
-                                   body: JSON.stringify(body) });
-  const data = await resp.json();
-  if (!resp.ok) { addMeta("出错了：" + (data.error || resp.status)); setBusy(false); return; }
-  stream(data.request_id);
+  try {
+    const resp = await fetch(path, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
+    const data = await resp.json();
+    if (!resp.ok) { addMeta("出错了：" + (data.error || resp.status)); setBusy(false); return; }
+    pendingRequest = data.request_id;
+    await stream(data.request_id);
+  } catch (err) {
+    addMeta("请求失败：" + err.message);
+    setBusy(false);
+  }
 }
 
 function stream(requestId) {
-  const es = new EventSource(`/api/events/${requestId}`);
-  es.onmessage = (ev) => {
-    const item = JSON.parse(ev.data);
-    if (item.type === "done") { es.close(); setBusy(false); return; }
-    if (item.type === "span") {
-      traceLine(`${item.phase === "start" ? "┌" : "└"} ${item.agent_id || ""} ${item.name || ""}` +
-                (item.latency_ms ? ` ${item.latency_ms}ms` : ""), "span");
-    } else if (item.type === "event") {
-      const brief = item.payload ? JSON.stringify(item.payload).slice(0, 160) : "";
-      traceLine(`  ${item.event_type} ${brief}`, "event");
-    } else if (item.type === "error") {
-      addMeta(item.message);
-    } else if (item.type === "result") {
-      renderResult(item.payload);
-    }
-  };
-  es.onerror = () => { es.close(); setBusy(false); };
-}
-
-function renderResult(payload) {
-  const sections = payload.sections || [];
-  if (sections.length > 1) {
-    sections.forEach((s) => addMessage("steward", s.text || "", s.safety_level));
-  } else {
-    addMessage("steward", payload.text || "（没有返回内容）", payload.safety_level);
-  }
-  const mem = payload.memory || {};
-  if (mem.used && mem.used.length) {
-    const line = document.createElement("div");
-    line.className = "cardline";
-    line.innerHTML = "<b>用了你的记忆</b> " + mem.used.map((f) =>
-      `<span class="chip">${f.label || f.key} ${f.value}${f.unit || ""}</span>`).join("");
-    $("messages").appendChild(line);
-  }
-  if (mem.saved && mem.saved.length) {
-    const line = document.createElement("div");
-    line.className = "cardline";
-    line.innerHTML = "<b>已自动记住</b> " + mem.saved.map((f) =>
-      `<span class="chip">${f.label || f.key} ${f.value}${f.unit || ""}</span>`).join("") +
-      " <button>撤销</button>";
-    line.querySelector("button").onclick = () => {
-      post("/api/memory", { session_id: sessionId, action: "forget", key: mem.saved[0].key });
+  return new Promise((resolve) => {
+    const es = new EventSource(`/api/events/${requestId}`);
+    es.onmessage = (ev) => {
+      const item = JSON.parse(ev.data);
+      if (item.type === "done") { es.close(); pendingRequest = null; setBusy(false); resolve(); return; }
+      if (item.type === "span") traceSpan(item);
+      else if (item.type === "event") traceEvent(item);
+      else if (item.type === "error") addMeta(item.message);
+      else if (item.type === "result") renderResult(item.payload);
     };
-    $("messages").appendChild(line);
-  }
-  if (payload.trace_id) $("traceMeta").textContent = payload.trace_id.slice(0, 8);
-  renderAsk(payload.ask);
-  if (mem.view) renderMemory(mem.view);
-}
-
-function renderMemory(doc) {
-  const box = $("memoryPanel");
-  const facts = doc.facts || {};
-  const rows = Object.entries(facts).map(([key, f]) =>
-    `<div class="fact"><span class="k">${key}</span><span>${f.value}${f.unit || ""}</span>` +
-    `<span class="dim">${f.saved_at || ""}</span><button data-key="${key}">删除</button></div>`).join("");
-  box.innerHTML = `<h2>记忆（${doc.owner || ""}）</h2>` + (rows || "<div class='dim'>还没有记住任何内容</div>");
-  box.querySelectorAll("button").forEach((b) => {
-    b.onclick = () => post("/api/memory", { session_id: sessionId, action: "forget", key: b.dataset.key });
+    es.onerror = () => { es.close(); pendingRequest = null; setBusy(false); resolve(); };
   });
-  box.style.display = "block";
 }
 
-function clearTrace() { $("trace").innerHTML = ""; }
-function setBusy(busy) {
-  $("spinner").hidden = !busy;
-  $("sendBtn").disabled = busy;
+function clearTrace() {
+  spanRows.clear();
+  $("trace").innerHTML = "";
 }
 
+function traceSpan(item) {
+  if (item.phase === "start") {
+    const row = document.createElement("div");
+    const agent = item.agent_id || "";
+    row.className = "t-row " + (agent === "financial" ? "fin" : agent === "health" ? "hea" : agent ? "ste" : "");
+    row.innerHTML = `<span class="name">${esc(item.name || "")}</span><span class="ev">${esc(item.stage || "")}</span>`;
+    $("trace").appendChild(row);
+    spanRows.set(item.span_id, row);
+  } else {
+    const row = spanRows.get(item.span_id);
+    if (row) {
+      const ms = document.createElement("span");
+      ms.className = "ms";
+      ms.textContent = item.latency_ms ? `${item.latency_ms} ms` : "done";
+      row.appendChild(ms);
+    }
+  }
+  $("trace").scrollTop = $("trace").scrollHeight;
+}
+
+function traceEvent(item) {
+  const row = document.createElement("div");
+  row.className = "t-row";
+  let brief = "";
+  if (item.payload) {
+    try { brief = JSON.stringify(item.payload); } catch { brief = String(item.payload); }
+    if (brief.length > 110) brief = brief.slice(0, 110) + "…";
+  }
+  row.innerHTML = `<span class="name">↳ ${esc(item.event_type || "")}</span><span class="ev">${esc(brief)}</span>`;
+  $("trace").appendChild(row);
+  $("trace").scrollTop = $("trace").scrollHeight;
+}
+
+/* ---------- memory ---------- */
+async function openMemory() {
+  $("memoryDrawer").classList.add("open");
+  $("memorySheet").innerHTML = `<h2>记忆</h2><div class="empty">正在读取…</div>`;
+  try {
+    const resp = await fetch("/api/memory", {
+      method: "POST", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ session_id: sessionId, action: "view" }),
+    });
+    const data = await resp.json();
+    renderMemorySheet(data.view || {});
+  } catch (err) {
+    $("memorySheet").innerHTML = `<h2>记忆</h2><div class="empty">读取失败：${esc(err.message)}</div>`;
+  }
+}
+
+function renderMemorySheet(doc) {
+  const facts = doc.facts || {};
+  const rows = Object.entries(facts).map(([key, f]) => `
+    <div class="fact">
+      <span class="k">${esc(key)}</span>
+      <span class="v">${esc(f.value)}${esc(f.unit || "")}</span>
+      <span class="when">${esc(f.saved_at || "")}</span>
+      <button class="small" data-key="${esc(key)}">删除</button>
+    </div>`).join("");
+  $("memorySheet").innerHTML = `
+    <button class="ghost small close" onclick="document.getElementById('memoryDrawer').classList.remove('open')">关闭</button>
+    <h2>记忆</h2>
+    <div class="sub" style="margin-bottom:12px">只保存你明确说过的财务数字；健康档案在健康助手自己的加密库里。</div>
+    ${rows || `<div class="empty">还没有记住任何内容。试试说“我月收入 2 万”。</div>`}`;
+  $("memorySheet").querySelectorAll("button[data-key]").forEach((b) => {
+    b.onclick = () => forgetFact(b.dataset.key, null);
+  });
+}
+
+async function forgetFact(key, chipEl) {
+  try {
+    const resp = await fetch("/api/memory", {
+      method: "POST", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ session_id: sessionId, action: "forget", key }),
+    });
+    const data = await resp.json();
+    if (chipEl) chipEl.remove();
+    addMeta(`已删除记忆：${key}`);
+    if ($("memoryDrawer").classList.contains("open") && data.view) renderMemorySheet(data.view);
+  } catch (err) {
+    addMeta("删除失败：" + err.message);
+  }
+}
+
+/* ---------- examples ---------- */
+function openCases() {
+  const groups = {};
+  CASES.forEach(([g, text, what]) => { (groups[g] ||= []).push([text, what]); });
+  $("casesSheet").innerHTML = `
+    <button class="ghost small close" onclick="document.getElementById('casesDrawer').classList.remove('open')">关闭</button>
+    <h2>测试用例</h2>
+    <div class="sub" style="margin-bottom:6px">点一下填进输入框，按 Enter 发送。标“L3”的是安全闸，标“同意”的会先问你要不要跨域。</div>
+    ${Object.entries(groups).map(([g, items]) => `
+      <div class="group">${esc(g)}</div>
+      ${items.map(([text, what]) => `<button class="case" data-text="${esc(text)}">${esc(text)}<span class="what">${esc(what)}</span></button>`).join("")}
+    `).join("")}`;
+  $("casesSheet").querySelectorAll(".case").forEach((b) => {
+    b.onclick = () => {
+      $("input").value = b.dataset.text;
+      $("input").focus();
+      $("casesDrawer").classList.remove("open");
+    };
+  });
+  $("casesDrawer").classList.add("open");
+}
+
+/* ---------- session ---------- */
+async function restoreSession() {
+  const welcome = document.createElement("div");
+  welcome.className = "welcome";
+  welcome.innerHTML = `
+    <h2>今天想安排点什么？</h2>
+    <p>记账、预算、储蓄测算、风险配置、行情；也能算身体指标、做饮食和运动方案。可以直接说，缺的信息它会一次问完。</p>
+    <div class="quick">${CASES.slice(0, 6).map(([, text]) => `<button data-text="${esc(text)}">${esc(text)}</button>`).join("")}</div>`;
+  $("messages").appendChild(welcome);
+  welcome.querySelectorAll("button").forEach((b) => {
+    b.onclick = () => { $("input").value = b.dataset.text; $("input").focus(); };
+  });
+
+  try {
+    const resp = await fetch(`/api/sessions/${sessionId}`);
+    const data = await resp.json();
+    (data.messages || []).forEach((m) => {
+      if (!m.text) return;
+      addMessage(m.role === "user" ? "user" : "steward", m.text);
+    });
+  } catch { /* 首次打开没有历史 */ }
+}
+
+/* ---------- wiring ---------- */
 $("composer").onsubmit = (ev) => {
   ev.preventDefault();
   const text = $("input").value.trim();
@@ -274,20 +687,57 @@ $("composer").onsubmit = (ev) => {
   post("/api/chat", { session_id: sessionId, text });
 };
 $("input").addEventListener("keydown", (ev) => {
-  if (ev.key === "Enter" && (ev.metaKey || ev.ctrlKey)) $("composer").requestSubmit();
+  if (ev.key === "Enter" && !ev.shiftKey) {
+    ev.preventDefault();
+    $("composer").requestSubmit();
+  }
 });
-$("memoryBtn").onclick = () => post("/api/memory", { session_id: sessionId, action: "view" });
+$("input").addEventListener("input", () => {
+  const el = $("input");
+  el.style.height = "auto";
+  el.style.height = Math.min(el.scrollHeight, 180) + "px";
+});
+$("memoryBtn").onclick = openMemory;
+$("casesBtn").onclick = openCases;
 $("resetBtn").onclick = async () => {
-  await fetch("/api/reset", { method: "POST", headers: { "Content-Type": "application/json" },
-                              body: JSON.stringify({ session_id: sessionId }) });
-  $("messages").innerHTML = ""; clearTrace(); renderAsk(null);
+  await fetch("/api/reset", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ session_id: sessionId }) });
+  localStorage.removeItem(sessionKey);
+  location.reload();
 };
-$("memoryPanel").onclick = (ev) => { if (ev.target.id === "memoryPanel") ev.target.style.display = "none"; };
+document.querySelectorAll(".tab").forEach((tab) => {
+  tab.onclick = () => {
+    document.querySelectorAll(".tab").forEach((t) => t.classList.toggle("active", t === tab));
+    document.querySelectorAll(".pane").forEach((p) => p.classList.toggle("active", p.id === "pane-" + tab.dataset.pane));
+  };
+});
+["memoryDrawer", "casesDrawer"].forEach((id) => {
+  $(id).addEventListener("click", (ev) => { if (ev.target.id === id) $(id).classList.remove("open"); });
+});
 
 fetch("/api/health").then((r) => r.json()).then((d) => {
-  const owners = [...new Set((d.catalog || []).map((c) => c.owner_agent))];
-  $("health").textContent = `${d.has_key ? "key 已配置" : "缺 key"} · ${owners.join(" / ") || "无能力"}`;
-}).catch(() => { $("health").textContent = "服务未就绪"; });
+  const agents = [...new Set((d.catalog || []).map((c) => c.owner_agent))];
+  const names = agents.map((a) => (a === "financial" ? "金融" : a === "health" ? "健康" : a)).join(" + ");
+  $("dot").className = "dot" + (d.has_key ? "" : " bad");
+  $("healthText").textContent = d.has_key ? `在线 · ${names || "无能力"}` : "缺 TOKENLINK_API_KEY";
+}).catch(() => {
+  $("dot").className = "dot bad";
+  $("healthText").textContent = "服务未就绪";
+});
+
+function setBusy(busy) {
+  $("sendBtn").disabled = busy;
+  if (busy) {
+    const line = document.createElement("div");
+    line.className = "msg"; line.id = "busyLine";
+    line.innerHTML = `<div class="avatar" style="background:#2a3244;color:#aab3c7">·</div><div class="bubble"><span class="spinner"><i></i><i></i><i></i></span> 正在分派给子 Agent…</div>`;
+    $("messages").appendChild(line);
+    $("messages").scrollTop = $("messages").scrollHeight;
+  } else {
+    document.getElementById("busyLine")?.remove();
+  }
+}
+
+restoreSession();
 </script>
 </body>
 </html>

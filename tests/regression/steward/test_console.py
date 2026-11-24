@@ -97,10 +97,9 @@ def test_console_runs_a_turn_and_streams_the_trace(tmp_path):
         assert result["text"] == "预算 900 元。"
         assert "session" in result or result.get("sections") is not None
 
-        session = _post(port, "/api/memory", {"session_id": "s1", "action": "view"})
-        view_items = _stream(port, session["request_id"])
-        view = next(item for item in view_items if item["type"] == "result")["payload"]
-        assert "memory" in view
+        memory = _post(port, "/api/memory", {"session_id": "s1", "action": "view"})
+        assert memory["view"]["owner"] == "local"
+        assert "facts" in memory["view"]
     finally:
         server.shutdown()
         server.server_close()
