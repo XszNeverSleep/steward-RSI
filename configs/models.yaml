@@ -6,6 +6,12 @@ providers:
     api_key_env: TOKENLINK_API_KEY
     timeout_s: 120
     max_retries: 2
+  tokenlink_hy4_flash:
+    kind: openai_compat
+    base_url: https://tokenlink.woa.com/openapi/v1
+    api_key_env: TOKENLINK_hy4_flash_API_KEY
+    timeout_s: 120
+    max_retries: 2
 
 roles:
   steward:
@@ -14,7 +20,7 @@ roles:
     modalities: [text, image]
     params: {temperature: 0.2}
   sub_agent:
-    provider: tokenlink
+    provider: tokenlink_hy4_flash
     model: hy4-flash
     modalities: [text, image]
     params: {temperature: 0.2}

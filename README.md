@@ -2,10 +2,11 @@
 
 分层 Personal Agent 研究平台：Steward + Financial/Health 子 Agent + Verifier + Codex RSI Optimizer。
 
-> 当前状态：**骨架阶段**。只有接口签名和占位，没有业务实现；`contracts/` 是 DRAFT。
+> 当前状态：共享框架仍有骨架与 DRAFT 接口；健康模块已包含独立 Agent、iOS App/USB 同步及测试台聊天，不代表全部产品能力已验收。
 
 ## 文档
 
+- [健康模块：Agent 接口、iOS App、USB 同步与测试台](integrations/health/README.md)
 - [PRD](docs/PRD.md)
 - [Architecture v0.2](docs/ARCHITECTURE.md)：目录职责、依赖方向、协议、多模态、待决问题
 - [ADR 0001](docs/adr/0001-initial-decisions.md)

@@ -1,0 +1,11 @@
+capability_id: health.calculate_body_metrics
+owner_agent: health
+owner: health
+status: draft
+version: "1"
+description: 身体指标公式计算与适用人群限制
+input_modalities: [text]
+tools: [health.calculate_body_metrics]
+test_ids:
+  - tests/regression/health/test_health_core.py::test_body_metrics
+  - tests/regression/health/test_health_core.py::test_body_missing_and_bmi_only
