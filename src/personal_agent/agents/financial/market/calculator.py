@@ -9,8 +9,10 @@ from typing import Any, NamedTuple
 
 from personal_agent.agents.financial.market.models import (
     Chart,
+    DailyRow,
     DrawdownRow,
     Instrument,
+    Kind,
     LatestRow,
     PeriodKind,
     PeriodSpec,
@@ -210,3 +212,65 @@ def line_chart(series: dict[str, tuple[Instrument, list[Bar]]]) -> Chart:
             for inst, bars in series.values()
         ],
     )
+
+
+def daily_rows(
+    inst: Instrument, bars: list[Bar], prior_close: float | None, truncated: bool
+) -> list[DailyRow]:
+    """Per-trading-day closes inside the window; the first change uses the close before it."""
+    rows: list[DailyRow] = []
+    previous = prior_close
+    for bar in bars:
+        change = None if previous in (None, 0) else round2((bar.close / previous - 1) * 100)
+        rows.append(
+            DailyRow(
+                id=inst.id,
+                name=inst.name,
+                date=bar.day,
+                close=round2(bar.close),
+                change_pct=change,
+                currency=inst.currency,
+            )
+        )
+        previous = bar.close
+    return rows
+
+
+def daily_chart(inst: Instrument, rows: list[DailyRow]) -> Chart:
+    unit = "点" if inst.kind == Kind.INDEX else "价"
+    return Chart(
+        type="line",
+        title=f"{inst.name} 日收盘（{rows[0].date} 至 {rows[-1].date}）",
+        unit=unit,
+        series=[
+            {
+                "id": inst.id,
+                "label": inst.name,
+                "points": [[row.date.isoformat(), row.close] for row in rows],
+            }
+        ],
+    )
+
+
+def daily_table(rows: list[DailyRow]) -> dict[str, Any]:
+    def signed(value: float | None) -> str:
+        if value is None:
+            return "—"
+        return f"+{value:.2f}%" if value > 0 else f"{value:.2f}%"
+
+    return {
+        "title": f"{rows[0].name} 逐日明细（{rows[0].date} 至 {rows[-1].date}）",
+        "columns": [
+            {"key": "date", "label": "日期"},
+            {"key": "close", "label": "收盘"},
+            {"key": "change_pct", "label": "日涨跌幅"},
+        ],
+        "rows": [
+            {
+                "date": row.date.isoformat(),
+                "close": f"{row.close:,.2f}",
+                "change_pct": signed(row.change_pct),
+            }
+            for row in rows
+        ],
+    }

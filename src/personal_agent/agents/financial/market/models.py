@@ -60,10 +60,11 @@ class Metric(StrEnum):
     RECOVERY = "recovery"
     LATEST = "latest"
     VALUATION = "valuation"
+    DAILY = "daily"  # day-by-day closes inside the window (one chart + table per instrument)
 
 
 PERIOD_METRICS = (Metric.RETURN, Metric.MAX_DRAWDOWN, Metric.RECOVERY)
-HISTORY_METRICS = (Metric.RETURN, Metric.MAX_DRAWDOWN, Metric.RECOVERY, Metric.LATEST)
+HISTORY_METRICS = (Metric.RETURN, Metric.MAX_DRAWDOWN, Metric.RECOVERY, Metric.LATEST, Metric.DAILY)
 
 
 class PeriodKind(StrEnum):
@@ -234,6 +235,15 @@ class Chart(BaseModel):
     series: list[dict] = Field(default_factory=list)
 
 
+class DailyRow(BaseModel):
+    id: str
+    name: str
+    date: date
+    close: float
+    change_pct: float | None  # vs the previous trading day (may predate the window)
+    currency: str
+
+
 class MarketData(BaseModel):
     metrics: list[Metric] = Field(default_factory=list)
     returns: list[ReturnRow] = Field(default_factory=list)
@@ -241,6 +251,8 @@ class MarketData(BaseModel):
     recoveries: list[RecoveryRow] = Field(default_factory=list)
     latest: list[LatestRow] = Field(default_factory=list)
     valuations: list[ValuationRow] = Field(default_factory=list)
+    daily: list[DailyRow] = Field(default_factory=list)
+    tables: list[dict] = Field(default_factory=list)  # {title, columns[{key,label}], rows[{key: cell}]} for the UI
     unsupported: list[Unsupported] = Field(default_factory=list)
     charts: list[Chart] = Field(default_factory=list)
     sources: list[SeriesInfo] = Field(default_factory=list)

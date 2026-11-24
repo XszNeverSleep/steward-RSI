@@ -1,5 +1,6 @@
 import asyncio
 import json
+from datetime import date
 from pathlib import Path
 from typing import Any
 
@@ -192,6 +193,10 @@ async def test_routes_financial_task(tmp_path):
     assert result.structured_output["explanation"] == "储蓄率 40%。"
     assert financial.requests[0].goal == "算一下我的储蓄率"
     assert financial.requests[0].parent_task_id == "parent"
+    # the router must know today's date so it never rewrites "最近一个月" into concrete dates
+    route_prompt = model.requests[0].messages[0].content
+    assert date.today().isoformat() in route_prompt
+    assert "不要换算成具体日期" in route_prompt
 
 
 async def test_routes_health_task_with_history(tmp_path):
@@ -597,3 +602,16 @@ async def test_declined_facts_are_not_offered_again(tmp_path):
     stored = store.remember([MemoryFact(key="monthly_income", value=30000, quote="y")])
     assert stored == []
     assert store.load().facts == {}
+
+
+async def test_financial_tables_and_charts_reach_the_steward_output(tmp_path):
+    table = {"title": "纳斯达克综合指数 逐日明细", "columns": [{"key": "date", "label": "日期"}], "rows": [{"date": "2026-11-23"}]}
+    chart = {"type": "line", "title": "纳指 日收盘", "unit": "点", "series": [{"id": "ixic", "points": [["2026-11-23", 24089.56]]}]}
+    model = FakeModel(routes=[plan(step("s1", "financial", "纳指逐日走势"))])
+    financial = FakeAgent("financial", [product(explanation="逐日明细见表格。", data={"tables": [table], "charts": [chart]})])
+    _, steward = build(tmp_path, model, financial)
+
+    result = await turn(steward, make_ctx("纳指最近一个月每天多少", model))
+    output = result.structured_output
+    assert output["tables"] == [table]
+    assert output["charts"] == [chart]

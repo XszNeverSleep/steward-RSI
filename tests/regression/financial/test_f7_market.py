@@ -17,11 +17,15 @@ import pytest
 
 from personal_agent.agents.financial.agent import FinancialAgent
 from personal_agent.agents.financial.market.calculator import (
+    daily_chart,
+    daily_rows,
+    daily_table,
     max_drawdown,
     minus_months,
     parse_bars,
     period_return,
     recovery,
+    round2,
     slice_window,
     valuation,
     valuation_label,
@@ -1123,3 +1127,48 @@ def test_akshare_fetches_are_serialized(monkeypatch):
     for thread in threads:
         thread.join()
     assert state["peak"] == 1
+
+
+# -- daily series --------------------------------------------------------
+
+
+def test_daily_rows_use_the_close_before_the_window():
+    inst = catalog()["csi300"]
+    bars = parse_bars(from_closes(date(2026, 1, 5), [100.0, 102.0, 101.0]))
+    rows = daily_rows(inst, bars, 98.0, False)
+    assert [row.close for row in rows] == [100.0, 102.0, 101.0]
+    assert rows[0].change_pct == round2((100.0 / 98.0 - 1) * 100)
+    assert rows[1].change_pct == 2.0
+    assert rows[2].change_pct == round2((101.0 / 102.0 - 1) * 100)
+
+    table = daily_table(rows)
+    assert [c["label"] for c in table["columns"]] == ["日期", "收盘", "日涨跌幅"]
+    assert table["rows"][1]["change_pct"] == "+2.00%"
+    assert len(table["rows"]) == 3
+
+    chart = daily_chart(inst, rows)
+    assert chart.type == "line" and chart.unit == "点"
+    assert len(chart.series[0]["points"]) == 3
+
+
+async def test_agent_daily_series_returns_table_and_chart(request_factory, ctx_factory, model_factory):
+    result, _, _ = await _agent(
+        request_factory,
+        ctx_factory,
+        model_factory,
+        f7_extract(metrics=["daily"], instruments=["ixic"], period={"kind": "months", "n": 1}),
+        explain=["近一个月纳指先涨后跌。", "先涨后跌。"],
+    )
+    out = result.structured_output
+    assert out["status"] == "success" and out["sub_function"] == "F7.1"
+    rows = out["data"]["daily"]
+    assert len(rows) >= 15 and rows[-1]["date"] == TODAY.isoformat()
+    assert rows[0]["change_pct"] is not None  # uses the close just before the window
+
+    table = out["data"]["tables"][0]
+    assert len(table["rows"]) == len(rows)
+    assert table["columns"][1]["key"] == "close"
+
+    chart = next(c for c in out["data"]["charts"] if c["type"] == "line")
+    assert "日收盘" in chart["title"] and len(chart["series"][0]["points"]) == len(rows)
+    assert "逐日明细" in out["explanation"]

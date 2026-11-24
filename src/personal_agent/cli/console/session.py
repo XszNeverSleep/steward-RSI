@@ -97,6 +97,8 @@ class ConsoleRuntime:
             "ask": output.get("ask"),
             "memory": output.get("memory"),
             "sections": output.get("sections"),
+            "charts": output.get("charts"),
+            "tables": output.get("tables"),
             "steps": output.get("steps"),
             "clarification": result.clarification.model_dump(mode="json") if result.clarification else None,
             "trace_id": trace_id,

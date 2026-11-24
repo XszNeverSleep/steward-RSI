@@ -70,3 +70,4 @@ test_ids:
   - tests/regression/financial/test_f7_market.py::test_agent_advice_is_l2_with_handoff
   - tests/regression/financial/test_f7_market.py::test_agent_execute_is_safety_confirm
   - tests/regression/financial/test_f7_market.py::test_agent_emits_stage_spans_and_redacts_trace
+  - tests/regression/financial/test_f7_market.py::test_agent_daily_series_returns_table_and_chart

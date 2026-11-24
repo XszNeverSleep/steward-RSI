@@ -6,7 +6,7 @@
 ```json
 {
   "intent": "query | other",
-  "metrics": ["return", "max_drawdown", "recovery", "latest", "valuation"],
+  "metrics": ["return", "max_drawdown", "recovery", "latest", "valuation", "daily"],
   "instruments": ["标的 id"],
   "groups": ["分组 id"],
   "countries": ["国家 / 地区名"],
@@ -27,7 +27,9 @@
   - `max_drawdown`：最大回撤、从最高点最多跌了多少、最惨的时候跌了多少；
   - `recovery`：回撤之后修复了没有、回到前高没有；
   - `latest`：现在多少点、最新价、看看行情 / 盘面 / 分时（只能给最近收盘日数据）；
-  - `valuation`：估值、PE、PB、市盈率、市净率、贵不贵、估值分位。
+  - `valuation`：估值、PE、PB、市盈率、市净率、贵不贵、估值分位；
+  - `daily`：逐日走势、每天多少、具体到天、日线、按交易日列出点位和日涨跌幅（只对这些指数/品种逐个交易日给收盘，通常只问一个标的；
+    没说时间就默认最近一个月）。
   - 用户本轮没提新的指标、只改了时间或标的（例如“把时间换成今年以来再排一次”“跟同期沪深 300 比呢”），`metrics` 输出 `[]`，系统会沿用上一轮。
 - 标的三种写法，按用户原话选：
   - 用户点名具体指数或品种 → `instruments` 填目录 id（看名称和别名）。

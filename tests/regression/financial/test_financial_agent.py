@@ -1143,6 +1143,14 @@ async def test_charts_are_hoisted_to_the_result(ctx_factory, request_factory):
     assert result.structured_output["data"]["charts"] == [chart]
 
 
+async def test_tables_are_hoisted_to_the_result(ctx_factory, request_factory):
+    table = {"title": "纳斯达克综合指数 逐日明细", "columns": [{"key": "date", "label": "日期"}], "rows": [{"date": "2026-11-23"}]}
+    model = RoutingModel(orchestrator_plan=[plan(("F7", "纳指逐日走势"))])
+    f7 = FakeRunner(product("F7.1", F7_TEXT, data={"daily": [], "tables": [table]}))
+    result = await _orchestrate(_ctx(ctx_factory, request_factory, "纳指每天多少", model), {"F7": f7})
+    assert result.structured_output["data"]["tables"] == [table]
+
+
 async def test_f4_top_level_charts_reach_the_result(ctx_factory, request_factory):
     line = {"type": "line", "title": "储蓄账户余额曲线", "unit": "元", "series": [{"name": "余额", "points": [[0, 1]]}]}
     model = RoutingModel(orchestrator_plan=[plan(("F4", "攒钱测算"))])

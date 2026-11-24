@@ -70,6 +70,10 @@
   .chart { margin-top: 10px; border: 1px solid var(--line); border-radius: 10px; padding: 10px 12px; background: #fcfdff; }
   .chart-title { font-size: 12px; font-weight: 600; color: var(--muted); margin-bottom: 8px; }
   .bar-row { display: grid; grid-template-columns: 132px 1fr 74px; gap: 8px; align-items: center; font-size: 12px; margin: 3px 0; }
+  .table-wrap { max-height: 260px; overflow: auto; border: 1px solid var(--line); border-radius: 10px; margin: 8px 0; }
+  table.data { width: 100%; border-collapse: collapse; font-size: 12px; }
+  table.data th { position: sticky; top: 0; background: #f3f4f6; color: var(--muted); font-weight: 600; text-align: left; padding: 5px 9px; border-bottom: 1px solid var(--line); }
+  table.data td { padding: 4px 9px; border-bottom: 1px solid #eef0f3; font-variant-numeric: tabular-nums; }
   .bar-label { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .bar-track { position: relative; height: 10px; background: #eef1f5; border-radius: 6px; overflow: hidden; }
   .bar-fill { position: absolute; top: 0; bottom: 0; border-radius: 6px; }
@@ -192,7 +196,7 @@ function renderAssistant(product, clarification) {
     safetyBadge(product.safety_level),
     product.sub_function ? `<span class="path">${esc(product.sub_function)}</span>` : "",
   ].join(" ");
-  let html = `<div class="meta">${meta}</div><div>${esc(product.explanation || "")}</div>${chartsHtml(product)}`;
+  let html = `<div class="meta">${meta}</div><div>${esc(product.explanation || "")}</div>${tablesHtml(product)}${chartsHtml(product)}`;
   // The explanation usually already lists the questions; show only what is missing, full text folded.
   if (clarification && clarification.question && !(product.explanation || "").includes(clarification.question)) {
     const fields = (clarification.missing_fields || []).join("、");
@@ -205,6 +209,34 @@ function renderAssistant(product, clarification) {
 // ---- charts (chart data comes from F1/F4/F7; render it here instead of saying "见下方") ----
 const PALETTE = ["#2563eb", "#ea580c", "#059669", "#7c3aed", "#0891b2", "#dc2626", "#ca8a04", "#db2777", "#4f46e5", "#0d9488"];
 
+function tablesOf(product) {
+  const list = [];
+  if (Array.isArray(product.tables)) list.push(...product.tables);
+  const data = product.data || {};
+  if (Array.isArray(data.tables)) list.push(...data.tables);
+  for (const step of data.steps || []) {
+    const tables = (step.data || {}).tables;
+    if (Array.isArray(tables)) list.push(...tables);
+  }
+  const seen = new Set();
+  return list.filter((table) => {
+    if (!table || !Array.isArray(table.columns)) return false;
+    const key = String(table.title || "");
+    if (seen.has(key)) return false;
+    seen.add(key);
+    return true;
+  });
+}
+function tablesHtml(product) {
+  const tables = tablesOf(product);
+  if (!tables.length) return "";
+  return tables.map((table) => {
+    const head = table.columns.map((c) => `<th>${esc(c.label)}</th>`).join("");
+    const body = (table.rows || []).map((row) =>
+      `<tr>${table.columns.map((c) => `<td>${esc(row[c.key])}</td>`).join("")}</tr>`).join("");
+    return `<div class="chart-title">${esc(table.title || "")}</div><div class="table-wrap"><table class="data"><thead><tr>${head}</tr></thead><tbody>${body}</tbody></table></div>`;
+  }).join("");
+}
 function chartsOf(product) {
   const list = [];
   if (Array.isArray(product.charts)) list.push(...product.charts);

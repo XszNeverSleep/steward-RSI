@@ -198,6 +198,20 @@
   .case:hover { border-color: #3a4766; background: var(--panel-2); }
   .case .what { color: var(--faint); font-size: 12px; display: block; margin-top: 2px; }
 
+  .visuals { display: flex; flex-direction: column; gap: 12px; margin-top: 12px; }
+  .table-wrap { max-height: 280px; overflow: auto; border: 1px solid var(--line); border-radius: 10px; }
+  .table-title, .chart-title { font-size: 12px; color: var(--dim); margin-bottom: 6px; }
+  table.data { width: 100%; border-collapse: collapse; font-size: 12.5px; }
+  table.data th { position: sticky; top: 0; background: #1a2233; color: var(--dim); font-weight: 600; text-align: left;
+                  padding: 6px 10px; border-bottom: 1px solid var(--line); }
+  table.data td { padding: 5px 10px; border-bottom: 1px solid var(--line-soft); font-variant-numeric: tabular-nums; }
+  table.data tr:last-child td { border-bottom: 0; }
+  .chart { background: #101623; border: 1px solid var(--line); border-radius: 10px; padding: 10px 12px; }
+  .chart svg { display: block; width: 100%; height: auto; }
+  .bar-row { display: grid; grid-template-columns: 140px 1fr 64px; gap: 8px; align-items: center; font-size: 12.5px; padding: 2px 0; }
+  .bar-track { height: 8px; background: #1b2333; border-radius: 6px; overflow: hidden; }
+  .bar-fill { height: 100%; border-radius: 6px; }
+  .bar-val { text-align: right; font-variant-numeric: tabular-nums; color: var(--dim); }
   .spinner { display: inline-flex; gap: 6px; align-items: center; color: var(--dim); font-size: 12px; }
   .spinner i {
     width: 6px; height: 6px; border-radius: 50%; background: var(--accent); animation: b 1s infinite ease-in-out;
@@ -362,7 +376,9 @@ function renderResult(payload) {
     });
     extra.appendChild(line);
   }
-  addMessage("steward", payload.text || "（没有返回内容）", { meta: metaParts.join(""), extra: extra.childElementCount ? extra : null });
+  const bubble = addMessage("steward", payload.text || "（没有返回内容）", { meta: metaParts.join(""), extra: extra.childElementCount ? extra : null });
+  const visuals = renderVisuals(payload);
+  if (visuals.childElementCount) bubble.appendChild(visuals);
   renderReceipt(payload);
   renderAsk(payload.ask);
   if (mem.view) renderMemorySheet(mem.view);
@@ -580,6 +596,119 @@ function traceEvent(item) {
   row.innerHTML = `<span class="name">↳ ${esc(item.event_type || "")}</span><span class="ev">${esc(brief)}</span>`;
   $("trace").appendChild(row);
   $("trace").scrollTop = $("trace").scrollHeight;
+}
+
+/* ---------- tables & charts ---------- */
+const SERIES_COLORS = ["#6c8cff", "#43d6b5", "#e3b341", "#ff8f6b", "#b08cff"];
+
+function renderVisuals(payload) {
+  const wrap = document.createElement("div");
+  wrap.className = "visuals";
+  (payload.tables || []).forEach((t) => wrap.appendChild(renderTable(t)));
+  (payload.charts || []).forEach((c) => wrap.appendChild(renderChart(c)));
+  return wrap;
+}
+
+function renderTable(table) {
+  const box = document.createElement("div");
+  const title = document.createElement("div");
+  title.className = "table-title";
+  title.textContent = table.title || "";
+  box.appendChild(title);
+  const wrap = document.createElement("div");
+  wrap.className = "table-wrap";
+  const html = [`<table class="data"><thead><tr>${(table.columns || []).map((c) => `<th>${esc(c.label)}</th>`).join("")}</tr></thead><tbody>`];
+  (table.rows || []).forEach((row) => {
+    html.push(`<tr>${(table.columns || []).map((c) => `<td>${esc(row[c.key])}</td>`).join("")}</tr>`);
+  });
+  html.push("</tbody></table>");
+  wrap.innerHTML = html.join("");
+  box.appendChild(wrap);
+  return box;
+}
+
+function renderChart(chart) {
+  const box = document.createElement("div");
+  box.className = "chart";
+  const title = document.createElement("div");
+  title.className = "chart-title";
+  title.textContent = `${chart.title || ""}${chart.unit ? `（${chart.unit}）` : ""}`;
+  box.appendChild(title);
+  if (chart.type === "line" && (chart.series || []).length) box.appendChild(lineSvg(chart));
+  else if (chart.type === "bar" && (chart.items || []).length) box.appendChild(barList(chart));
+  return box;
+}
+
+function lineSvg(chart) {
+  const W = 640, H = 220, L = 52, R = 12, T = 12, B = 26;
+  const series = chart.series.map((s) => ({ ...s, points: (s.points || []).filter((p) => Array.isArray(p) && p.length >= 2) }));
+  const values = series.flatMap((s) => s.points.map((p) => Number(p[1])));
+  const min = Math.min(...values), max = Math.max(...values);
+  const span = max - min || 1;
+  const x = (i, n) => L + (n <= 1 ? 0 : (i / (n - 1)) * (W - L - R));
+  const y = (v) => T + (1 - (v - min) / span) * (H - T - B);
+  const ns = "http://www.w3.org/2000/svg";
+  const svg = document.createElementNS(ns, "svg");
+  svg.setAttribute("viewBox", `0 0 ${W} ${H}`);
+  const grid = (value, label) => {
+    const line = document.createElementNS(ns, "line");
+    line.setAttribute("x1", L); line.setAttribute("x2", W - R);
+    line.setAttribute("y1", y(value)); line.setAttribute("y2", y(value));
+    line.setAttribute("stroke", "#23293a"); line.setAttribute("stroke-width", "1");
+    svg.appendChild(line);
+    const text = document.createElementNS(ns, "text");
+    text.setAttribute("x", 4); text.setAttribute("y", y(value) + 4); text.setAttribute("fill", "#6a7488");
+    text.setAttribute("font-size", "10");
+    text.textContent = label;
+    svg.appendChild(text);
+  };
+  grid(max, max.toLocaleString());
+  grid(min, min.toLocaleString());
+  series.forEach((s, idx) => {
+    const color = SERIES_COLORS[idx % SERIES_COLORS.length];
+    const path = document.createElementNS(ns, "polyline");
+    path.setAttribute("fill", "none");
+    path.setAttribute("stroke", color);
+    path.setAttribute("stroke-width", "1.8");
+    path.setAttribute("points", s.points.map((p, i) => `${x(i, s.points.length)},${y(Number(p[1]))}`).join(" "));
+    svg.appendChild(path);
+    const last = s.points[s.points.length - 1];
+    const dot = document.createElementNS(ns, "circle");
+    dot.setAttribute("cx", x(s.points.length - 1, s.points.length));
+    dot.setAttribute("cy", y(Number(last[1])));
+    dot.setAttribute("r", "2.6"); dot.setAttribute("fill", color);
+    svg.appendChild(dot);
+  });
+  const first = series[0].points[0], last = series[0].points[series[0].points.length - 1];
+  const xText = (text, anchor) => {
+    const t = document.createElementNS(ns, "text");
+    t.setAttribute("x", anchor === "start" ? L : W - R);
+    t.setAttribute("y", H - 6);
+    t.setAttribute("fill", "#6a7488"); t.setAttribute("font-size", "10");
+    t.setAttribute("text-anchor", anchor);
+    t.textContent = text;
+    svg.appendChild(t);
+  };
+  xText(String(first[0]), "start");
+  xText(String(last[0]), "end");
+  return svg;
+}
+
+function barList(chart) {
+  const box = document.createElement("div");
+  const items = chart.items || [];
+  const max = Math.max(...items.map((i) => Math.abs(Number(i.value) || 0)), 1);
+  items.forEach((item) => {
+    const row = document.createElement("div");
+    row.className = "bar-row";
+    const pct = Math.abs(Number(item.value) || 0) / max * 100;
+    const color = Number(item.value) >= 0 ? "#43d6b5" : "#ff6b6b";
+    row.innerHTML = `<span>${esc(item.label)}</span>
+      <span class="bar-track"><span class="bar-fill" style="width:${pct}%;background:${color}"></span></span>
+      <span class="bar-val">${esc(String(item.value))}${esc(chart.unit || "")}</span>`;
+    box.appendChild(row);
+  });
+  return box;
 }
 
 /* ---------- memory ---------- */

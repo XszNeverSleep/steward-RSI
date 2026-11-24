@@ -14,6 +14,7 @@ from personal_agent.agents.financial.market.calculator import (
 )
 from personal_agent.agents.financial.market.catalog import catalog
 from personal_agent.agents.financial.market.models import (
+    DailyRow,
     ExplanationFacts,
     FactBlock,
     FactNumber,
@@ -219,6 +220,44 @@ def _source_block(data: MarketData, prior_cache: date | None) -> tuple[FactBlock
     return FactBlock(key="source", title="数据来源", lines=lines), required
 
 
+def _daily_block(data: MarketData) -> FactBlock:
+    by_inst: dict[str, list[DailyRow]] = {}
+    for row in data.daily:
+        by_inst.setdefault(row.id, []).append(row)
+    lines: list[str] = []
+    numbers: list[FactNumber] = []
+    for rows in by_inst.values():
+        first, last = rows[0], rows[-1]
+        high = max(rows, key=lambda r: r.close)
+        low = min(rows, key=lambda r: r.close)
+        changes = [r for r in rows if r.change_pct is not None]
+        lines.append(
+            f"{last.name}：{first.date} 至 {last.date} 共 {len(rows)} 个交易日，"
+            f"收盘从 {first.close:.2f} 到 {last.close:.2f}。"
+        )
+        lines.append(f"区间最高收盘 {high.close:.2f}（{high.date}），最低收盘 {low.close:.2f}（{low.date}）。")
+        if changes:
+            best = max(changes, key=lambda r: r.change_pct)
+            worst = min(changes, key=lambda r: r.change_pct)
+            lines.append(
+                f"最大单日涨幅 {best.change_pct:+.2f}%（{best.date}），"
+                f"最大单日跌幅 {worst.change_pct:+.2f}%（{worst.date}）。"
+            )
+            numbers += [
+                _n("best_day", "最大单日涨幅", abs(best.change_pct), "%"),
+                _n("worst_day", "最大单日跌幅", abs(worst.change_pct), "%"),
+            ]
+        lines.append("逐日明细（日期、收盘、日涨跌幅）在下方表格和折线图里，正文只做概括，不要逐行罗列数字。")
+        unit = _level_unit(last.id)
+        numbers += [
+            _n("start_close", "区间首日收盘", first.close, unit, must=True),
+            _n("end_close", "区间末日收盘", last.close, unit, must=True),
+            _n("high_close", "区间最高收盘", high.close, unit),
+            _n("low_close", "区间最低收盘", low.close, unit),
+        ]
+    return FactBlock(key="daily", title="逐日走势", lines=lines, numbers=numbers)
+
+
 def build_facts(plan: TurnPlan, data: MarketData, status: ProductStatus, prior_cache: date | None) -> ExplanationFacts:
     blocks: list[FactBlock] = []
     required: list[str] = []
@@ -276,6 +315,8 @@ def build_facts(plan: TurnPlan, data: MarketData, status: ProductStatus, prior_c
             )
         )
         required.append("日频")
+    if data.daily:
+        blocks.append(_daily_block(data))
     if data.returns:
         blocks.append(_returns_block(data, plan.sort))
     if data.drawdowns:
@@ -301,10 +342,9 @@ def build_facts(plan: TurnPlan, data: MarketData, status: ProductStatus, prior_c
         )
         required.append("适中")
     if data.charts:
-        names = {"bar": "排序柱状图", "line": "归一化走势对比图（起点 = 100）"}
-        blocks.append(
-            FactBlock(key="charts", title="图表", lines=[f"{'、'.join(names[c.type] for c in data.charts)}见下方。"])
-        )
+        names = {"bar": "排序柱状图", "line": "走势折线图"}
+        titles = [c.title or names.get(c.type, "图表") for c in data.charts]
+        blocks.append(FactBlock(key="charts", title="图表", lines=[f"{'、'.join(titles)}见下方。"]))
     if data.unsupported:
         block, phrases = _unsupported_block(data, "estimate" in flags)
         blocks.append(block)

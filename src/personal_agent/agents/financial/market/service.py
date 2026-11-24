@@ -13,9 +13,13 @@ from pydantic import ValidationError
 from personal_agent.agents.financial.market.calculator import (
     LINE_CHART_MAX,
     bar_chart,
+    daily_chart,
+    daily_rows,
+    daily_table,
     latest_close,
     line_chart,
     max_drawdown,
+    minus_months,
     parse_bars,
     period_return,
     recovery,
@@ -45,6 +49,7 @@ from personal_agent.agents.financial.market.models import (
     MarketOutput,
     MarketState,
     Metric,
+    PeriodKind,
     ProductStatus,
     SeriesInfo,
     Unsupported,
@@ -260,7 +265,13 @@ def _info(inst: Instrument, output: dict[str, Any]) -> SeriesInfo:
 def _compute(plan: TurnPlan, history: dict[str, Any], valuations: dict[str, Any], today: date) -> MarketData:
     data = MarketData(metrics=plan.metrics, unsupported=list(plan.unsupported))
     metrics = set(plan.metrics)
-    anchor_end = window(plan.period, today) if plan.history and metrics & set(PERIOD_METRICS) else None
+    wants_daily = Metric.DAILY in metrics
+    anchor_end = None
+    if plan.history and (metrics & set(PERIOD_METRICS) or wants_daily):
+        if plan.period.kind == PeriodKind.NONE:
+            anchor_end = (minus_months(today, 1), today) if wants_daily else None
+        else:
+            anchor_end = window(plan.period, today)
     series = {}
     for inst in plan.history:
         output = history.get(inst.id)
@@ -284,6 +295,12 @@ def _compute(plan: TurnPlan, history: dict[str, Any], valuations: dict[str, Any]
                     data.drawdowns.append(dd)
                     if Metric.RECOVERY in metrics:
                         data.recoveries.append(recovery(dd, selected[-1]))
+            if wants_daily:
+                prior = next((b.close for b in reversed(bars) if b.day < selected[0].day), None)
+                rows = daily_rows(inst, selected, prior, truncated)
+                data.daily.extend(rows)
+                data.tables.append(daily_table(rows))
+                data.charts.append(daily_chart(inst, rows))
         if Metric.LATEST in metrics:
             last = latest_close(inst, bars, today)
             if last is not None:
@@ -441,7 +458,7 @@ async def _run_f7(ctx: ExecutionContext, usages: list[Usage], evidence: list[str
         data = _compute(plan, history, valuations, today)
         data.sources = sources
         status = plan.status
-        computed = data.returns or data.drawdowns or data.latest or data.valuations
+        computed = data.returns or data.drawdowns or data.latest or data.valuations or data.daily
         if status == ProductStatus.SUCCESS and requested and not computed:
             status = ProductStatus.FAIL
         cached = [s.as_of for s in sources if s.source == "cache"]

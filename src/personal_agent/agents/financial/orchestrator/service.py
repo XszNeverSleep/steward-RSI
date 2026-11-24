@@ -140,17 +140,25 @@ def _build_output(final: GraphState, context: dict[str, Any], notes: list[str]) 
     todos, steps = final.get("todos", []), final.get("steps", [])
     outcome = final.get("outcome")
     charts: list[dict[str, Any]] = []
+    tables: list[dict[str, Any]] = []
     seen: set[tuple[str, str]] = set()
+    seen_tables: set[str] = set()
     for step in steps:
         for chart in (step.data or {}).get("charts") or []:
             key = (str(chart.get("type")), str(chart.get("title")))
             if key not in seen:
                 seen.add(key)
                 charts.append(chart)
+        for table in (step.data or {}).get("tables") or []:
+            key = str(table.get("title"))
+            if key not in seen_tables:
+                seen_tables.add(key)
+                tables.append(table)
     data = OrchestratorData(
         todos=todos,
         steps=steps,
         charts=charts,
+        tables=tables,
         reply_kind=final.get("reply_kind"),
         state=OrchestratorState(
             todos=todos,

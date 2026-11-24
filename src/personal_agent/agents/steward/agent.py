@@ -246,6 +246,7 @@ class StewardAgent:
         if any(s["safety_level"] == "L2" for s in sections) and review.needs_risk_notice("L2", body):
             body = review.append_risk_notice(body)
         status = "success" if any(o.result.status == AgentStatus.SUCCESS for o in outcomes) else "fail"
+        charts, tables = _collect_visuals(outcomes)
         session.remember("user", _goal_text(ctx.request), _domain_label(outcomes))
         session.remember("steward", body, _domain_label(outcomes))
         output = StewardOutput(
@@ -254,6 +255,8 @@ class StewardAgent:
             sub_function="+".join(o.step.domain for o in outcomes) or "none",
             explanation=body,
             sections=sections,
+            charts=charts,
+            tables=tables,
             steps=[self._step_summary(o) for o in outcomes],
             memory=_memory_view(stored, used),
             session=session.model_dump(mode="json"),
@@ -531,6 +534,7 @@ class StewardAgent:
     ) -> tuple[RouteDecision, Usage]:
         prompt = _render(
             "route.md",
+            today=date.today().isoformat(),
             catalog=_catalog_text(self.registry),
             memory=_memory_text(doc),
             pending=_pending_text(session),
@@ -736,6 +740,27 @@ def _invented_numbers(text: str, sources: str) -> bool:
     """True when the coordination text cites a number that is not in the sub-agent results."""
     allowed = set(re.findall(r"\d+(?:\.\d+)?", sources))
     return any(raw not in allowed for raw in re.findall(r"\d+(?:\.\d+)?", text))
+
+
+def _collect_visuals(outcomes: list[StepOutcome]) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+    """Charts and tables a sub-agent produced this turn, deduplicated for the front end."""
+    charts: list[dict[str, Any]] = []
+    tables: list[dict[str, Any]] = []
+    seen_charts: set[tuple[str, str]] = set()
+    seen_tables: set[str] = set()
+    for outcome in outcomes:
+        data = (outcome.result.structured_output or {}).get("data") or {}
+        for chart in data.get("charts") or []:
+            key = (str(chart.get("type")), str(chart.get("title")))
+            if key not in seen_charts:
+                seen_charts.add(key)
+                charts.append(chart)
+        for table in data.get("tables") or []:
+            title = str(table.get("title"))
+            if title not in seen_tables:
+                seen_tables.add(title)
+                tables.append(table)
+    return charts, tables
 
 
 def _domain_label(outcomes: list[StepOutcome]) -> str | None:

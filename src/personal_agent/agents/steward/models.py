@@ -152,6 +152,8 @@ class StewardOutput(BaseModel):
     sub_function: str = "none"
     explanation: str = ""
     sections: list[dict[str, Any]] = Field(default_factory=list)
+    charts: list[dict[str, Any]] = Field(default_factory=list)
+    tables: list[dict[str, Any]] = Field(default_factory=list)
     steps: list[dict[str, Any]] = Field(default_factory=list)
     ask: AskPayload | None = None
     memory: dict[str, Any] = Field(default_factory=dict)
