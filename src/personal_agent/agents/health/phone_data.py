@@ -3,11 +3,11 @@ import json
 import os
 import signal
 import sys
-from datetime import UTC, date, datetime
+from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 from typing import Literal, Protocol
 
-from pydantic import Field, model_validator
+from pydantic import Field, PrivateAttr, model_validator
 
 from personal_agent.agents.health.context import HealthContext, HealthError
 from personal_agent.agents.health.schemas import HealthAbilityResult, HealthModel
@@ -48,9 +48,11 @@ class PhoneDataRequest(HealthModel):
     max_age_minutes: int = Field(default=1440, ge=1, le=43200)
     sync_mode: Literal["cache_only", "sync_if_stale", "sync_now"] = "cache_only"
     refresh_if_stale: bool = False
+    _sleep_lookback: bool = PrivateAttr(default=False)
 
     @model_validator(mode="after")
     def date_range(self):
+        self._sleep_lookback = self.start is None and self.end is None and "sleepAnalysis" in self.metrics
         end = self.end or date.today()
         start = self.start or end
         if start > end or (end - start).days > 30 or end > date.today():
@@ -233,13 +235,15 @@ async def query_phone_health_data(
         if getattr(provider, "delivery_mode", "pull") == "push"
         else request.max_age_minutes
     )
+    sync_start = request.start - timedelta(days=1) if request._sleep_lookback else request.start
     for metric in request.metrics:
+        metric_start = sync_start if metric == "sleepAnalysis" else request.start
         ctx.charge_step()
         data = await provider.call(
             "get_health_data",
             {
                 "type": metric,
-                "start": request.start.isoformat(),
+                "start": metric_start.isoformat(),
                 "end": request.end.isoformat(),
                 "limit": request.limit,
             },
@@ -260,6 +264,8 @@ async def query_phone_health_data(
         except (ValueError, TypeError, AttributeError):
             old = True
         data["stale"] = old
+        data["rangeStart"] = metric_start.isoformat()
+        data["rangeEnd"] = request.end.isoformat()
         data["samples"] = [normalize_sample(row) for row in rows[: request.limit]]
         responses[metric] = data
         stale |= old
@@ -295,7 +301,7 @@ async def query_phone_health_data(
             sync_error = (
                 "未授权连接已配对手机；需HEALTHSYNC_ALLOW_PHONE_SYNC=yes且未设置--no-phone-sync"
             )
-        elif (date.today() - request.start).days >= 7:
+        elif (date.today() - sync_start).days >= 7:
             sync_error = "当前同步仅覆盖近7天，不能刷新更早日期"
         elif ctx.steps_used + 1 + len(request.metrics) > ctx.max_steps:
             sync_error = "当前预算不足以同步并重新核验；未连接手机"
@@ -304,7 +310,7 @@ async def query_phone_health_data(
                 ctx.charge_step()
                 await provider.call(
                     "sync_from_iphone",
-                    {"days": (date.today() - request.start).days + 1, "types": request.metrics},
+                    {"days": (date.today() - sync_start).days + 1, "types": request.metrics},
                 )
                 result = await query_phone_health_data(
                     ctx,

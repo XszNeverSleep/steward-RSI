@@ -167,9 +167,25 @@ def cycle(cli, metrics, directory):
     reconnect(cli, port)
     if interface not in connected_usb_interfaces():
         return {"status": "waiting_usb", "note": "USB已断开"}
-    result = sync(days=1, types=metrics, timeout=45, cli=cli, directory=directory)
-    return {"status": "ok", "filesWritten": result["filesWritten"],
-            "samplesWritten": result["samplesWritten"], "completedAt": result["completedAt"]}
+    outcomes = {}
+    files_written = samples_written = 0
+    for metric in metrics:
+        if interface not in connected_usb_interfaces():
+            outcomes[metric] = {"status": "waiting_usb"}
+            continue
+        try:
+            result = sync(days=2 if metric == "sleepAnalysis" else 1, types=[metric],
+                          timeout=15, cli=cli, directory=directory)
+        except (SyncError, OSError, ValueError, subprocess.SubprocessError):
+            outcomes[metric] = {"status": "sync_failed"}
+            continue
+        outcomes[metric] = {"status": "ok", "samplesWritten": result["samplesWritten"]}
+        files_written += result["filesWritten"]
+        samples_written += result["samplesWritten"]
+    succeeded = sum(item["status"] == "ok" for item in outcomes.values())
+    return {"status": "ok" if succeeded == len(metrics) else "partial" if succeeded else "sync_failed",
+            "filesWritten": files_written, "samplesWritten": samples_written,
+            "completedAt": datetime.now(UTC).isoformat(timespec="seconds"), "perMetric": outcomes}
 
 
 def run_once(metrics):

@@ -4,8 +4,22 @@
 const state = {
   runs: [], runId: null, run: null, caseId: null, caseData: null, tab: "trace",
   filters: { q: "", verdict: "", ability: "", type: "", attribution: "" },
-  pollRun: null, pollCase: null, datasets: [],
+  pollRun: null, pollCase: null, datasets: [], thinkingEnabled: true,
 };
+
+function syncThinkingButtons() {
+  for (const button of document.querySelectorAll("[data-thinking-toggle]")) {
+    button.textContent = state.thinkingEnabled ? "思考：开启" : "思考：关闭";
+    button.setAttribute("aria-pressed", String(state.thinkingEnabled));
+  }
+}
+
+document.addEventListener("click", (event) => {
+  if (!event.target.closest("[data-thinking-toggle]")) return;
+  state.thinkingEnabled = !state.thinkingEnabled;
+  syncThinkingButtons();
+  toast(`${state.thinkingEnabled ? "已开启" : "已关闭"}思考；聊天下一轮及新建测试生效，不影响正在执行的请求`);
+});
 
 const VERDICT_TEXT = { pass: "通过", fail: "失败", inconclusive: "待定", skipped: "跳过", error: "异常" };
 const STATE_TEXT = { running: "运行中", done: "已完成", cancelled: "已取消", error: "出错", interrupted: "已中断" };
@@ -445,6 +459,7 @@ async function openNewRun() {
   const limit = el("input", { type: "number", min: 1, placeholder: "不限" });
   const conc = el("input", { type: "number", min: 1, max: 16, value: 4 });
   const judge = el("select", {}, el("option", { value: "1" }, "开启（语义要点由大模型裁判）"), el("option", { value: "0" }, "关闭（语义项记为待定）"));
+  const thinking = el("button", { type: "button", class: "btn ghost", "data-thinking-toggle": "", "aria-pressed": String(state.thinkingEnabled) }, state.thinkingEnabled ? "思考：开启" : "思考：关闭");
   const media = el("select", {}, el("option", { value: "simulated" }, "模拟 M0：用用例中的图片文字描述"), el("option", { value: "vision" }, "视觉 M0：读真实图片（hy4-flash）"), el("option", { value: "skip" }, "跳过图片用例"));
   const confirm = el("select", {}, el("option", { value: "auto" }, "按用例期望轮次（期望 need_info 评第一轮）"), el("option", { value: "all" }, "模拟用户对照屏幕全部确认"), el("option", { value: "clear_only" }, "只确认清晰项（置信度≥0.85）"), el("option", { value: "off" }, "不确认（停在待核对）"));
   const label = el("input", { type: "text", placeholder: "例如：baseline / 改进红旗规则后" });
@@ -458,6 +473,7 @@ async function openNewRun() {
         case_ids: caseIds.value.split(",").map((s) => s.trim()).filter(Boolean),
         limit: limit.value ? Number(limit.value) : null, concurrency: Number(conc.value || 4),
         judge: judge.value === "1", media_mode: media.value, confirm_policy: confirm.value, label: label.value.trim(),
+        thinking_enabled: state.thinkingEnabled,
       };
       const { run_id } = await api("/api/runs", body);
       closeModal();
@@ -470,6 +486,7 @@ async function openNewRun() {
     ...field("数据集", dataset), ...field("数据划分", split, "测试集不得用于 RSI 优化；门禁晋升需跑完整测试集"),
     ...field("能力", abilities, "不选 = 全部健康能力（当前测试台接入健康 Agent）"), ...field("用例类型", types),
     ...field("指定用例", caseIds), ...field("数量上限", limit), ...field("并发数", conc), ...field("裁判", judge),
+    ...field("思考模式", thinking, "用于 Agent、M0 和裁判；开启可能增加耗时和 token 用量，运行开始后模式固定"),
     ...field("图片用例", media, "共享 M0 未接入前，用用例给出的图片文字描述模拟 M0 输出"), ...field("识别候选确认", confirm, "图片识别候选的第二轮由模拟用户确认；低置信度项会保留“看不清”标记；入档类授权从不自动确认"), ...field("运行标签", label)),
     el("div", { class: "form-actions" }, el("button", { class: "btn", onclick: closeModal }, "取消"), start));
 }
