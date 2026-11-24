@@ -26,8 +26,10 @@ uv run pytest "tests/regression/financial/test_f2_health_diagnosis.py::test_agen
 uv run pytest tests/regression/financial -m live   # 真实调 hy4-flash，约 2–3 分钟
 uv run ruff check .
 uv run lint-imports
-uv run agent --help                             # CLI 已注册，但命令目前是 stub
-uv run python -m personal_agent.agents.financial.devtools.server --port 8765 --open  # 本地测试台
+uv run agent --help                             # run / console 可用，其余命令仍是 stub
+uv run agent console --port 8766 --open         # Steward 测试台（聊天 + 答题 + 调用链）
+uv run agent run steward "我有 20 万闲钱怎么理财"  # 一次性跑某个 Agent
+uv run python -m personal_agent.agents.financial.devtools.server --port 8765 --open  # 金融测试台
 ```
 
 - CI 目前只跑 `uv run lint-imports`；`pytest` / `ruff` 需要本地跑。
@@ -53,7 +55,7 @@ contracts
 - `runtime/` 不能导入具体 Agent。
 - 能力分支不要顺手改 `contracts/`、`runtime/`、`cli/`、`agents/base.py`、`configs/`；这些属于共享层，按 `.github/CODEOWNERS` 需要双方评审，应单独开 `shared/<topic>` 分支。
 
-**当前实现状态**：`contracts/` 是真实的 Pydantic 模型，但仍是 DRAFT；`runtime/`、`cli/`、`verification/`、`evaluation/`、`optimization/` 绝大多数是接口或 stub。`ExecutionContext` 是带 8 个字段的 dataclass；`ExecutionContext.child()`、`OpenAICompatClient`、`Tracer`、`ToolExecutor`、`BudgetTracker` 都还没有可运行实现。写 Agent 时只通过 `ctx.models` / `ctx.tools` / `ctx.tracer` / `ctx.budget` 访问外部世界，不要绕过它们。
+**当前实现状态**：`contracts/` 是真实的 Pydantic 模型，但仍是 DRAFT；`verification/`、`evaluation/`、`optimization/` 绝大多数是接口或 stub。共享运行时已可用：`OpenAICompatClient`、`runtime.models.routing.RoleRoutedClient`（按 role 选 provider）、`ExecutionContext.child()`、`runtime.context.budget.BudgetTracker`（carve 不超过父级剩余、子级扣费回流父级）、`runtime.tracing.tracer.EventTracer`、`JsonlSink`、`AgentRegistry`、`agents.base.load_capabilities/load_stages`、`cli/wiring` 与 `cli/console`。`ToolExecutor`、`UserProfileStore`、`runtime.models.replay`、`verification`/`evaluation`/`optimization` 仍是 stub（金融用自己的 `RetryingToolExecutor`）。写 Agent 时只通过 `ctx.models` / `ctx.tools` / `ctx.tracer` / `ctx.budget` 访问外部世界，不要绕过它们。
 
 ## 产品契约与仓库契约的差异
 

@@ -1,7 +1,94 @@
 """Composition root: the only place that knows concrete agents, runtime impls, verifier and optimizer."""
 
+from __future__ import annotations
+
+import os
+from pathlib import Path
+
+from personal_agent.agents.financial.agent import FinancialAgent
+from personal_agent.agents.health.agent import HealthAgent
+from personal_agent.agents.health.context import HealthError
+from personal_agent.agents.health.storage import SQLiteHealthStore
 from personal_agent.agents.registry import AgentRegistry
+from personal_agent.agents.steward.agent import StewardAgent
+from personal_agent.contracts.agent import AgentRequest
+from personal_agent.runtime.config import Settings
+from personal_agent.runtime.context.budget import BudgetTracker
+from personal_agent.runtime.context.execution_context import ExecutionContext
+from personal_agent.runtime.media.store import InMemoryMediaStore
+from personal_agent.runtime.models.roles import load_model_roles
+from personal_agent.runtime.models.routing import RoleRoutedClient
+from personal_agent.runtime.tracing.tracer import EventTracer, Tracer
+
+REPO_ROOT = Path(__file__).resolve().parents[3]
+ROLES_PATH = REPO_ROOT / "configs/models.yaml"
+FALLBACK_KEY_ENV = "TOKENLINK_API_KEY"
+DEFAULT_OWNER = "local"
 
 
-def build_agent_registry() -> AgentRegistry:
-    raise NotImplementedError
+def ensure_api_key() -> str | None:
+    """Load TOKENLINK_API_KEY from .env into the environment; return it (or None)."""
+    key = os.environ.get(FALLBACK_KEY_ENV)
+    if not key:
+        settings = Settings(_env_file=REPO_ROOT / ".env")
+        secret = settings.tokenlink_api_key
+        key = secret.get_secret_value() if secret else None
+        if key:
+            os.environ[FALLBACK_KEY_ENV] = key
+    return key
+
+
+def build_models(*, models_path: Path = ROLES_PATH, media: InMemoryMediaStore | None = None):
+    """Role-routed client: steward -> hy4, sub_agent -> hy4-flash.
+
+    When the hy4-flash key is not configured, that provider reuses TOKENLINK_API_KEY
+    (same tokenlink service). The key value is never logged or copied into configs.
+    """
+    ensure_api_key()
+    providers, roles = load_model_roles(str(models_path))
+    flash = providers.get("tokenlink_hy4_flash")
+    if flash is not None and not os.getenv(flash.api_key_env):
+        providers["tokenlink_hy4_flash"] = flash.model_copy(update={"api_key_env": FALLBACK_KEY_ENV})
+    return RoleRoutedClient(providers, roles, media=media)
+
+
+def build_health_store():
+    """Encrypted store when HEALTH_DATA_DIR/HEALTH_ENCRYPTION_KEY are set; else ephemeral."""
+    try:
+        return SQLiteHealthStore.from_env()
+    except HealthError:
+        from personal_agent.evaluation.testbench.adapters import MemoryHealthStore
+
+        return MemoryHealthStore()
+
+
+def build_agent_registry(*, owner: str = DEFAULT_OWNER, models=None) -> AgentRegistry:
+    registry = AgentRegistry()
+    registry.register(FinancialAgent())
+    # Health must run without a cost cap (it refuses all model calls when one is set),
+    # so the Steward drops the policy it hands to this agent.
+    registry.register(
+        HealthAgent(owner=owner, store=build_health_store(), allow_model_data=True),
+        bindings={"policy": None},
+    )
+    registry.register(StewardAgent(registry))
+    return registry
+
+
+def build_context(
+    request: AgentRequest,
+    *,
+    models=None,
+    tracer: Tracer | None = None,
+    media: InMemoryMediaStore | None = None,
+) -> ExecutionContext:
+    return ExecutionContext(
+        request=request,
+        models=models if models is not None else build_models(),
+        tools=None,
+        tracer=tracer if tracer is not None else EventTracer(request.trace_id, task_id=request.task_id),
+        budget=BudgetTracker(request.budget),
+        media=media if media is not None else InMemoryMediaStore(),
+        profiles=None,
+        policy=None,
+    )
