@@ -82,3 +82,4 @@ test_ids:
   - tests/regression/financial/test_financial_agent.py::test_atomic_capabilities_run_without_reasoning
   - tests/regression/financial/test_financial_agent.py::test_steward_profile_and_answers_reach_capabilities
   - tests/regression/financial/test_financial_agent.py::test_clarify_reports_machine_readable_missing_fields
+  - tests/regression/financial/test_financial_agent.py::test_need_info_from_several_steps_is_one_checklist

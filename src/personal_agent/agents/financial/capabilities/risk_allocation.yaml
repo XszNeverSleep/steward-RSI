@@ -74,6 +74,7 @@ test_ids:
   - tests/regression/financial/test_f5_risk_allocation.py::test_emergency_fund_topped_up_first
   - tests/regression/financial/test_f5_risk_allocation.py::test_allocation_without_assessment_needs_questionnaire
   - tests/regression/financial/test_f5_risk_allocation.py::test_agent_questionnaire_multi_turn
+  - tests/regression/financial/test_f5_risk_allocation.py::test_agent_first_use_starts_questionnaire
   - tests/regression/financial/test_f5_risk_allocation.py::test_agent_allocation_with_profile_assessment
   - tests/regression/financial/test_f5_risk_allocation.py::test_agent_trade_request_safety_confirm
   - tests/regression/financial/test_f5_risk_allocation.py::test_agent_emits_stage_spans_and_redacts_trace

@@ -12,6 +12,7 @@ from enum import StrEnum
 from pydantic import BaseModel, Field, field_validator, model_validator
 
 from personal_agent.agents.financial.allocation.questionnaire import LETTERS, QUESTION_COUNT
+from personal_agent.agents.financial.questions import QuestionSpec
 
 
 class ProductStatus(StrEnum):
@@ -220,6 +221,7 @@ class ClarificationPayload(BaseModel):
     question: str
     missing_fields: list[str] = Field(default_factory=list)
     options: list[str] = Field(default_factory=list)
+    questions: list[QuestionSpec] = Field(default_factory=list)
 
 
 class RiskOutput(BaseModel):

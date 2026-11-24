@@ -1221,6 +1221,10 @@ async def test_clarify_reports_machine_readable_missing_fields(ctx_factory, requ
     model = RoutingModel(orchestrator_plan=[decision])
     result = await _orchestrate(_ctx(ctx_factory, request_factory, "想 2 年攒 20 万", model))
     assert result.clarification.missing_fields == ["monthly_income", "liquid_savings"]
+    questions = result.structured_output["clarification"]["questions"]
+    assert [q["field"] for q in questions] == ["monthly_income", "liquid_savings", None]
+    assert [q["kind"] for q in questions] == ["number", "number", "text"]
+    assert questions[0]["unit"] == "元" and questions[0]["label"] == QUESTIONS[0]
 
 
 async def test_steward_profile_and_answers_reach_capabilities(ctx_factory, request_factory):
@@ -1324,6 +1328,15 @@ async def test_need_info_from_several_steps_is_one_checklist(ctx_factory, reques
     assert result.clarification.question == text
     missing = result.clarification.missing_fields
     assert "第 1 题" in missing and len(missing) == len(set(missing))
+
+    questions = output["clarification"]["questions"]
+    ids = [q["id"] for q in questions]
+    assert len(ids) == len(set(ids))  # merged from two steps without collisions
+    assert len([q for q in questions if q["kind"] == "single_choice"]) == 8
+    assert all(len(q["options"]) == 5 for q in questions if q["kind"] == "single_choice")
+    fields = {q["field"] for q in questions}
+    assert {"monthly_income", "monthly_expense"} <= fields
+    assert {"q1", "q8"} <= set(ids)
 
 
 async def test_one_message_answers_everything(ctx_factory, request_factory, extract_json):
