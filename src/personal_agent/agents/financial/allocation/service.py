@@ -36,6 +36,8 @@ from personal_agent.agents.financial.allocation.models import (
     ValuationLabel,
 )
 from personal_agent.agents.financial.allocation.questionnaire import (
+    LETTERS,
+    QUESTIONS,
     remaining_numbers,
     render_questions,
 )
@@ -45,6 +47,7 @@ from personal_agent.agents.financial.allocation.state import (
     next_unanswered,
     sub_function_label,
 )
+from personal_agent.agents.financial.questions import QuestionOption, QuestionSpec
 from personal_agent.contracts.agent import AgentResult, AgentStatus, ClarificationRequest, Usage
 from personal_agent.contracts.errors import ErrorCode, Issue
 from personal_agent.contracts.trace import EventType
@@ -263,11 +266,36 @@ async def _explain(
     return render_fallback(facts), True
 
 
+def _question_specs(numbers: list[int]) -> list[QuestionSpec]:
+    """The remaining questionnaire items as 5-option single-choice questions."""
+    return [
+        QuestionSpec(
+            id=f"q{number}",
+            label=QUESTIONS[number - 1].text,
+            kind="single_choice",
+            field=f"question_{number}",
+            options=[
+                QuestionOption(value=letter, label=f"{letter}. {text}")
+                for letter, text in zip(LETTERS, QUESTIONS[number - 1].options, strict=True)
+            ],
+        )
+        for number in numbers
+    ]
+
+
 def _clarification(data: RiskData, status: ProductStatus) -> ClarificationPayload | None:
     if status == ProductStatus.SAFETY_CONFIRM:
         return ClarificationPayload(
             question="本系统不提供交易服务，不能代为下单或执行买卖。是否继续查看配置比例或风险说明？",
             options=["继续咨询", "取消"],
+            questions=[
+                QuestionSpec(
+                    id="continue",
+                    label="是否继续查看配置比例或风险说明？",
+                    kind="confirm",
+                    options=[QuestionOption(value="继续咨询", label="继续咨询"), QuestionOption(value="取消", label="取消")],
+                )
+            ],
         )
     if status != ProductStatus.NEED_INFO:
         return None
@@ -277,11 +305,20 @@ def _clarification(data: RiskData, status: ProductStatus) -> ClarificationPayloa
             question="\n".join([QUESTIONNAIRE_INTRO, render_questions(remaining), QUESTIONNAIRE_TAIL]),
             missing_fields=data.missing_fields,
             options=["A", "B", "C", "D", "E"],
+            questions=_question_specs(remaining),
         )
     return ClarificationPayload(
         question="上次测评已过期，需要重新做 8 题测评，现在开始吗？",
         missing_fields=data.missing_fields,
         options=["开始测评"],
+        questions=[
+            QuestionSpec(
+                id="start",
+                label="上次测评已过期，需要重新做 8 题测评，现在开始吗？",
+                kind="confirm",
+                options=[QuestionOption(value="开始测评", label="开始测评")],
+            )
+        ],
     )
 
 

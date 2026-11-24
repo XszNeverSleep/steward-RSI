@@ -26,6 +26,11 @@ from personal_agent.agents.financial.orchestrator.models import (
 )
 from personal_agent.agents.financial.orchestrator.observability import Observer, client_from_env
 from personal_agent.agents.financial.orchestrator.registry import ATOMIC, DEFAULT_RUNNERS, Runner
+from personal_agent.agents.financial.questions import (
+    FIELD_LABELS,
+    QuestionSpec,
+    question_for_missing,
+)
 from personal_agent.contracts.agent import AgentResult, AgentStatus, ClarificationRequest, Usage
 from personal_agent.contracts.errors import ErrorCode, Issue
 from personal_agent.contracts.trace import EventType
@@ -85,6 +90,17 @@ def _failure(ctx: ExecutionContext, code: ErrorCode, message: str, *, status: Ag
     )
 
 
+def _payload_with_questions(payload: ClarificationPayload, *, prefix: str = "") -> ClarificationPayload:
+    """Keep the capability's own questions and turn bare missing values into form inputs."""
+    if payload.questions:
+        return payload  # the capability already described its questions precisely
+    specs = [
+        question_for_missing(entry, index=i, prefix=prefix)
+        for i, entry in enumerate(payload.missing_fields, start=1)
+    ]
+    return payload.model_copy(update={"questions": specs})
+
+
 def _merged_need_info(steps: list[StepRecord]) -> tuple[str, ClarificationPayload] | None:
     """One checklist of everything still missing, instead of each step's own preamble and question."""
     asking: dict[str, StepRecord] = {}
@@ -93,14 +109,31 @@ def _merged_need_info(steps: list[StepRecord]) -> tuple[str, ClarificationPayloa
             asking[step.capability] = step  # latest question per capability
     if len(asking) < 2:
         return None  # a single step's own explanation already asks exactly what it needs
-    sections, missing = [], []
+    sections, missing, questions = [], [], []
     for i, step in enumerate(asking.values(), start=1):
-        clarification = step.clarification or {}
-        sections.append(f"{i}. {ATOMIC[step.capability].name}：\n{clarification['question']}")
-        missing.extend(clarification.get("missing_fields") or [])
+        payload = _payload_with_questions(
+            ClarificationPayload.model_validate(step.clarification), prefix=f"{step.todo_id}_"
+        )
+        sections.append(f"{i}. {ATOMIC[step.capability].name}：\n{payload.question}")
+        missing.extend(payload.missing_fields)
+        questions.extend(payload.questions)
     tail = MERGED_TAIL_QUESTIONNAIRE if QUESTIONNAIRE_CODE in asking else MERGED_TAIL
     text = "\n\n".join([MERGED_HEAD, *sections, tail])
-    return text, ClarificationPayload(question=text, missing_fields=list(dict.fromkeys(missing)))
+    return text, ClarificationPayload(
+        question=text, missing_fields=list(dict.fromkeys(missing)), questions=questions
+    )
+
+
+def _planner_questions(questions: list[str], missing: list[str]) -> list[QuestionSpec]:
+    """Planner clarify questions as form items; a matching profile key becomes a number input."""
+    specs: list[QuestionSpec] = []
+    for i, text in enumerate(questions):
+        field = missing[i] if i < len(missing) else None
+        if field in FIELD_LABELS:
+            specs.append(QuestionSpec(id=f"p{i + 1}", label=text, kind="number", field=field, unit="元"))
+        else:
+            specs.append(QuestionSpec(id=f"p{i + 1}", label=text, kind="text", field=field))
+    return specs
 
 
 def _build_output(final: GraphState, context: dict[str, Any], notes: list[str]) -> OrchestratorOutput:
@@ -138,6 +171,7 @@ def _build_output(final: GraphState, context: dict[str, Any], notes: list[str]) 
         )
     if outcome == "clarify":
         questions = [q for q in final.get("questions") or [] if q]
+        missing = final.get("missing_fields") or []
         text = "为了把这件事一次算清楚，我需要先补齐这些信息：\n" + "\n".join(
             f"{i}. {question}" for i, question in enumerate(questions, start=1)
         ) + f"\n{CLARIFY_TAIL}"
@@ -149,7 +183,11 @@ def _build_output(final: GraphState, context: dict[str, Any], notes: list[str]) 
             data=data,
             explanation=text,
             # missing_fields are profile keys a caller (Steward) can fill from memory before asking.
-            clarification=ClarificationPayload(question=text, missing_fields=final.get("missing_fields") or []),
+            clarification=ClarificationPayload(
+                question=text,
+                missing_fields=missing,
+                questions=_planner_questions(questions, missing),
+            ),
         )
     if not steps:
         return OrchestratorOutput(
@@ -166,6 +204,8 @@ def _build_output(final: GraphState, context: dict[str, Any], notes: list[str]) 
             s.explanation for s in steps if s.explanation
         )
         clarification = ClarificationPayload.model_validate(last.clarification) if last.clarification else None
+        if clarification is not None:
+            clarification = _payload_with_questions(clarification, prefix=f"{last.todo_id}_")
         merged = _merged_need_info(steps) if outcome == "need_info" else None
         if merged is not None:
             # Keep results already computed; steps with nothing computed contribute only their questions.

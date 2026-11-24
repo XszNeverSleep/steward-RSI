@@ -517,7 +517,8 @@ plan ──┬─ direct_reply ────────────────�
 接入字段一览：
 
 - 入：`goal`、`inputs`（截图）、`constraints.profile`（`monthly_income` / `monthly_expense` / `monthly_debt_payment` / `liquid_savings` / `total_assets` / `total_debt`，元）、`constraints.orchestrator_state`、`constraints.ledger` / `risk_assessment` / `today`、`clarification_answers`（同 profile 键，数值或数字字符串）、`budget`。
-- 出：`AgentResult.status`（见 CLAUDE.md 的映射）、`summary`、`clarification{question, missing_fields, resume_token}`、`structured_output{status, safety_level, sub_function, explanation, data{todos, steps, charts, state, notes}}`、`usage`、`evidence_refs`。
+- 出：`AgentResult.status`（见 CLAUDE.md 的映射）、`summary`、`clarification{question, missing_fields, resume_token}`、`structured_output{status, safety_level, sub_function, explanation, clarification{question, missing_fields, options, questions}, data{todos, steps, charts, state, notes}}`、`usage`、`evidence_refs`。
+- `structured_output.clarification.questions` 是机器可读的题目，供 Steward / 测试台直接渲染表单：`{id, label, kind: single_choice|number|text|confirm, field, options[{value,label}], unit}`。风险测评给 8 道 `single_choice`（A–E 带原文），画像缺字段给 `number`（`unit="元"`、`field` 是对应的 profile 键），其余给 `text`。题目由各能力声明；能力只给字段名时主干按 `agents/financial/questions.py` 的中文标签补输入框。
 
 
 

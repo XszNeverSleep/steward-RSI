@@ -7,6 +7,8 @@ from typing import Any, Literal
 
 from pydantic import BaseModel, Field, field_validator, model_validator
 
+from personal_agent.agents.financial.questions import QuestionSpec
+
 MAX_TODOS = 6
 MAX_QUESTIONS = 3
 # Financial slots the clarify step may fill from the user's own words.
@@ -143,6 +145,7 @@ class ClarificationPayload(BaseModel):
     question: str
     missing_fields: list[str] = Field(default_factory=list)
     options: list[str] = Field(default_factory=list)
+    questions: list[QuestionSpec] = Field(default_factory=list)
 
 
 class OrchestratorData(BaseModel):

@@ -548,6 +548,12 @@ async def test_agent_first_use_starts_questionnaire(request_factory, ctx_factory
     assert "第 8 题" in result.clarification.question
     assert result.clarification.missing_fields == [f"第 {n} 题" for n in range(1, 9)]
     assert result.clarification.options == ["A", "B", "C", "D", "E"]
+    questions = output["clarification"]["questions"]
+    assert [q["id"] for q in questions] == [f"q{n}" for n in range(1, 9)]
+    assert all(q["kind"] == "single_choice" for q in questions)
+    assert questions[0]["label"] == QUESTIONS[0].text
+    assert [o["value"] for o in questions[0]["options"]] == ["A", "B", "C", "D", "E"]
+    assert questions[0]["options"][2]["label"].startswith("C. ")
 
 
 async def test_agent_questionnaire_answered_in_one_message(request_factory, ctx_factory, model_factory):
