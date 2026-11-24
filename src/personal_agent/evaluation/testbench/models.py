@@ -12,7 +12,12 @@ import httpx
 import yaml
 
 from personal_agent.contracts.agent import Usage
-from personal_agent.runtime.models.client import ModelClient, ModelRequest, ModelResponse
+from personal_agent.runtime.models.client import (
+    ModelClient,
+    ModelRequest,
+    ModelResponse,
+    completion_params,
+)
 
 ENV_PREFIXES = ("TOKENLINK",)
 IMAGE_MIME = {
@@ -67,7 +72,9 @@ def _validate_base_url(url: str) -> str:
 class RoleModelClient:
     """OpenAI-compatible client bound to a role in configs/models.yaml (protected config)."""
 
-    def __init__(self, config_path: Path, role: str, *, transport=None):
+    def __init__(
+        self, config_path: Path, role: str, *, transport=None, thinking_enabled: bool | None = None
+    ):
         config = yaml.safe_load(Path(config_path).read_text(encoding="utf-8"))
         spec = config["roles"][role]
         provider = config["providers"][spec["provider"]]
@@ -78,6 +85,12 @@ class RoleModelClient:
         self.timeout = float(provider.get("timeout_s", 120))
         self.default_params = dict(spec.get("params") or {})
         self.transport = transport
+        self.thinking_enabled = thinking_enabled
+
+    def effective_params(self, params: dict) -> dict:
+        return completion_params(
+            self.model, self.default_params | params, thinking_enabled=self.thinking_enabled
+        )
 
     @property
     def available(self) -> bool:
@@ -91,10 +104,7 @@ class RoleModelClient:
             "model": self.model,
             "messages": [m.model_dump(exclude_none=True) for m in request.messages],
         }
-        params = self.default_params | request.params
-        for name in ("temperature", "max_tokens"):
-            if name in params:
-                body[name] = params[name]
+        body.update(self.effective_params(request.params))
         if request.response_format:
             body["response_format"] = request.response_format
         async with httpx.AsyncClient(
@@ -152,6 +162,7 @@ async def vision_complete(
             {"file": path.name, "sha256": hashlib.sha256(data).hexdigest(), "bytes": len(data)}
         )
     key = os.environ.get(client.key_env)
+    params = client.effective_params({"temperature": 0, "max_tokens": max_tokens})
     record = {
         "type": "model_call",
         "purpose": purpose,
@@ -161,7 +172,7 @@ async def vision_complete(
                 {"role": "system", "content": system},
                 {"role": "user", "content": text, "images": shown},
             ],
-            "params": {"temperature": 0, "max_tokens": max_tokens},
+            "params": params,
         },
     }
     started = time.perf_counter()
@@ -178,8 +189,7 @@ async def vision_complete(
                 client.base_url + "/chat/completions",
                 json={
                     "model": client.model,
-                    "temperature": 0,
-                    "max_tokens": max_tokens,
+                    **params,
                     "response_format": {"type": "json_object"},
                     "messages": [
                         {"role": "system", "content": system},
@@ -241,6 +251,9 @@ class RecordingModelClient:
             },
         }
         try:
+            effective = getattr(self.inner, "effective_params", None)
+            if effective is not None:
+                record["request"]["params"] = effective(request.params)
             response = await self.inner.complete(request)
         except Exception as exc:
             record["error"] = f"{type(exc).__name__}: {str(exc)[:200]}"

@@ -219,6 +219,26 @@ def test_run_manager_end_to_end_and_retry(tmp_path, monkeypatch):
     assert any(e["type"] == "retry" for e in detail["events"])
 
 
+def test_run_configuration_is_snapshotted_at_start(tmp_path, monkeypatch):
+    repo = _repo(tmp_path)
+    captured = []
+    adapter = FakeAdapter(good={"H2-01", "H2-02"})
+
+    def adapter_factory(config):
+        captured.append(config)
+        return adapter
+
+    manager = RunManager(repo, adapter_factory=adapter_factory)
+    config = RunConfig(dataset="demo", judge=False, thinking_enabled=False, case_ids=["H2-01"])
+    monkeypatch.setattr(threading.Thread, "start", lambda self: None)
+    run_id = manager.start(config)
+    config.thinking_enabled = True
+    config.case_ids.append("H2-02")
+    assert captured[0].thinking_enabled is False
+    assert captured[0].case_ids == ["H2-01"]
+    assert manager.active[run_id].manifest["config"]["thinking_enabled"] is False
+
+
 def test_summarize_excludes_infra_errors():
     rows = [
         {
@@ -383,6 +403,73 @@ async def test_simulated_user_never_approves_storage_drafts(tmp_path):
     )
     adapter = HealthAdapter(lambda: None, confirm_policy="all")
     assert await adapter._simulated_confirm(HealthService(), ctx, draft, Recorder()) is draft
+
+
+@pytest.mark.parametrize("enabled", [True, False])
+@pytest.mark.parametrize("model", ["hy4", "hy4-flash"])
+async def test_role_and_vision_thinking_parameters_are_sent_and_recorded(tmp_path, monkeypatch, enabled, model):
+    import httpx
+
+    from personal_agent.evaluation.testbench.models import (
+        RecordingModelClient,
+        RoleModelClient,
+        vision_complete,
+    )
+    from personal_agent.runtime.models.client import Message, ModelRequest
+
+    config = tmp_path / "models.yaml"
+    config.write_text(json.dumps({
+        "providers": {"p": {"base_url": "https://llm.example.com/v1", "api_key_env": "TOKENLINK_TEST"}},
+        "roles": {"sub_agent": {"provider": "p", "model": model, "params": {"max_tokens": 4321}}},
+    }))
+    monkeypatch.setenv("TOKENLINK_TEST", "synthetic")
+    seen = []
+
+    def handler(request):
+        seen.append(json.loads(request.content))
+        return httpx.Response(200, json={"choices": [{"message": {
+            "content": "{}", "reasoning_content": "PRIVATE-REASONING"}, "finish_reason": "stop"}]})
+
+    inner = RoleModelClient(config, "sub_agent", transport=httpx.MockTransport(handler), thinking_enabled=enabled)
+    events = []
+    client = RecordingModelClient(inner, events.append, purpose="test")
+    response = await client.complete(ModelRequest(role="sub_agent", messages=[Message(role="user", content="合成测试")],
+        params={"reasoning_effort": "no_think" if enabled else "high", "extra_body": {"model": "untrusted"}}))
+    assert response.content == "{}"
+    assert seen[0]["model"] == model and "extra_body" not in seen[0]
+    assert seen[0]["max_tokens"] == 4321
+    assert seen[0]["reasoning_effort"] == ("high" if enabled else "no_think")
+    assert events[0]["request"]["params"]["reasoning_effort"] == seen[0]["reasoning_effort"]
+    await vision_complete(inner, "system", "合成测试", [], events.append)
+    assert seen[1]["reasoning_effort"] == seen[0]["reasoning_effort"]
+    assert events[1]["request"]["params"]["reasoning_effort"] == seen[1]["reasoning_effort"]
+    assert "PRIVATE-REASONING" not in json.dumps(events)
+
+
+@pytest.mark.parametrize("enabled", [True, False])
+async def test_run_thinking_reaches_agent_m0_and_judge(tmp_path, monkeypatch, enabled):
+    from personal_agent.runtime.models.client import ModelResponse
+
+    manager = RunManager(tmp_path)
+    config = RunConfig(dataset="synthetic", thinking_enabled=enabled)
+    monkeypatch.setattr(runner_module, "resolve_dataset", lambda *args: tmp_path)
+    monkeypatch.setattr(runner_module, "load_cases", lambda *args: [])
+    adapter = manager._default_adapter(config)
+    monkeypatch.setattr(runner_module, "TokenlinkHealthClient", lambda *args, **kwargs: kwargs)
+    monkeypatch.setattr(runner_module, "RoleModelClient", lambda *args, **kwargs: kwargs)
+    assert adapter.model_factory()["thinking_enabled"] is enabled
+    assert adapter.vision_factory()["thinking_enabled"] is enabled
+    requests = []
+
+    class Judge:
+        async def complete(self, request):
+            requests.append(request)
+            return ModelResponse(content="{}", model="synthetic")
+
+    recorder = Recorder()
+    judge = await manager._judge_fn(Judge(), recorder, thinking_enabled=enabled)
+    await judge("system", "合成测试")
+    assert requests[0].params["reasoning_effort"] == ("high" if enabled else "no_think")
 
 
 async def test_vision_m0_sends_local_image_and_records_only_hash(tmp_path, monkeypatch):

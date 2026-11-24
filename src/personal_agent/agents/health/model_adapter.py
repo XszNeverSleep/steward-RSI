@@ -7,11 +7,11 @@ import yaml
 
 from personal_agent.agents.health.context import HealthError
 from personal_agent.contracts.agent import Usage
-from personal_agent.runtime.models.client import ModelRequest, ModelResponse
+from personal_agent.runtime.models.client import ModelRequest, ModelResponse, completion_params
 
 
 class TokenlinkHealthClient:
-    def __init__(self, config_path: Path, *, transport=None):
+    def __init__(self, config_path: Path, *, transport=None, thinking_enabled: bool | None = None):
         config = yaml.safe_load(config_path.read_text())
         role = config["roles"]["sub_agent"]
         provider = config["providers"][role["provider"]]
@@ -30,7 +30,15 @@ class TokenlinkHealthClient:
         if self.model != "hy4-flash":
             raise HealthError("健康主体必须复用当前hy4-flash配置")
         self.key_env = provider["api_key_env"]
+        self.timeout_seconds = min(45, max(1, float(provider.get("timeout_s", 30))))
         self.transport = transport
+        self.default_params = dict(role.get("params") or {})
+        self.thinking_enabled = thinking_enabled
+
+    def effective_params(self, params: dict) -> dict:
+        return completion_params(
+            self.model, self.default_params | params, thinking_enabled=self.thinking_enabled
+        )
 
     async def complete(self, request: ModelRequest) -> ModelResponse:
         if request.role != "sub_agent":
@@ -44,16 +52,14 @@ class TokenlinkHealthClient:
             "model": self.model,
             "messages": [message.model_dump(exclude_none=True) for message in request.messages],
         }
-        for name in ("temperature", "max_tokens"):
-            if name in request.params:
-                body[name] = request.params[name]
+        body.update(self.effective_params(request.params))
         if request.response_format:
             body["response_format"] = request.response_format
         if request.tools:
             body["tools"] = request.tools
         try:
             async with httpx.AsyncClient(
-                timeout=30, follow_redirects=False, trust_env=False, transport=self.transport
+                timeout=self.timeout_seconds, follow_redirects=False, trust_env=False, transport=self.transport
             ) as client:
                 response = await client.post(
                     self.base_url + "/chat/completions",

@@ -248,9 +248,14 @@ class HealthContext:
     accepted_confirmations: frozenset[str] = frozenset()
     model: ModelClient | None = None
     allow_model_data: bool = False
+    thinking_enabled: bool | None = None
     health_data: "HealthDataProvider | None" = None
     phone_metrics: frozenset[str] = frozenset()
     allow_phone_sync: bool = False
+    allow_phone_values_to_model: bool = False
+    model_phone_metrics: frozenset[str] = frozenset()
+    phone_values_reply_completed: bool = False
+    phone_values_reply_error: str = ""
     native_tools: bool = False
     media_parser: MediaParser | None = None
     media: dict[str, MediaRef] = field(default_factory=dict)
@@ -284,7 +289,12 @@ class HealthContext:
                     | {"max_tokens": min(request.params.get("max_tokens", 2000), remaining)}
                 }
             )
-        async with asyncio.timeout(30):
+        if self.thinking_enabled is not None:
+            request = request.model_copy(update={"params": request.params | {
+                "reasoning_effort": "high" if self.thinking_enabled else "no_think"
+            }})
+        timeout = min(45, max(1, getattr(self.model, "timeout_seconds", 30)))
+        async with asyncio.timeout(timeout):
             response = await self.model.complete(request)
         self.usage.input_tokens += response.usage.input_tokens
         self.usage.output_tokens += response.usage.output_tokens

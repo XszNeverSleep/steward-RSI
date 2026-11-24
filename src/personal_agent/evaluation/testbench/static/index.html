@@ -18,7 +18,8 @@
     </div>
     <div id="env" class="env"></div>
     <div class="top-actions">
-      <button class="btn primary" id="btn-chat" aria-controls="chat-panel" aria-expanded="false">健康聊天</button>
+      <button class="btn ghost" id="btn-thinking" type="button" data-thinking-toggle aria-pressed="true" title="用于聊天下一轮和新建测试；不影响已在执行的请求">思考：开启</button>
+      <button class="btn primary" id="btn-chat" aria-controls="chat-panel" aria-expanded="true">健康顾问</button>
       <button class="btn ghost" id="btn-import">导入数据集</button>
       <button class="btn ghost" id="btn-compare">门禁对比</button>
       <button class="btn primary" id="btn-new">＋ 新建测试</button>
@@ -70,25 +71,46 @@
     </div>
   </div>
 
-  <section id="chat-panel" class="chat-panel hidden" aria-labelledby="chat-title">
+  <section id="chat-panel" class="chat-panel" aria-labelledby="chat-title">
     <header class="chat-head">
-      <div><h2 id="chat-title">健康 Agent</h2><span class="chat-sub">hy4-flash · 当前会话 · 本地工具</span></div>
+      <div><h2 id="chat-title">健康顾问</h2><span class="chat-sub">看懂身体信号，让健康管理更简单</span></div>
       <div class="chat-head-actions">
-        <button id="chat-clear" class="btn ghost" type="button">结束并清空</button>
+        <button class="btn ghost" type="button" data-thinking-toggle aria-pressed="true" title="下一轮生效；开启思考可能增加耗时及 token 用量">思考：开启</button>
+        <button id="chat-clear" class="btn ghost" type="button">新对话</button>
         <button id="chat-close" class="icon-btn" type="button" aria-label="收起聊天">×</button>
       </div>
     </header>
     <div class="chat-consent">
-      <label><input id="chat-model-consent" type="checkbox"> 同意将输入、会话上下文和必要结果发送给已配置的模型（产生调用费用）</label>
-      <label><input id="chat-phone-consent" type="checkbox"> 允许读取我的本机健康缓存（不直接连接手机）</label>
-      <p>手机逐条记录不发送给模型，仅提供同步摘要。档案操作只影响临时会话；不写真实档案。闲置15分钟会话失效。请勿输入密钥或配对信息。</p>
+      <label><input id="chat-model-consent" type="checkbox"> 同意由外部模型分析本次输入、对话上下文和必要结果（可能产生调用费用）</label>
+      <details id="chat-permissions">
+        <summary>连接健康数据与档案 · 可选设置</summary>
+      <label><input id="chat-phone-consent" type="checkbox"> 读取我的手机健康数据（使用本机已有记录）</label>
+      <label><input id="chat-values-consent" type="checkbox"> 允许将所选健康数值、单位和采样时间发送给外部模型分析</label>
+      <label><input id="chat-profile-consent" type="checkbox"> 使用我的加密健康档案：读取必要信息，修改经我确认后保存</label>
+      <fieldset id="chat-value-metrics" class="chat-value-metrics" disabled>
+        <legend>允许发送的健康指标（可全选）</legend>
+        <div><button id="chat-metrics-all" class="btn ghost" type="button">全选</button>
+        <button id="chat-metrics-none" class="btn ghost" type="button">清空选择</button></div>
+        <label><input type="checkbox" value="steps" checked> 步数</label>
+        <label><input type="checkbox" value="heartRate" checked> 心率</label>
+        <label><input type="checkbox" value="restingHeartRate" checked> 静息心率</label>
+        <label><input type="checkbox" value="heartRateVariability" checked> 心率变异性</label>
+        <label><input type="checkbox" value="activeEnergyBurned" checked> 活动能量</label>
+        <label><input type="checkbox" value="sleepAnalysis" checked> 睡眠</label>
+        <label><input type="checkbox" value="respiratoryRate" checked> 呼吸频率</label>
+        <label><input type="checkbox" value="weight" checked> 体重</label>
+        <label><input type="checkbox" value="height" checked> 身高</label>
+        <label><input type="checkbox" value="exerciseTime" checked> 运动时间</label>
+      </fieldset>
+      <p id="chat-sharing-note">每项最多发送20条记录及查询统计，不含设备名和凭据。仅使用已获得的真实数据。新对话会清空聊天，但保留已确认保存的档案；已发送到模型的数据无法撤回。设置在新会话生效。</p>
+      </details>
     </div>
     <div id="chat-messages" class="chat-messages" role="log" aria-live="polite"></div>
     <div id="chat-pending" class="chat-pending hidden"></div>
     <div class="chat-composer">
       <div id="chat-state" class="chat-state" role="status">勾选模型授权后即可提问</div>
       <form id="chat-form">
-        <textarea id="chat-input" rows="3" maxlength="4000" placeholder="例如：身高175厘米、体重70公斤，帮我算BMI" aria-label="健康问题"></textarea>
+        <textarea id="chat-input" rows="2" maxlength="4000" placeholder="问问睡眠、饮食、运动，或粘贴你想看懂的报告指标…" aria-label="健康问题"></textarea>
         <button id="chat-send" class="btn primary" type="submit" disabled>发送</button>
       </form>
       <div class="chat-hint">Enter 发送 · Shift+Enter 换行 · 新问题将取消上一项待确认/补全</div>

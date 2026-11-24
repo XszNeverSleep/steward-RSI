@@ -19,7 +19,7 @@ from personal_agent.agents.health.context import (
     HealthError,
 )
 from personal_agent.agents.health.model_adapter import TokenlinkHealthClient
-from personal_agent.agents.health.phone_data import StdioHealthSync
+from personal_agent.agents.health.phone_data import PHONE_METRICS, StdioHealthSync
 from personal_agent.agents.health.schemas import HealthAbilityResult, HealthAction
 from personal_agent.agents.health.service import (
     ABILITIES,
@@ -27,6 +27,7 @@ from personal_agent.agents.health.service import (
     HealthService,
     for_external_reply,
 )
+from personal_agent.agents.health.storage import SQLiteHealthStore
 from personal_agent.contracts.agent import Usage
 from personal_agent.evaluation.testbench.adapters import MemoryHealthStore
 
@@ -41,12 +42,18 @@ class ChatError(Exception):
 class ChatCreate(BaseModel):
     model_config = ConfigDict(extra="forbid")
     allow_model_data: StrictBool = False
+    thinking_enabled: StrictBool = True
     read_phone_cache: StrictBool = False
+    persistent_profile: StrictBool = False
+    allow_health_values_to_model: StrictBool = False
+    health_value_metrics: list[str] = Field(default_factory=list, max_length=len(PHONE_METRICS))
 
 
 class ChatTurn(BaseModel):
     model_config = ConfigDict(extra="forbid")
     allow_model_data: StrictBool = False
+    allow_health_values_to_model: StrictBool = False
+    thinking_enabled: StrictBool | None = None
     action: Literal["message", "resume", "confirm", "reject"] = "message"
     message: str = Field(default="", max_length=4000)
     answers: dict[str, Any] = Field(default_factory=dict, max_length=3)
@@ -71,6 +78,7 @@ class CacheOnlyPhone:
 @dataclass
 class ChatSession:
     context: HealthContext
+    persistent_profile: bool = False
     lock: threading.Lock = field(default_factory=threading.Lock)
     touched: float = field(default_factory=time.monotonic)
     history: list[dict[str, str]] = field(default_factory=list)
@@ -82,6 +90,10 @@ class ChatSession:
     def discard(self):
         ctx = self.context
         ctx.allow_model_data = False
+        ctx.allow_phone_values_to_model = False
+        ctx.model_phone_metrics = frozenset()
+        ctx.phone_values_reply_completed = False
+        ctx.phone_values_reply_error = ""
         ctx.confirmations.clear_owner(ctx.owner)
         ctx.clarifications.clear_owner(ctx.owner)
         ctx.conversation_history = ""
@@ -124,8 +136,8 @@ class ChatManager:
             tool_scope=frozenset((set(ABILITIES) | set(COMBINATIONS)) - {"health.sync_phone_data"}),
             confirmations=ConfirmationVault(ttl_seconds=self.ttl, max_pending=4),
             clarifications=ClarificationVault(ttl_seconds=self.ttl, max_pending=4),
-            max_steps=12,
-            max_tokens=24000,
+            max_steps=16,
+            max_tokens=32000,
         )
 
     def _prune(self):
@@ -142,6 +154,12 @@ class ChatManager:
         request = ChatCreate.model_validate(body)
         if not request.allow_model_data:
             raise ChatError(403, "请先明确同意把本次输入、会话上下文和必要结果发送给配置的模型。")
+        selected = frozenset(request.health_value_metrics)
+        if request.allow_health_values_to_model:
+            if not request.read_phone_cache or not selected or not selected <= PHONE_METRICS:
+                raise ChatError(403, "请先允许读取健康数据，并至少选择一项；也可以全选。")
+        elif selected:
+            raise ChatError(403, "未同意发送健康数值，不能指定外发指标。")
         with self.lock:
             self._prune()
             if len(self.sessions) >= self.max_sessions:
@@ -150,10 +168,26 @@ class ChatManager:
                 context = self.context_factory(request.read_phone_cache)
             except HealthError as exc:
                 raise ChatError(503, "健康聊天配置不可用，请检查本机模型与缓存授权配置。") from exc
+            if not selected <= context.phone_metrics:
+                raise ChatError(403, "所选指标不在本机手机缓存授权白名单内，请先调整可信配置。")
+            if request.persistent_profile:
+                try:
+                    context.store = SQLiteHealthStore.from_env()
+                    context.profile()
+                except (HealthError, OSError, ValueError) as exc:
+                    raise ChatError(503, "健康档案暂不可用，请检查本机加密存储配置；未降级为临时保存。") from exc
+            context.thinking_enabled = request.thinking_enabled
+            context.allow_phone_values_to_model = request.allow_health_values_to_model
+            context.model_phone_metrics = selected
+            if selected:
+                context.phone_metrics = selected
             token = secrets.token_urlsafe(32)
-            self.sessions[token] = ChatSession(context)
+            self.sessions[token] = ChatSession(context, persistent_profile=request.persistent_profile)
         return {"session_id": token, "model": "hy4-flash", "ttl_seconds": self.ttl,
-                "phone_cache": request.read_phone_cache, "persistent_profile": False}
+                "thinking_enabled": context.thinking_enabled,
+                "phone_cache": request.read_phone_cache, "persistent_profile": request.persistent_profile,
+                "health_values_to_model": request.allow_health_values_to_model,
+                "health_value_metrics": sorted(selected)}
 
     def _acquire(self, token: str) -> ChatSession:
         with self.lock:
@@ -190,8 +224,12 @@ class ChatManager:
             raise ChatError(429, "聊天服务繁忙，请稍后再试。")
         before_calls = session.context.usage.model_calls
         try:
+            if request.allow_health_values_to_model != session.context.allow_phone_values_to_model:
+                raise ChatError(403, "健康数值发送授权已变更；请结束并清空旧会话后重新选择，未发起模型请求。")
             if session.turns >= 24 or session.model_calls >= 48:
                 raise ChatError(429, "本会话已达调用上限，请结束会话后重新开始。")
+            if request.thinking_enabled is not None:
+                session.context.thinking_enabled = request.thinking_enabled
             session.turns += 1
             return asyncio.run(self._turn(session, request))
         except (HealthError, TimeoutError, ValueError, OSError) as exc:
@@ -249,13 +287,19 @@ class ChatManager:
                         ctx.clarifications.discard(token, ctx)
                 session.result = None
                 return {"reply": "已取消待办，未执行未确认操作。你可以继续提问。", "pending": None}
+            result.data["profile_storage"] = "persistent" if session.persistent_profile else "session"
             session.result = result
             reply = await service.compose_reply(ctx, session.goal, result)
-            if result.data.get("saved") or result.data.get("deleted"):
-                reply += "\n注意：此操作仅影响当前聊天的临时档案，不会修改你的真实健康档案。"
+            if not session.persistent_profile and (result.data.get("saved") or result.data.get("deleted")):
+                reply += "\n此处为本次会话的临时档案，结束会话后不会保留。"
             session.history.append({"role": "assistant", "content": reply[:4000]})
             session.history = session.history[-12:]
-            safe_result = for_external_reply(result.model_dump(mode="json"))
+            allowed = ctx.model_phone_metrics if ctx.phone_values_reply_completed else frozenset()
+            safe_result = for_external_reply(result.model_dump(mode="json"), allowed)
+            if ctx.phone_values_reply_completed:
+                safe_result["data"]["external_model_sent"] = True
+            safe_result["data"]["phone_values_reply_completed"] = ctx.phone_values_reply_completed
+            safe_result["data"]["phone_values_reply_error"] = ctx.phone_values_reply_error
             return {
                 "reply": reply,
                 "result": safe_result,
@@ -263,7 +307,8 @@ class ChatManager:
                     "resume" if result.data.get("resume_token") else None),
                 "missing_fields": result.data.get("missing_fields", []),
                 "usage": ctx.usage.model_dump(mode="json"),
-                "persistent_profile": False,
+                "persistent_profile": session.persistent_profile,
+                "thinking_enabled": ctx.thinking_enabled,
             }
 
     @staticmethod

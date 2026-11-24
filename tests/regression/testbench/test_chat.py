@@ -9,6 +9,7 @@ import pytest
 from pydantic import ValidationError
 
 from personal_agent.agents.health.context import HealthContext, HealthError
+from personal_agent.agents.health.phone_data import PHONE_METRICS
 from personal_agent.agents.health.service import HealthService
 from personal_agent.contracts.agent import Usage
 from personal_agent.evaluation.testbench.adapters import MemoryHealthStore
@@ -51,6 +52,52 @@ def create(manager, **kwargs):
 
 def message(manager, session, **kwargs):
     return manager.turn(session, {"allow_model_data": True, "message": "帮我算BMI", **kwargs})
+
+
+def test_thinking_switches_between_turns_and_preserves_history(tmp_path):
+    model = FakeModel()
+    manager = ChatManager(tmp_path, context_factory=factory(model))
+    token = create(manager, thinking_enabled=False)
+    assert message(manager, token)["thinking_enabled"] is False
+    assert all(request.params["reasoning_effort"] == "no_think" for request in model.requests)
+    before = len(model.requests)
+    assert message(manager, token, thinking_enabled=True)["thinking_enabled"] is True
+    assert all(request.params["reasoning_effort"] == "high" for request in model.requests[before:])
+    assert "帮我算BMI" in model.requests[before].messages[-1].content
+    other = create(manager, thinking_enabled=False)
+    assert message(manager, other)["thinking_enabled"] is False
+    assert manager.sessions[token].context.thinking_enabled is True
+    manager.close()
+
+
+@pytest.mark.parametrize("action", ["resume", "confirm"])
+def test_thinking_switch_preserves_pending_task(tmp_path, action):
+    plan = {"tool": "health.calculate_body_metrics", "arguments": {"metrics": ["bmi"]}} if action == "resume" else {
+        "tool": "health.manage_profile", "arguments": {"operation": "preview", "patch": {"weight_kg": 70}}}
+    model = FakeModel([plan])
+    manager = ChatManager(tmp_path, context_factory=factory(model))
+    token = create(manager, thinking_enabled=True)
+    assert message(manager, token)["pending"] == action
+    before = len(model.requests)
+    extra = {"answers": {"height_cm": 175, "weight_kg": 70}} if action == "resume" else {}
+    done = message(manager, token, action=action, message="", thinking_enabled=False, **extra)
+    assert done["result"]["status"] == "success"
+    assert done["thinking_enabled"] is False
+    assert all(request.params["reasoning_effort"] == "no_think" for request in model.requests[before:])
+    manager.close()
+
+
+@pytest.mark.parametrize("invalid", ["false", 0, 1, {}, []])
+def test_thinking_api_requires_strict_boolean(tmp_path, invalid):
+    model = FakeModel()
+    manager = ChatManager(tmp_path, context_factory=factory(model))
+    with pytest.raises(ValidationError):
+        create(manager, thinking_enabled=invalid)
+    token = create(manager)
+    with pytest.raises(ValidationError):
+        message(manager, token, thinking_enabled=invalid)
+    assert model.requests == []
+    manager.close()
 
 
 def test_explicit_consent_and_input_limits(tmp_path):
@@ -124,6 +171,47 @@ def test_confirmation_is_explicit_and_only_in_memory(tmp_path):
         message(manager, token, action="confirm", message="")
 
 
+def test_persistent_profile_requires_confirmation_and_survives_clear(tmp_path, monkeypatch):
+    import base64
+
+    monkeypatch.setenv("HEALTH_DATA_DIR", str(tmp_path / "private-health"))
+    monkeypatch.setenv("HEALTH_ENCRYPTION_KEY", base64.b64encode(b"s" * 32).decode())
+    model = FakeModel([{"tool": "health.manage_profile", "arguments": {
+        "operation": "preview", "patch": {"weight_kg": 70}}}])
+    manager = ChatManager(tmp_path, context_factory=factory(model))
+    token = create(manager, persistent_profile=True)
+    first = message(manager, token, message="记录我的体重70公斤")
+    assert first["persistent_profile"] is True
+    assert first["pending"] == "confirm"
+    ctx = manager.sessions[token].context
+    store, owner = ctx.store, ctx.owner
+    assert store.read_profile(owner) == ({}, 0)
+    second = message(manager, token, action="confirm", message="")
+    assert second["result"]["data"]["saved"] is True
+    assert second["result"]["data"]["profile_storage"] == "persistent"
+    assert "临时档案" not in second["reply"]
+    assert store.read_profile(owner)[0]["weight_kg"] == 70
+    manager.clear(token)
+    assert store.read_profile(owner)[0]["weight_kg"] == 70
+    again = create(manager, persistent_profile=True)
+    assert manager.sessions[again].context.profile()[0]["weight_kg"] == 70
+    assert manager.sessions[again].history == []
+    manager.close()
+    assert b"weight_kg" not in (tmp_path / "private-health" / "health.sqlite3").read_bytes()
+
+
+def test_persistent_profile_bad_config_fails_without_downgrade(tmp_path, monkeypatch):
+    monkeypatch.delenv("HEALTH_DATA_DIR", raising=False)
+    monkeypatch.delenv("HEALTH_ENCRYPTION_KEY", raising=False)
+    manager = ChatManager(tmp_path, context_factory=factory())
+    with pytest.raises(ChatError) as error:
+        create(manager, persistent_profile=True)
+    assert error.value.status == 503
+    assert manager.sessions == {}
+    with pytest.raises(ValidationError):
+        create(manager, persistent_profile="yes")
+
+
 def test_resume_fields_validated_and_preserve_budget(tmp_path):
     model = FakeModel([{"tool": "health.calculate_body_metrics", "arguments": {"metrics": ["bmi"]}}])
     manager = ChatManager(tmp_path, context_factory=factory(model))
@@ -179,6 +267,72 @@ def test_phone_samples_not_in_model_browser_or_history(tmp_path):
     assert "1234567" not in json.dumps(response)
     assert "1234567" not in manager._history(manager.sessions[token])
     assert "phone_samples_withheld" in json.dumps(response)
+
+
+def test_health_value_consent_not_inferred_from_model_or_cache(tmp_path):
+    manager = ChatManager(tmp_path, context_factory=factory())
+    for options in [
+        {"allow_health_values_to_model": True, "health_value_metrics": ["steps"]},
+        {"read_phone_cache": True, "allow_health_values_to_model": True},
+        {"read_phone_cache": True, "health_value_metrics": ["steps"]},
+        {"read_phone_cache": True, "allow_health_values_to_model": True, "health_value_metrics": ["private"]},
+    ]:
+        with pytest.raises(ChatError):
+            create(manager, **options)
+    assert manager.sessions == {}
+
+
+def test_all_supported_metrics_can_be_authorized(tmp_path):
+    def all_metrics(phone_access):
+        ctx = factory()(phone_access)
+        ctx.phone_metrics = PHONE_METRICS
+        return ctx
+
+    manager = ChatManager(tmp_path, context_factory=all_metrics)
+    token = create(manager, read_phone_cache=True, allow_health_values_to_model=True,
+                   health_value_metrics=sorted(PHONE_METRICS))
+    assert manager.sessions[token].context.model_phone_metrics == PHONE_METRICS
+    assert len(manager.sessions[token].context.phone_metrics) == 10
+    with pytest.raises(ChatError):
+        create(manager, read_phone_cache=True, allow_health_values_to_model=True,
+               health_value_metrics=["unsupported_health_type"])
+
+
+def test_health_values_sent_only_when_explicitly_selected_and_renewed(tmp_path):
+    class Phone:
+        cache_only = True
+        delivery_mode = "pull"
+        owner = "synthetic-user"
+
+        async def call(self, name, args):
+            assert name == "get_health_data"
+            return {"samples": [{"type": "steps", "value": 24680, "unit": "count",
+                                "startDate": "2026-11-24T01:00:00Z", "endDate": "2026-11-24T01:01:00Z",
+                                "sourceName": "PRIVATE-SOURCE"}],
+                    "count": 1, "returned": 1, "rangeComplete": True,
+                    "coverage": {}, "lastSuccessfulSync": "2026-11-24T00:00:00+00:00"}
+
+    model = FakeModel([{"tool": "health.query_phone_data", "arguments": {"metrics": ["steps"]}}])
+    manager = ChatManager(tmp_path, context_factory=factory(model, Phone()))
+    token = create(manager, read_phone_cache=True, allow_health_values_to_model=True,
+                   health_value_metrics=["steps"])
+    with pytest.raises(ChatError):
+        message(manager, token)
+    assert model.requests == []
+    response = message(manager, token, allow_health_values_to_model=True, message="查看步数")
+    assert "24680" in model.requests[-1].messages[-1].content
+    assert "PRIVATE-SOURCE" not in model.requests[-1].messages[-1].content
+    assert response["result"]["data"]["external_model_sent"] is True
+    assert response["result"]["data"]["phone_values_reply_completed"] is True
+    assert "24680" in json.dumps(response)
+    count = len(model.requests)
+    with pytest.raises(ChatError):
+        message(manager, token, allow_health_values_to_model=False)
+    assert len(model.requests) == count
+    ctx = manager.sessions[token].context
+    manager.clear(token)
+    assert ctx.conversation_history == "" and not ctx.allow_phone_values_to_model
+    assert ctx.model_phone_metrics == frozenset()
 
 
 def test_errors_do_not_leak_private_values(tmp_path, monkeypatch):
