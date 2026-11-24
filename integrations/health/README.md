@@ -171,7 +171,7 @@ uv run --env-file .env python integrations/health/ai-health-sync-ios/mcp-server/
 - `pairing_required`：授权失效，需要本人重新配对。
 - `configuration_error/sync_failed`：配置或同步异常，保留旧缓存，不假装数据实时。
 
-自动重连只在已确认 iPhone USB 网络接口发现同一精确手机地址，用旧证书与授权认证后更新端口；接口编号/手机地址或证书变化则保守暂停。**插线不能唤醒后台或已关闭的 App；锁屏、后台、Mac 休眠时不能保证同步。** 每分钟同步只是读取 HealthKit 已有记录，不是每分钟主动测量；跨来源去重与长期增量仍有待完善。
+自动重连只在已确认 iPhone USB 网络接口发现同一精确手机地址，用旧证书与授权认证后更新端口；接口编号/手机地址或证书变化则保守暂停。**插线不能唤醒后台或已关闭的 App；锁屏、后台、Mac 休眠时不能保证同步。** 每分钟同步只是读取 HealthKit 已有记录，不是每分钟主动测量；跨来源去重与长期增量仍有待完善。睡眠自动同步昨天、今天两天，避免只按今天取数漏掉昨晚开始的记录；未指定日期的Agent睡眠查询也默认这两天，混合查询的步数等仍限今天，明确日期不会覆盖。睡眠授权视图额外提供 `sleep_summary`：对全部返回记录的睡眠/分期时间区间取并集，类别0卧床和2清醒不当作实际睡眠，避免来源重叠和20条展示上限导致错算时长。
 
 ### MCP / 本地查询
 
@@ -215,7 +215,9 @@ uv run --env-file .env python -m personal_agent.evaluation.testbench serve --por
 
 聊天档案仅内存临时保存，不影响真实档案；会话不写入批量评测记录。闲置 15 分钟失效，最多 24 轮/48 次模型调用，单会话串行，有总并发和容量限制。
 
-**手机缓存查询严格 cache_only**，不直接连接手机；USB 服务独立更新缓存。`compose_reply` 与网页结果都会省略手机逐条样本，只保留条数/时间/覆盖等元信息。所以当前模型可解释同步状态，不能仅凭摘要报出真实总步数；如需数值，应走已授权的纯本地工具，而非向模型拼接样本。
+**手机缓存查询严格 cache_only**，不直接连接手机；USB 服务独立更新缓存。默认 `compose_reply` 与网页只提供元信息，不发送手机数值。若要模型读取具体数据，另勾选「同意将下列健康指标的数值、单位和采样时间发送给外部模型」，可全选全部10项已支持指标（默认步数）；服务端再次校验本机指标授权。每项最多20条白名单测量记录，并提供当前查询返回记录的有限统计，不含标识、设备名、metadata或配对凭据。授权后的数值可用于本会话回复及后续上下文，模型服务商可能按其政策处理这些数据；撤销会清空本机会话，但不能撤回已发送的数据。
+
+本机会话建立后指标固定，改变需结束并清空；数值发送授权变更会清空旧会话，每轮请求还需重申同意。`phone_values_reply_completed=true`表示本轮带数值的模型调用取得响应，不等于供应商无留存；失败/缺测不能假报已完成。自动服务可按 `--types` 同步全部10类支持指标，本机已启用全指标；每项独立同步，未获手机授权的类型不会阻断其它数据。勾选不会代替手机HealthKit授权或实际测量。普通步数回复直接说「根据最新数据，今天已记录X步」，不重复加密/外发/档案/诊断说明；确实过期或不完整时才一句提示。来源去重状态仍保留在可展开工具结果中，不声称Apple官方日总量；睡眠类别码不能求和成小时。
 
 ### 聊天 HTTP 接口
 
@@ -228,6 +230,8 @@ uv run --env-file .env python -m personal_agent.evaluation.testbench serve --por
 | `/api/chat/message` | `{"allow_model_data":true,"action":"resume","answers":{"height_cm":175,"weight_kg":70}}` | 补充本轮列出的字段，最多 3 项 |
 | `/api/chat/message` | `{"allow_model_data":true,"action":"confirm"}` 或 `"reject"` | 本人确认或取消当前待办 |
 | `/api/chat/clear` | `{}` | 结束会话 |
+
+若允许外发测量值，创建体还需 `"allow_health_values_to_model":true,"health_value_metrics":["steps"]` 并同时 `read_phone_cache=true`；之后每轮 `message` 都需带 `allow_health_values_to_model=true`。不带字段默认为关闭；会话中改值被拒，需先 clear，新建会话。只发所选且在服务端授权白名单的指标，支持全部10项。回复 `result.data.phone_values_reply_completed` 说明带测量值的模型调用是否取得响应。
 
 `message/clear` 需加 `X-Chat-Session: <session_id>`，不要分享该凭据。模型不能生成有效用户确认。回复通常含 `reply/result/pending/missing_fields/usage/persistent_profile`；`pending` 为 `resume/confirm/null`。模型错误只返回安全诊断，不回显敏感异常。
 

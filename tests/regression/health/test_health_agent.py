@@ -73,6 +73,48 @@ async def test_model_dispatch_and_invalid_action(context):
         await HealthService().run_goal(context, "保存")
 
 
+async def test_multi_question_plan_returns_all_completed_results(context):
+    context.allow_model_data = True
+    context.model = Model({"actions": [
+        {"tool": "health.calculate_body_metrics", "arguments": {
+            "metrics": ["bmi"], "height_cm": 175, "weight_kg": 80}},
+        {"tool": "health.manage_profile", "arguments": {"operation": "read"}},
+    ]})
+    result = await HealthService().run_goal(context, "算BMI，并查看档案")
+    assert len(result.data["steps"]) == 2
+    assert result.data["steps"][0]["data"]["bmi"] == 26.1
+    assert result.data["unprocessed_tasks"] == 0
+
+
+async def test_multi_plan_stops_at_missing_fields_and_preserves_resume(context):
+    context.allow_model_data = True
+    context.model = Model({"actions": [
+        {"tool": "health.calculate_body_metrics", "arguments": {"metrics": ["bmi"]}},
+        {"tool": "health.manage_profile", "arguments": {"operation": "read"}},
+    ]})
+    result = await HealthService().run_goal(context, "算BMI，并查看档案")
+    assert result.status == "need_info"
+    assert result.data["unprocessed_tasks"] == 1
+    assert result.data["resume_token"]
+
+
+@pytest.mark.parametrize("actions", [
+    [{"tool": "health.manage_profile", "arguments": {"operation": "preview", "patch": {"weight_kg": 70}}},
+     {"tool": "health.calculate_body_metrics", "arguments": {}}],
+    [{"tool": "health.manage_profile", "arguments": {"confirmation_id": "forged"}}],
+    [{"tool": "health.calculate_body_metrics", "arguments": {}}] * 4,
+    [],
+])
+async def test_invalid_multi_plans_do_not_execute_any_actions(context, actions):
+    context.allow_model_data = True
+    context.model = Model({"actions": actions})
+    service = HealthService()
+    with pytest.raises(HealthError):
+        await service.run_goal(context, "处理多个健康问题")
+    assert context.profile()[0] == {}
+    assert context.steps_used == 1
+
+
 async def test_model_data_consent_and_safety_shortcut(context):
     context.model = Model({})
     with pytest.raises(HealthError):
@@ -271,13 +313,64 @@ def test_cross_process_profile_read(context):
     assert result.stdout.strip() == "77.5"
 
 
-async def test_tokenlink_adapter_mock(monkeypatch):
+@pytest.mark.parametrize("configured,expected", [(None, 30), (120, 45), (0.1, 1), (12.5, 12.5)])
+def test_tokenlink_adapter_bounded_timeout(tmp_path, configured, expected):
+    provider = {"base_url": "https://tokenlink.woa.com/v1", "api_key_env": "SYNTHETIC_KEY"}
+    if configured is not None:
+        provider["timeout_s"] = configured
+    config = tmp_path / "models.yaml"
+    config.write_text(json.dumps({
+        "roles": {"sub_agent": {"provider": "synthetic", "model": "hy4-flash"}},
+        "providers": {"synthetic": provider},
+    }))
+    assert TokenlinkHealthClient(config).timeout_seconds == expected
+
+
+@pytest.mark.parametrize("configured,expected", [(None, 30), (120, 45), (0.1, 1), (12.5, 12.5)])
+async def test_health_context_uses_bounded_client_timeout(monkeypatch, configured, expected):
+    import asyncio
+
+    from personal_agent.runtime.models.client import Message, ModelRequest
+
+    recorded = []
+    original_timeout = asyncio.timeout
+
+    def record_timeout(seconds):
+        recorded.append(seconds)
+        return original_timeout(seconds)
+
+    monkeypatch.setattr(asyncio, "timeout", record_timeout)
+    model = Model({})
+    if configured is not None:
+        model.timeout_seconds = configured
+    ctx = HealthContext("synthetic", "task", model=model, allow_model_data=True)
+    await ctx.complete_model(ModelRequest(role="sub_agent", messages=[Message(role="user", content="合成测试")]))
+    assert recorded == [expected]
+
+
+@pytest.mark.parametrize("model,params,enabled", [
+    ("hy4-flash", {"reasoning_effort": "low"}, None),
+    ("hy4-flash", {"reasoning_effort": {}}, None),
+    ("hy4-flash", {}, "false"),
+    ("unsupported-model", {}, True),
+])
+def test_thinking_parameters_reject_invalid_mode_and_unverified_models(model, params, enabled):
+    from personal_agent.runtime.models.client import completion_params
+
+    with pytest.raises(ValueError):
+        completion_params(model, params, thinking_enabled=enabled)
+
+
+@pytest.mark.parametrize("enabled,effort", [(None, None), (True, "high"), (False, "no_think")])
+async def test_tokenlink_adapter_mock(monkeypatch, enabled, effort):
     monkeypatch.setenv("TOKENLINK_hy4_flash_API_KEY", "synthetic-test-key")
     monkeypatch.setenv("TOKENLINK_API_KEY", "synthetic-other-model-key")
 
     def handler(request):
         assert request.url.host == "tokenlink.woa.com"
-        assert json.loads(request.content)["model"] == "hy4-flash"
+        body = json.loads(request.content)
+        assert body["model"] == "hy4-flash"
+        assert body.get("reasoning_effort") == effort
         assert request.headers["Authorization"] == "Bearer synthetic-test-key"
         return httpx.Response(
             200,
@@ -291,6 +384,7 @@ async def test_tokenlink_adapter_mock(monkeypatch):
     client = TokenlinkHealthClient(
         Path(__file__).resolve().parents[3] / "configs/models.yaml",
         transport=httpx.MockTransport(handler),
+        thinking_enabled=enabled,
     )
     from personal_agent.runtime.models.client import Message, ModelRequest
 

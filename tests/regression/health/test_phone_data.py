@@ -307,3 +307,32 @@ async def test_real_stdio_encrypted_synthetic_cache(tmp_path, monkeypatch):
     client.owner = "synthetic-other"
     with pytest.raises(HealthError):
         await query_phone_health_data(ctx, PhoneDataRequest(metrics=["steps"]))
+
+
+async def test_default_sleep_window_includes_yesterday_without_expanding_steps():
+    provider = Provider()
+    ctx = context(provider)
+    ctx.phone_metrics = frozenset({"steps", "sleepAnalysis"})
+    today = datetime.now().date()
+    result = await query_phone_health_data(ctx, PhoneDataRequest(metrics=["sleepAnalysis", "steps"]))
+    requests = {args["type"]: args for name, args in provider.calls if name == "get_health_data"}
+    assert requests["sleepAnalysis"]["start"] == (today - timedelta(days=1)).isoformat()
+    assert requests["sleepAnalysis"]["end"] == today.isoformat()
+    assert requests["steps"]["start"] == today.isoformat()
+    assert result.data["metrics"]["sleepAnalysis"]["rangeStart"] == (today - timedelta(days=1)).isoformat()
+    provider.calls.clear()
+    await query_phone_health_data(ctx, PhoneDataRequest(metrics=["sleepAnalysis"], start=today, end=today))
+    assert provider.calls[0][1]["start"] == today.isoformat()
+    assert "_sleep_lookback" not in PhoneDataRequest(metrics=["sleepAnalysis"]).model_dump()
+
+
+async def test_explicit_sleep_refresh_syncs_two_days():
+    provider = Provider()
+    ctx = context(provider)
+    ctx.phone_metrics = frozenset({"sleepAnalysis"})
+    ctx.allow_phone_sync = True
+    result = await query_phone_health_data(ctx, PhoneDataRequest(metrics=["sleepAnalysis"], sync_mode="sync_now"))
+    sync_args = [args for name, args in provider.calls if name == "sync_from_iphone"]
+    assert sync_args == [{"days": 2, "types": ["sleepAnalysis"]}]
+    assert result.data["sync_completed"] is True
+    assert provider.calls[-1][1]["start"] == (datetime.now().date() - timedelta(days=1)).isoformat()

@@ -14,7 +14,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Literal
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, StrictBool
 
 from personal_agent.agents.health.model_adapter import TokenlinkHealthClient
 from personal_agent.evaluation.testbench.adapters import (
@@ -63,6 +63,7 @@ class RunConfig(BaseModel):
     limit: int | None = Field(default=None, ge=1, le=5000)
     concurrency: int = Field(default=4, ge=1, le=16)
     judge: bool = True
+    thinking_enabled: StrictBool = True
     media_mode: Literal["simulated", "vision", "skip"] = "simulated"
     confirm_policy: Literal["auto", "all", "clear_only", "off"] = "auto"
     label: str = Field(default="", max_length=120)
@@ -271,12 +272,14 @@ class RunManager:
 
     def _default_adapter(self, config: RunConfig) -> AgentAdapter:
         return HealthAdapter(
-            lambda: TokenlinkHealthClient(self.config_path),
+            lambda: TokenlinkHealthClient(self.config_path, thinking_enabled=config.thinking_enabled),
             media_mode=config.media_mode,
             repo=self.repo,
             confirm_policy=config.confirm_policy,
             image_refs=image_references(load_cases(resolve_dataset(self.repo, config.dataset))),
-            vision_factory=lambda: RoleModelClient(self.config_path, "sub_agent"),
+            vision_factory=lambda: RoleModelClient(
+                self.config_path, "sub_agent", thinking_enabled=config.thinking_enabled
+            ),
         )
 
     def _default_judge(self) -> tuple[object | None, dict]:
@@ -298,6 +301,7 @@ class RunManager:
 
     # ---------------------------------------------------------------- lifecycle
     def start(self, config: RunConfig) -> str:
+        config = config.model_copy(deep=True)
         adapter = self.adapter_factory(config)
         cases, unsupported = select_cases(
             load_cases(resolve_dataset(self.repo, config.dataset)), config, adapter
@@ -354,7 +358,7 @@ class RunManager:
         tmp.write_text(json.dumps(state.manifest, ensure_ascii=False, indent=2), encoding="utf-8")
         tmp.replace(state.dir / "manifest.json")
 
-    async def _judge_fn(self, judge, recorder: Recorder):
+    async def _judge_fn(self, judge, recorder: Recorder, *, thinking_enabled: bool = True):
         if judge is None:
             return None
         client = RecordingModelClient(judge, recorder.add, purpose="judge")
@@ -367,7 +371,8 @@ class RunManager:
                     Message(role="user", content=user),
                 ],
                 response_format={"type": "json_object"},
-                params={"temperature": 0, "max_tokens": 4000},
+                params={"temperature": 0, "max_tokens": 4000,
+                        "reasoning_effort": "high" if thinking_enabled else "no_think"},
             )
             for attempt in range(JUDGE_ATTEMPTS):
                 try:
@@ -423,7 +428,9 @@ class RunManager:
             }
             recorder.add({"type": "verification", "verdict": "error"})
         else:
-            judge_fn = await self._judge_fn(judge, recorder)
+            judge_fn = await self._judge_fn(
+                judge, recorder, thinking_enabled=state.manifest["config"].get("thinking_enabled", True)
+            )
             verification = await verify_case(case_dict, output, judge_fn)
             recorder.add({"type": "verification", "verdict": verification["verdict"]})
         events = recorder.snapshot()
