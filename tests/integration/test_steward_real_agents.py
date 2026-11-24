@@ -26,7 +26,6 @@ FIN_PROMPTS = {
     if path.name != "README.md"
 }
 STEWARD_MARK = "路由器"
-HEALTH_PLANNER_MARK = "你是健康Agent的规划器"
 
 
 class ScriptedModel:
@@ -40,8 +39,8 @@ class ScriptedModel:
         text = str(request.messages[0].content)
         first = text.splitlines()[0]
         key = "steward_route" if STEWARD_MARK in first else FIN_PROMPTS.get(first, "")
-        if not key and HEALTH_PLANNER_MARK in first:
-            key = "health_plan"
+        if not key and "健康" in first and "规划器" in first:
+            key = "health_plan"  # wording varies between health releases
         self.calls.append(key)
         queue = self.queues.get(key) or []
         if not queue:
