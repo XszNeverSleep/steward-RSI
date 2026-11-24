@@ -156,6 +156,8 @@ contracts
 
 - F7 是第一个用工具的能力：Agent 只调 `ctx.tools.call(tool_id, {"instrument_id"})`，工具函数在 `agents/financial/tools/market.py`（`TOOLS` 字典；`@tool` / `ToolRegistry` 仍是 stub，没用装饰器）。工具负责 AKShare 拉取 + 写缓存 + 失败读缓存（`artifacts/market_cache/`）。
 - 标的目录 `market/catalog.yaml` 渲染进抽取 prompt，模型只输出 id / 分组 / 国家名；只收录实测能取到数据的标的。东方财富接口限流，全部走新浪 / 外汇局 / 上金所 / 乐咕乐股。
+- **AKShare 不是线程安全的**：它内嵌的 mini_racer (V8) 被多线程同时首次调用会直接 `FATAL address_pool_manager.cc` 杀掉进程，`fx_central_parity_safe` 等还会抛 AttributeError。所以 `tools/market.py` 用模块级 `threading.Lock` 把所有 AKShare 调用串行化（`fetch_history` / `fetch_valuation` 先进锁）；F7 服务层的 `asyncio.gather + Semaphore(4)` 只负责并发等待，真正拉数据是排队。回归测试 `test_akshare_fetches_are_serialized` 守住这条。
+- 工具必须由调用方注入：`cli/wiring.build_context` 默认装 `RetryingToolExecutor`；如果 `ctx.tools` 是 None，F7 会把每个标的都当成“数据源连接失败、没有缓存”，结果是全量 `fail` 而不是报错。
 - akshare 依赖（`pyproject.toml` / `uv.lock`）与 F1–F7 合并为一个提交，在 `fin/sub-agent` 上；`shared/akshare-dep`（worktree `../steward-RSI-akshare`）按用户要求暂不推送、不开 PR。
 - F7 的 held-out 族是 F7-07 / F7-08 / F7-10（及 C7-01-D5、C7-02-D5）；治理测试只检查这些族的特征短语（“抄底”“止盈”“比特币”等），不要把训练集通用说法放进去。
 

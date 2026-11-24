@@ -6,6 +6,7 @@ import os
 from pathlib import Path
 
 from personal_agent.agents.financial.agent import FinancialAgent
+from personal_agent.agents.financial.tools.executor import RetryingToolExecutor
 from personal_agent.agents.health.agent import HealthAgent
 from personal_agent.agents.health.context import HealthError
 from personal_agent.agents.health.storage import SQLiteHealthStore
@@ -18,6 +19,7 @@ from personal_agent.runtime.context.execution_context import ExecutionContext
 from personal_agent.runtime.media.store import InMemoryMediaStore
 from personal_agent.runtime.models.roles import load_model_roles
 from personal_agent.runtime.models.routing import RoleRoutedClient
+from personal_agent.runtime.tools.executor import ToolExecutor
 from personal_agent.runtime.tracing.tracer import EventTracer, Tracer
 
 REPO_ROOT = Path(__file__).resolve().parents[3]
@@ -81,11 +83,13 @@ def build_context(
     models=None,
     tracer: Tracer | None = None,
     media: InMemoryMediaStore | None = None,
+    tools: ToolExecutor | None = None,
 ) -> ExecutionContext:
     return ExecutionContext(
         request=request,
         models=models if models is not None else build_models(),
-        tools=None,
+        # Financial F7 calls ctx.tools; without an executor every quote silently becomes "no data".
+        tools=tools if tools is not None else RetryingToolExecutor(),
         tracer=tracer if tracer is not None else EventTracer(request.trace_id, task_id=request.task_id),
         budget=BudgetTracker(request.budget),
         media=media if media is not None else InMemoryMediaStore(),

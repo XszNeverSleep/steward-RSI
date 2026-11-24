@@ -31,3 +31,14 @@ def test_registry_registers_both_sub_agents_and_health_has_no_policy(monkeypatch
     catalog = registry.catalog(exclude={"steward"})
     assert any(c.capability_id == "financial.orchestrator" for c in catalog)
     assert any(c.owner_agent == "health" for c in catalog)
+
+
+def test_build_context_installs_a_tool_executor(monkeypatch):
+    from personal_agent.cli import wiring
+    from personal_agent.contracts.agent import AgentRequest, Budget
+
+    monkeypatch.setenv("TOKENLINK_API_KEY", "test-key")
+    request = AgentRequest(task_id="t", trace_id="tr", invocation_id="i", goal="g", budget=Budget())
+    ctx = wiring.build_context(request, models=object())
+    # F7 calls ctx.tools; without an executor every quote would silently be "no data".
+    assert ctx.tools is not None and hasattr(ctx.tools, "call")

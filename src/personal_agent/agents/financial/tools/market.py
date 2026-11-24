@@ -10,6 +10,7 @@ from __future__ import annotations
 import json
 import math
 import os
+import threading
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any
@@ -23,6 +24,10 @@ CACHE_ENV = "PA_MARKET_CACHE_DIR"
 DEFAULT_CACHE_DIR = Path(__file__).resolve().parents[5] / "artifacts" / "market_cache"
 
 Fetcher = Callable[[Instrument], list[list[Any]]]
+
+# AKShare (and the mini_racer V8 it embeds) is not thread-safe: concurrent first calls crash
+# the process with "FATAL address_pool_manager.cc" and some sources raise AttributeError.
+_AKSHARE_LOCK = threading.Lock()
 
 
 class MarketDataUnavailable(RuntimeError):
@@ -46,6 +51,11 @@ def _num(value: Any) -> float | None:
 
 def fetch_history(inst: Instrument) -> list[list[Any]]:
     """[[iso_date, close, high, low], ...] ascending, from AKShare."""
+    with _AKSHARE_LOCK:
+        return _fetch_history(inst)
+
+
+def _fetch_history(inst: Instrument) -> list[list[Any]]:
     import akshare as ak
 
     src = inst.source
@@ -72,6 +82,11 @@ def fetch_history(inst: Instrument) -> list[list[Any]]:
 
 def fetch_valuation(inst: Instrument) -> list[list[Any]]:
     """[[iso_date, pe_ttm, pb], ...] ascending, from Legulegu via AKShare."""
+    with _AKSHARE_LOCK:
+        return _fetch_valuation(inst)
+
+
+def _fetch_valuation(inst: Instrument) -> list[list[Any]]:
     import akshare as ak
 
     pe = ak.stock_index_pe_lg(symbol=inst.valuation)

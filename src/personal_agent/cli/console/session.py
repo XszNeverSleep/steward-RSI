@@ -5,6 +5,7 @@ from __future__ import annotations
 import threading
 import uuid
 from dataclasses import dataclass, field
+from pathlib import Path
 from typing import Any
 
 from personal_agent.agents.registry import AgentRegistry
@@ -15,9 +16,11 @@ from personal_agent.cli.wiring import (
     build_models,
 )
 from personal_agent.contracts.agent import AgentRequest, Budget
+from personal_agent.runtime.tracing.sinks.jsonl import JsonlSink
 from personal_agent.runtime.tracing.tracer import EventTracer
 
 TURN_BUDGET = Budget(max_steps=20, timeout_s=300)
+TRACE_DIR = Path(__file__).resolve().parents[3].parent / "artifacts" / "traces"
 
 
 @dataclass
@@ -77,7 +80,10 @@ class ConsoleRuntime:
             clarification_answers=answers,
             budget=TURN_BUDGET,
         )
-        tracer = EventTracer(trace_id, task_id=request.task_id, on_event=_trace_emitter(emit))
+        trace_path = TRACE_DIR / f"{trace_id}.jsonl"
+        tracer = EventTracer(
+            trace_id, [JsonlSink(trace_path)], task_id=request.task_id, on_event=_trace_emitter(emit)
+        )
         ctx = build_context(request, models=self.models, tracer=tracer)
         result = await self.registry.get("steward").run(ctx)
 
@@ -94,6 +100,7 @@ class ConsoleRuntime:
             "steps": output.get("steps"),
             "clarification": result.clarification.model_dump(mode="json") if result.clarification else None,
             "trace_id": trace_id,
+            "trace_file": str(trace_path),
         }
         emit({"type": "result", "payload": payload})
         return payload

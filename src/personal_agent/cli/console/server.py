@@ -55,8 +55,13 @@ class ConsoleApp:
             events.put(item)
 
         try:
-            asyncio.run(self.runtime.run_turn(turn, emit))
+            result = asyncio.run(self.runtime.run_turn(turn, emit))
+            print(
+                f"[console] turn done status={result.get('status')} trace={result.get('trace_file', '')}",
+                flush=True,
+            )
         except Exception as exc:  # noqa: BLE001 - surface the failure to the page
+            print(f"[console] turn failed {type(exc).__name__}: {exc}", flush=True)
             events.put({"type": "error", "code": type(exc).__name__, "message": f"{type(exc).__name__}: {exc}"})
         finally:
             events.put(None)
@@ -71,7 +76,7 @@ class Handler(BaseHTTPRequestHandler):
     server_version = "StewardConsole/0.1"
 
     def log_message(self, fmt: str, *args: Any) -> None:
-        print(f"[console] {self.command} {self.path} -> {fmt % args}")
+        print(f"[console] {self.command} {self.path} -> {fmt % args}", flush=True)
 
     # -- helpers ---------------------------------------------------------
 

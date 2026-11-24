@@ -1094,3 +1094,32 @@ async def test_live_f7_cases(request_factory, ctx_factory):
         if problems:
             failures.append((goal, problems, out.get("explanation", "")[:300]))
     assert not failures, json.dumps(failures, ensure_ascii=False, indent=1)
+
+
+def test_akshare_fetches_are_serialized(monkeypatch):
+    """AKShare/mini_racer is not thread-safe; the tool must never run two fetches at once."""
+    import threading
+    import time
+
+    from personal_agent.agents.financial.tools import market
+
+    state = {"active": 0, "peak": 0}
+    guard = threading.Lock()
+
+    def fake_fetch(inst):
+        with guard:
+            state["active"] += 1
+            state["peak"] = max(state["peak"], state["active"])
+        time.sleep(0.05)
+        with guard:
+            state["active"] -= 1
+        return [["2026-01-01", 1.0, None, None]]
+
+    monkeypatch.setattr(market, "_fetch_history", fake_fetch)
+    instrument = market.catalog()["csi300"]
+    threads = [threading.Thread(target=market.fetch_history, args=(instrument,)) for _ in range(4)]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join()
+    assert state["peak"] == 1
