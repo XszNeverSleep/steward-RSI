@@ -150,5 +150,39 @@ class USBTests(unittest.TestCase):
             self.assertEqual(sync.call_args.kwargs["days"], 1)
 
 
+    def test_sleep_uses_two_days_and_steps_uses_today(self):
+        result = {"filesWritten": 2, "samplesWritten": 4}
+        with patch.object(usb, "require_access"), patch.object(usb, "cipher"), \
+             patch.object(usb, "check_setup"), \
+             patch.object(usb, "paired_endpoint", return_value=({}, "fe80::1", "en9")), \
+             patch.object(usb, "connected_usb_interfaces", return_value={"en9"}), \
+             patch.object(usb, "discover_port", return_value=1234), \
+             patch.object(usb, "reconnect"), patch.object(usb, "sync", return_value=result) as sync:
+            state = usb.cycle(Path("cli"), ["sleepAnalysis", "steps"], Path("unused"))
+            self.assertEqual(state["status"], "ok")
+            self.assertEqual([(call.kwargs["types"], call.kwargs["days"]) for call in sync.call_args_list],
+                             [(["sleepAnalysis"], 2), (["steps"], 1)])
+
+    def test_one_disabled_metric_does_not_block_others(self):
+        results = [{"filesWritten": 1, "samplesWritten": 4}, usb.SyncError("synthetic private error"),
+                   {"filesWritten": 1, "samplesWritten": 0}]
+        with patch.object(usb, "require_access"), patch.object(usb, "cipher"), \
+             patch.object(usb, "check_setup"), \
+             patch.object(usb, "paired_endpoint", return_value=({}, "fe80::1", "en9")), \
+             patch.object(usb, "connected_usb_interfaces", return_value={"en9"}), \
+             patch.object(usb, "discover_port", return_value=1234), \
+             patch.object(usb, "reconnect"), patch.object(usb, "sync", side_effect=results) as sync:
+            state = usb.cycle(Path("cli"), ["steps", "heartRate", "weight"], Path("unused"))
+            self.assertEqual(state["status"], "partial")
+            self.assertEqual(state["samplesWritten"], 4)
+            self.assertEqual(state["filesWritten"], 2)
+            self.assertEqual(state["perMetric"]["heartRate"]["status"], "sync_failed")
+            self.assertEqual(state["perMetric"]["steps"]["status"], "ok")
+            self.assertEqual(state["perMetric"]["weight"]["samplesWritten"], 0)
+            self.assertNotIn("private", str(state))
+            self.assertEqual([call.kwargs["types"] for call in sync.call_args_list],
+                             [["steps"], ["heartRate"], ["weight"]])
+
+
 if __name__ == "__main__":
     unittest.main()
