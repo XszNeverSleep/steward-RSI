@@ -94,3 +94,11 @@ async def test_bmi_only_reports_the_value_without_extra_questions(context):
     assert result.data["missing_fields"] == []
     assert "26.1" in result.explanation and "超重" in result.explanation
     assert "bmr_kcal" not in result.data and "tdee_kcal" not in result.data
+
+
+def test_clarification_labels_are_chinese():
+    from personal_agent.agents.health.service import clarify_label
+
+    assert clarify_label("profile.activity") == "活动水平"
+    assert clarify_label("sex") == "性别"
+    assert clarify_label("unknown_field") == "unknown_field"

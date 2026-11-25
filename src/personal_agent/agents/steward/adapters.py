@@ -27,6 +27,25 @@ HEALTH = "health"
 
 CONSENT_OPTIONS = ("确认", "拒绝")
 
+HEALTH_FIELD_LABELS = {
+    "activity": "活动水平",
+    "age": "年龄",
+    "sex": "性别",
+    "height_cm": "身高",
+    "weight_kg": "体重",
+    "goal": "目标",
+    "pregnant": "孕期",
+    "allergies": "过敏",
+    "conditions": "疾病",
+    "medications": "用药",
+    "exercise_limits": "运动限制",
+    "observations": "指标记录",
+}
+
+
+def _health_label(field: str) -> str:
+    return HEALTH_FIELD_LABELS.get(str(field).rsplit(".", 1)[-1], str(field))
+
 
 @dataclass
 class Handoff:
@@ -142,7 +161,7 @@ def _health_ask(step: PlanStep, task_id: str, clarification: Any, so: dict) -> t
         questions = [
             AskQuestion(
                 id=f"h{i}",
-                label=str(name),
+                label=_health_label(name),
                 kind="number" if name in STORED_FIELDS else "text",
                 field=str(name),
             )

@@ -417,6 +417,8 @@ async def test_health_fields_resume_uses_token_and_same_task(tmp_path):
     _, steward = build(tmp_path, model, None, health)
     first = await turn(steward, make_ctx("算 BMI", model))
     assert first.structured_output["ask"]["source"]["kind"] == "fields"
+    question = first.structured_output["ask"]["questions"][0]
+    assert question["field"] == "weight_kg" and "体重" in question["label"]
 
     second = await turn(
         steward,

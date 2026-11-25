@@ -149,6 +149,24 @@ def combine(steps: list[HealthAbilityResult], label: str) -> HealthAbilityResult
 
 
 SECRET_KEYS = {"confirmation_id", "resume_token", "profile_confirmation_id"}
+CLARIFY_LABELS = {
+    "activity": "活动水平",
+    "age": "年龄",
+    "sex": "性别",
+    "height_cm": "身高",
+    "weight_kg": "体重",
+    "goal": "目标",
+    "pregnant": "孕期",
+    "allergies": "过敏",
+    "conditions": "疾病",
+    "medications": "用药",
+    "exercise_limits": "运动限制",
+    "observations": "指标记录",
+}
+
+
+def clarify_label(field: str) -> str:
+    return CLARIFY_LABELS.get(str(field).rsplit(".", 1)[-1], str(field))
 MEDIA_TOOLS = {
     "health.analyze_report",
     "health.k1",
@@ -373,7 +391,9 @@ class HealthService:
                 result.data["resume_token"] = ctx.clarifications.create(
                     ctx, action.model_dump(mode="json"), fields, generation=generation
                 )
-                result.explanation += " 请补充或核对：" + "、".join(fields) + "。"
+                labels = [clarify_label(field) for field in fields]
+                if not all(label in result.explanation for label in labels):
+                    result.explanation += " 请补充或核对：" + "、".join(labels) + "。"
         return result
 
     async def resume(self, ctx: HealthContext, token: str, answers: dict) -> HealthAbilityResult:
