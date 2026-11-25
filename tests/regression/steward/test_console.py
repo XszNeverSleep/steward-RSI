@@ -48,7 +48,7 @@ class FakeAgent:
         )
 
 
-def _serve(tmp_path: Path, *, record_models: bool = True):
+def _serve(tmp_path: Path, *, record_models: bool = True, store=None):
     model = RouteModel([
         {"intent": "task", "steps": [{"id": "s1", "domain": "financial", "goal": "算预算"}]},
         {"intent": "memory", "memory_op": "view"},
@@ -58,7 +58,8 @@ def _serve(tmp_path: Path, *, record_models: bool = True):
     steward = StewardAgent(registry, memory=JsonMemoryStore(tmp_path, owner="local"))
     registry.register(steward)
     server = make_server(
-        "127.0.0.1", 0, ConsoleRuntime(models=model, registry=registry, record_models=record_models)
+        "127.0.0.1", 0,
+        ConsoleRuntime(models=model, registry=registry, store=store, record_models=record_models),
     )
     threading.Thread(target=server.serve_forever, daemon=True).start()
     return server
@@ -136,6 +137,45 @@ def test_console_can_turn_off_model_logging(tmp_path):
         items = _stream(port, accepted["request_id"])
         result = next(item for item in items if item["type"] == "result")["payload"]
         assert result["calls_file"] is None and result["model_calls"] >= 0
+    finally:
+        server.shutdown()
+        server.server_close()
+
+
+def test_console_memory_drawer_includes_diagnosis_and_health(tmp_path):
+    from personal_agent.evaluation.testbench.adapters import MemoryHealthStore
+
+    JsonMemoryStore(tmp_path, owner="local").set_domain_state(
+        "financial",
+        {
+            "last_diagnosis": {
+                "at": "2026-11-25",
+                "short_board": ["负债收入比"],
+                "metrics": [
+                    {"key": "savings_rate", "label": "储蓄率", "value": 35.0, "unit": "percent", "rating": "healthy"}
+                ],
+            }
+        },
+    )
+    store = MemoryHealthStore()
+    store.save_profile(
+        "local",
+        {"height_cm": 175, "weight_kg": 80, "goal": "fat_loss", "allergies": ["海鲜"]},
+        0,
+        store.generation("local"),
+    )
+    server = _serve(tmp_path, store=store)
+    port = server.server_address[1]
+    try:
+        memory = _post(port, "/api/memory", {"session_id": "s1", "action": "view"})
+        assert memory["view"]["domain_state"]["financial"]["last_diagnosis"]["short_board"] == ["负债收入比"]
+        health = memory["health"]
+        assert health["storage"] == "ephemeral" and health["has_profile"]
+        fields = {item["label"]: item.get("value") for item in health["fields"]}
+        assert fields["身高"] == "175 cm"
+        assert fields["体重"] == "80 kg"
+        assert fields["目标"] == "减脂"
+        assert fields["过敏"] == "海鲜"
     finally:
         server.shutdown()
         server.server_close()
