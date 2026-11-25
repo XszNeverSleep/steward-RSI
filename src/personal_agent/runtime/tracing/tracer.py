@@ -15,7 +15,7 @@ from personal_agent.contracts.trace import EventType, TraceEvent
 
 
 class TraceSink(Protocol):
-    def write(self, event: TraceEvent) -> None: ...
+    def write(self, event: TraceEvent, payload: Any = None) -> None: ...
 
 
 class Tracer(Protocol):
@@ -68,7 +68,7 @@ class EventTracer:
 
     def _publish(self, event: TraceEvent, payload: Any = None) -> None:
         for sink in self._sinks:
-            sink.write(event)
+            sink.write(event, payload)
         if self._on_event is not None:
             self._on_event(event, payload)
 

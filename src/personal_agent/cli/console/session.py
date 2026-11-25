@@ -5,12 +5,12 @@ from __future__ import annotations
 import threading
 import uuid
 from dataclasses import dataclass, field
-from pathlib import Path
 from typing import Any
 
 from personal_agent.agents.registry import AgentRegistry
 from personal_agent.cli.wiring import (
     DEFAULT_OWNER,
+    TRACE_DIR,
     build_agent_registry,
     build_context,
     build_models,
@@ -20,7 +20,6 @@ from personal_agent.runtime.tracing.sinks.jsonl import JsonlSink
 from personal_agent.runtime.tracing.tracer import EventTracer
 
 TURN_BUDGET = Budget(max_steps=20, timeout_s=300)
-TRACE_DIR = Path(__file__).resolve().parents[3].parent / "artifacts" / "traces"
 
 
 @dataclass
@@ -85,7 +84,11 @@ class ConsoleRuntime:
             trace_id, [JsonlSink(trace_path)], task_id=request.task_id, on_event=_trace_emitter(emit)
         )
         ctx = build_context(request, models=self.models, tracer=tracer)
-        result = await self.registry.get("steward").run(ctx)
+        try:
+            result = await self.registry.get("steward").run(ctx)
+        except Exception as exc:
+            tracer.emit("turn_error", {"type": type(exc).__name__, "message": str(exc)[:500]})
+            raise
 
         output = result.structured_output or {}
         session.state = output.get("session") or session.state

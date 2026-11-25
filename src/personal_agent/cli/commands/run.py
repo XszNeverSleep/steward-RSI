@@ -6,10 +6,12 @@ from typing import Annotated
 
 import typer
 
-from personal_agent.cli.wiring import build_agent_registry, build_context, build_models
+from personal_agent.cli.wiring import TRACE_DIR, build_agent_registry, build_context, build_models
 from personal_agent.contracts.agent import AgentRequest, Budget
 from personal_agent.contracts.media import MediaPart, TextPart
 from personal_agent.runtime.media.store import InMemoryMediaStore
+from personal_agent.runtime.tracing.sinks.jsonl import JsonlSink
+from personal_agent.runtime.tracing.tracer import EventTracer
 
 DEFAULT_BUDGET = Budget(max_steps=20, timeout_s=180)
 
@@ -42,7 +44,9 @@ def run_cmd(
     )
     models = build_models(media=media)
     registry = build_agent_registry(models=models)
-    ctx = build_context(request, models=models, media=media)
+    trace_file = TRACE_DIR / f"{trace_id}.jsonl"
+    tracer = EventTracer(trace_id, [JsonlSink(trace_file)], task_id=task_id)
+    ctx = build_context(request, models=models, media=media, tracer=tracer)
     result = asyncio.run(registry.get(agent_id).run(ctx))
     payload = {
         "status": result.status.value,
@@ -51,3 +55,4 @@ def run_cmd(
         "structured_output": result.structured_output,
     }
     typer.echo(json.dumps(payload, ensure_ascii=False, indent=2))
+    typer.echo(f"trace: {trace_file}", err=True)

@@ -24,6 +24,7 @@ from personal_agent.runtime.tracing.tracer import EventTracer, Tracer
 
 REPO_ROOT = Path(__file__).resolve().parents[3]
 ROLES_PATH = REPO_ROOT / "configs/models.yaml"
+TRACE_DIR = REPO_ROOT / "artifacts/traces"
 FALLBACK_KEY_ENV = "TOKENLINK_API_KEY"
 DEFAULT_OWNER = "local"
 
