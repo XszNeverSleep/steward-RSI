@@ -124,11 +124,19 @@ def _merged_need_info(steps: list[StepRecord]) -> tuple[str, ClarificationPayloa
     )
 
 
-def _planner_questions(questions: list[str], missing: list[str]) -> list[QuestionSpec]:
-    """Planner clarify questions as form items; a matching profile key becomes a number input."""
+def _planner_questions(
+    questions: list[str], missing: list[str], fields: list[str | None] | None = None,
+) -> list[QuestionSpec]:
+    """Planner clarify questions as form items; a matching profile key becomes a number input.
+
+    `fields` is indexed together with `questions`; without it, fall back to the old positional
+    guess so stored sessions and older fixtures still render.
+    """
+    mapped = fields if fields and len(fields) == len(questions) else [
+        missing[i] if i < len(missing) else None for i in range(len(questions))
+    ]
     specs: list[QuestionSpec] = []
-    for i, text in enumerate(questions):
-        field = missing[i] if i < len(missing) else None
+    for i, (text, field) in enumerate(zip(questions, mapped, strict=True)):
         if field in FIELD_LABELS:
             specs.append(QuestionSpec(id=f"p{i + 1}", label=text, kind="number", field=field, unit="元"))
         else:
@@ -180,6 +188,7 @@ def _build_output(final: GraphState, context: dict[str, Any], notes: list[str]) 
     if outcome == "clarify":
         questions = [q for q in final.get("questions") or [] if q]
         missing = final.get("missing_fields") or []
+        question_fields = final.get("question_fields") or []
         text = "为了把这件事一次算清楚，我需要先补齐这些信息：\n" + "\n".join(
             f"{i}. {question}" for i, question in enumerate(questions, start=1)
         ) + f"\n{CLARIFY_TAIL}"
@@ -194,7 +203,7 @@ def _build_output(final: GraphState, context: dict[str, Any], notes: list[str]) 
             clarification=ClarificationPayload(
                 question=text,
                 missing_fields=missing,
-                questions=_planner_questions(questions, missing),
+                questions=_planner_questions(questions, missing, question_fields),
             ),
         )
     if not steps:

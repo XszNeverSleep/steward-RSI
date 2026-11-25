@@ -218,6 +218,8 @@ class Handler(BaseHTTPRequestHandler):
 
     def _memory(self, session_id: str, payload: dict[str, Any]) -> None:
         """Memory view/delete runs through the Steward and answers as plain JSON (no chat turn)."""
+        if self.app.runtime.session(session_id).busy:
+            return self._send_json(HTTPStatus.CONFLICT, {"error": "该会话还在处理上一条消息"})
         turn = Turn(
             session_id=session_id,
             ui_action={

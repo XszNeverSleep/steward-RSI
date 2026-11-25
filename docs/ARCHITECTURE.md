@@ -240,6 +240,8 @@ result = await parse_media(ctx, ref, templates=[LAB_REPORT], agent_id="health")
 
 Debug 用途的完整模型原文单独存放：`artifacts/traces/<trace_id>.calls.jsonl` 记录每次模型调用的 prompt、响应、参数以及工具入参/返回值（列表摘要、PII 打码、保留数字），供 Verifier 做归因；事件日志里仍只保留元数据，不重复原文。该文件只存在于本地 artifact 目录（已 gitignore），不上报 LangFuse，可用 `PA_RECORD_MODELS=0` 关闭。
 
+长期记忆与健康档案共用 `artifacts/health/health.sqlite3`：AES-GCM，按 `owner + kind` 分区（Steward 为 `kind=memory`，健康为 `profile`/`history`），`HEALTH_DATA_DIR` / `HEALTH_ENCRYPTION_KEY` 必须同时配置，密钥错误时直接报错而不是静默降级。健康删除只作用于自己的 kind；旧 `artifacts/memory/<owner>.json` 首次启动写入加密库、读回校验后删除明文。记忆内容与事件日志/调用日志分离，不进入 LangFuse。
+
 ### 5.1 确定性回归：record / replay
 
 `ReplayModelClient` 包在真实 `ModelClient` 外层，有三种模式：

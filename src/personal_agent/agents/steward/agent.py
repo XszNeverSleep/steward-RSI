@@ -765,7 +765,7 @@ def _last_diagnosis(doc: MemoryDoc | None) -> dict[str, Any] | None:
 
 def _memory_text(doc: MemoryDoc, *, include_insights: bool = False) -> str:
     lines = [
-        f"- {STORED_FIELDS.get(key, (key, None))[0]}：{fact.value}{fact.unit or ''}（{fact.saved_at}）"
+        f"- {STORED_FIELDS.get(key, (key, None))[0]}：{_display_value(fact.value)}{fact.unit or ''}（{fact.saved_at}）"
         for key, fact in doc.facts.items()
     ]
     if include_insights:
@@ -804,6 +804,10 @@ def _metric_display(value: Any, unit: Any) -> str:
     except (TypeError, ValueError):
         return str(value)
     return f"{number:.1f}%" if unit == "percent" else f"{number:.1f} 个月"
+
+
+def _display_value(value: Any) -> str:
+    return f"{value:g}" if isinstance(value, int | float) and not isinstance(value, bool) else str(value)
 
 
 def _diagnosis_summary(outcomes: list[StepOutcome]) -> dict[str, Any] | None:

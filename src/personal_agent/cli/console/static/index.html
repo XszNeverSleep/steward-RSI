@@ -730,6 +730,7 @@ async function openMemory() {
       body: JSON.stringify({ session_id: sessionId, action: "view" }),
     });
     const data = await resp.json();
+    if (!resp.ok) throw new Error(data.error || `HTTP ${resp.status}`);
     renderMemorySheet(data.view || {}, data.health, data.text);
   } catch (err) {
     $("memorySheet").innerHTML = `<h2>记忆</h2><div class="empty">读取失败：${esc(err.message)}</div>`;
