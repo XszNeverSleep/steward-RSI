@@ -5,7 +5,7 @@ import pytest
 from personal_agent.agents.health.context import HealthContext
 from personal_agent.agents.health.schemas import BodyMetricsRequest
 from personal_agent.agents.health.storage import SQLiteHealthStore
-from personal_agent.agents.health.tools.body_metrics import calculate_body_metrics
+from personal_agent.agents.health.tools.body_metrics import BMI_STANDARD, calculate_body_metrics
 
 
 @pytest.fixture
@@ -31,7 +31,11 @@ async def test_goal_expands_metrics_and_explains(context):
     assert result.status == "success" and result.safety_level == "L0"
     assert result.data["bmr_kcal"] == 1758.75
     assert result.data["tdee_kcal"] == 2418 and result.data["target_kcal"] == 1918
-    assert "中国标准" in result.explanation and "TDEE − 500" in result.explanation
+    assert BMI_STANDARD in result.explanation and "TDEE − 500" in result.explanation
+    # Assert the computed values are surfaced, not the exact Chinese wording.
+    assert "26.1" in result.explanation and "超重" in result.explanation
+    assert "1759" in result.explanation
+    assert "2418" in result.explanation and "1918" in result.explanation
 
 
 async def test_intake_floor_is_applied_with_l1(context):
@@ -77,3 +81,16 @@ async def test_missing_fields_are_all_reported(context):
     assert result.status == "need_info"
     assert set(result.data["missing_fields"]) == {"age", "sex", "activity"}
     assert result.data["bmi"] == 22.5
+    assert "22.5" in result.explanation and "正常" in result.explanation
+    for label in ("年龄", "性别", "活动水平"):
+        assert label in result.explanation
+
+
+async def test_bmi_only_reports_the_value_without_extra_questions(context):
+    result = await calculate_body_metrics(
+        context, BodyMetricsRequest(metrics=["bmi"], height_cm=175, weight_kg=80)
+    )
+    assert result.status == "success"
+    assert result.data["missing_fields"] == []
+    assert "26.1" in result.explanation and "超重" in result.explanation
+    assert "bmr_kcal" not in result.data and "tdee_kcal" not in result.data

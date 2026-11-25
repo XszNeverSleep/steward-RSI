@@ -10,6 +10,7 @@ import pytest
 import yaml
 
 from personal_agent.agents.financial.agent import FinancialAgent
+from personal_agent.agents.financial.diagnosis.state import QUESTION_BY_FIELD
 from personal_agent.agents.financial.models_policy import NoReasoningClient
 from personal_agent.agents.financial.orchestrator import handoff
 from personal_agent.agents.financial.orchestrator.graph import fallback_summary, validate_summary
@@ -29,7 +30,11 @@ from personal_agent.agents.financial.orchestrator.registry import (
     DEFAULT_RUNNERS,
     render_capabilities,
 )
-from personal_agent.agents.financial.orchestrator.service import run_orchestrator
+from personal_agent.agents.financial.orchestrator.service import (
+    MERGED_HEAD,
+    MERGED_TAIL_QUESTIONNAIRE,
+    run_orchestrator,
+)
 from personal_agent.contracts.agent import AgentResult, AgentStatus, Budget, Usage
 from personal_agent.contracts.media import MediaPart, MediaRef
 from personal_agent.runtime.models.client import ModelRequest, ModelResponse
@@ -237,7 +242,9 @@ async def test_summary_with_unknown_number_falls_back(ctx_factory, request_facto
     result = await _orchestrate(_ctx(ctx_factory, request_factory, "20 万怎么理财", model), runners)
 
     output = result.structured_output
-    assert output["explanation"].startswith("我按以下步骤处理了你的问题：1. 财务健康诊断（已完成）；2. 风险测评与资产配置（已完成）")
+    # The invented 8% must be dropped; step names/statuses survive in the fallback.
+    assert "预计年化收益 8%" not in output["explanation"]
+    assert "财务健康诊断" in output["explanation"] and "风险测评与资产配置" in output["explanation"]
     assert "汇总结论使用了确定性模板。" in output["data"]["notes"]
     assert model.calls.count("orchestrator_summary") == 2
 
@@ -1327,12 +1334,12 @@ async def test_need_info_from_several_steps_is_one_checklist(ctx_factory, reques
 
     assert output["status"] == "need_info" and _path(result) == ["F2", "F5"]
     text = output["explanation"]
-    assert text.startswith("要给你完整的结果，还需要一次补齐下面这些信息：")
+    assert text.startswith(MERGED_HEAD)
     assert "目前还不能完成完整诊断" not in text and "测评共 8 题……" not in text  # step preambles dropped
-    assert "每月的总收入大约是多少？" in text
+    assert QUESTION_BY_FIELD["每月总收入"] in text
     assert "第 1 题" in text and "第 8 题" in text
     assert text.count("第 3 题") == 1
-    assert "一条消息" in text
+    assert MERGED_TAIL_QUESTIONNAIRE in text
     assert result.clarification.question == text
     missing = result.clarification.missing_fields
     assert "第 1 题" in missing and len(missing) == len(set(missing))

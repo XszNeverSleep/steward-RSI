@@ -186,6 +186,14 @@ contracts
 - 汇总：子 Agent 的 explanation 原样分段；多域才调一次协调结论，句中数字不在子结果里就整段丢弃；L2 缺风险提示时追加一行而不是重写。
 - 测试台 `cli/console` 只组装、不写业务：`POST /api/chat|answer|memory` + SSE 事件流；健康令牌在内存，服务必须单进程长跑。
 
+## 测试断言约定
+
+- 优先断言结构化字段：`status`、`safety_level`、`data` 里的数值、`missing_fields`、`clarification.questions` 的 `field`/`kind`。
+- 解释/摘要文本只断言"必须出现的信息"：计算值、风险/合规必说话术、禁止出现的词；不要钉整句措辞（"为/是""约/大约"都是合法变体）。
+- 断言确定性模板时引用模块常量（如 `BMI_STANDARD`、`MERGED_HEAD`、`DEVICE_NOTES["blood_pressure"]`），不要在测试里复制一份文案。
+- FakeModel / FakeAgent 的夹具文本是输入，断言它们原样透传是合理的；这条只约束生产代码生成的文案。
+- LLM 生成的解释只做不变量断言：数值来自 facts、不得出现编造数字、必含标签、不得为空。
+
 ## 添加一个能力的流程
 
 1. 读产品文档 + 对应用例，先确定：输入字段、输出字段、status/safety_level、缺失信息规则、越界/安全规则。

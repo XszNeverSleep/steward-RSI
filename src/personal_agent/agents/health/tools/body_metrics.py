@@ -131,19 +131,22 @@ async def calculate_body_metrics(
     notes: list[str] = []
     level = "L0"
     if bmi is not None:
+        notes.append(f"你的 BMI 为 {bmi:.1f}，属于{data['bmi_category']}。")
         notes.append(BMI_STANDARD)
     if "bmr_kcal" in data:
-        notes.append("BMR（基础代谢）是静息状态下维持生命所需的最低能量。")
+        notes.append(f"你的 BMR（基础代谢）约 {data['bmr_kcal']:.0f} kcal/天。")
+        notes.append("BMR 是静息状态下维持生命所需的最低能量。")
     if "tdee_kcal" in data:
         notes.append(
-            f"TDEE（每日总消耗）= BMR × 活动系数 {data['activity_factor']}，代表一天大致消耗的总热量。"
+            f"按活动系数 {data['activity_factor']} 估算，你的 TDEE（每日总消耗）约 "
+            f"{data['tdee_kcal']} kcal/天。"
         )
     if "target_kcal" in data:
         notes.append(
             {
-                "fat_loss": "减脂目标 = TDEE − 500 kcal，约每周减重 0.5 kg。",
-                "muscle_gain": "增肌/增重目标 = TDEE + 300 kcal，宜循序渐进增重，配合力量训练。",
-                "maintain": "维持体重目标 ≈ TDEE。",
+                "fat_loss": f"减脂目标 = TDEE − 500 kcal，每日约 {data['target_kcal']} kcal，约每周减重 0.5 kg。",
+                "muscle_gain": f"增肌/增重目标 = TDEE + 300 kcal，每日约 {data['target_kcal']} kcal，宜循序渐进并配合力量训练。",
+                "maintain": f"维持体重目标 ≈ TDEE，每日约 {data['target_kcal']} kcal。",
             }[request.goal]
         )
     if "max_heart_rate" in data:

@@ -9,7 +9,7 @@ from personal_agent.agents.health.schemas import (
     MediaExtraction,
 )
 from personal_agent.agents.health.storage import SQLiteHealthStore
-from personal_agent.agents.health.tools.device import read_device_data
+from personal_agent.agents.health.tools.device import DEVICE_NOTES, read_device_data
 from personal_agent.contracts.media import MediaRef
 
 SCALE_ROWS = [
@@ -106,7 +106,7 @@ async def test_blood_pressure_text_and_critical_values(tmp_path):
     )
     flags = {r["metric"]: r["flag"] for r in normal.data["readings"]}
     assert normal.status == "success" and flags["pulse_bpm"] == "偏快"
-    assert flags["diastolic_mmhg"] == "偏低" and "连续测2–3次" in normal.explanation
+    assert flags["diastolic_mmhg"] == "偏低" and DEVICE_NOTES["blood_pressure"] in normal.explanation
     crisis = await read_device_data(
         ctx,
         DeviceReadingRequest(
