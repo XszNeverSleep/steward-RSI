@@ -14,7 +14,9 @@ from personal_agent.cli.wiring import (
     TRACE_DIR,
     build_agent_registry,
     build_context,
+    build_health_store,
     build_models,
+    migrate_legacy_memory,
 )
 from personal_agent.contracts.agent import AgentRequest, Budget
 from personal_agent.runtime.models.recording import (
@@ -57,11 +59,19 @@ class ConsoleRuntime:
         owner: str = DEFAULT_OWNER,
         models: Any = None,
         registry: AgentRegistry | None = None,
+        store: Any = None,
         record_models: bool | None = None,
     ):
         self.record_models = logging_enabled() if record_models is None else record_models
         self.models = models if models is not None else build_models()
-        self.registry = registry if registry is not None else build_agent_registry(owner=owner, models=self.models)
+        self.owner = owner
+        self.store = store
+        if registry is not None:
+            self.registry = registry
+        else:
+            self.store = self.store if self.store is not None else build_health_store()
+            migrate_legacy_memory(self.store, owner=owner)
+            self.registry = build_agent_registry(owner=owner, models=self.models, store=self.store)
         self.sessions: dict[str, Session] = {}
         self._lock = threading.Lock()
 
@@ -80,7 +90,7 @@ class ConsoleRuntime:
         if turn.ui_action is None and not turn.text.strip() and not turn.ask_id:
             raise ValueError("消息为空")
         trace_id = uuid.uuid4().hex
-        constraints: dict[str, Any] = {"steward_session": session.state}
+        constraints: dict[str, Any] = {"steward_session": session.state, "owner": self.owner}
         if turn.ui_action is not None:
             constraints["ui_action"] = turn.ui_action
         answers: dict[str, Any] = {}

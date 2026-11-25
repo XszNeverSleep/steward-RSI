@@ -6,6 +6,7 @@ import asyncio
 import json
 import re
 import uuid
+from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import date
 from pathlib import Path
@@ -16,7 +17,11 @@ from pydantic import ValidationError
 from personal_agent.agents.base import load_capabilities, load_stages
 from personal_agent.agents.registry import AgentRegistry
 from personal_agent.agents.steward import adapters, review
-from personal_agent.agents.steward.memory import JsonMemoryStore
+from personal_agent.agents.steward.memory import (
+    JsonMemoryStore,
+    MemoryStore,
+    UnavailableMemoryStore,
+)
 from personal_agent.agents.steward.models import (
     STORED_FIELDS,
     AskPayload,
@@ -44,6 +49,7 @@ from personal_agent.contracts.errors import ErrorCode, Issue
 from personal_agent.contracts.trace import EventType
 from personal_agent.runtime.context.execution_context import ExecutionContext
 from personal_agent.runtime.models.client import Message, ModelRequest
+from personal_agent.runtime.storage.encrypted import StoreError
 
 SESSION_KEY = "steward_session"
 OWNER_KEY = "owner"
@@ -79,7 +85,12 @@ class StewardAgent:
     agent_id = "steward"
     package_dir = Path(__file__).parent
 
-    def __init__(self, registry: AgentRegistry, *, memory: JsonMemoryStore | None = None) -> None:
+    def __init__(
+        self,
+        registry: AgentRegistry,
+        *,
+        memory: MemoryStore | Callable[[str], MemoryStore] | None = None,
+    ) -> None:
         self.registry = registry
         self.memory = memory
 
@@ -95,7 +106,14 @@ class StewardAgent:
         request = ctx.request
         session = _load_session(request)
         store = self._store(request)
-        doc = store.load()
+        try:
+            doc = store.load()
+        except StoreError as exc:
+            ctx.tracer.emit(
+                "memory_unavailable", {"error": str(exc)[:200]}, agent_id=self.agent_id
+            )
+            store = UnavailableMemoryStore(owner=store.owner)
+            doc = store.load()
         ui = request.constraints.get("ui_action")
         if isinstance(ui, dict):
             return self._ui_memory(ctx, store, ui, session)
@@ -593,10 +611,12 @@ class StewardAgent:
         caps = "；".join(DOMAIN_LABEL.get(agent, agent) for agent in sorted(agents)) or "金融和健康"
         return CHITCHAT_TEXT.format(caps=caps)
 
-    def _store(self, request: AgentRequest) -> JsonMemoryStore:
+    def _store(self, request: AgentRequest) -> MemoryStore:
+        owner = str(request.constraints.get(OWNER_KEY) or "local")
+        if callable(self.memory):
+            return self.memory(owner)
         if self.memory is not None:
             return self.memory
-        owner = str(request.constraints.get(OWNER_KEY) or "local")
         return JsonMemoryStore(owner=owner)
 
 

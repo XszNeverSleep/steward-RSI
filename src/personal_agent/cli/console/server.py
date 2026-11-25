@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import ipaddress
 import json
 import queue
 import threading
@@ -20,11 +21,78 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import urlparse
 
+from personal_agent.agents.health.context import HealthError
 from personal_agent.cli.console.session import ConsoleRuntime, Turn
-from personal_agent.cli.wiring import ensure_api_key
+from personal_agent.cli.wiring import ensure_api_key, load_local_env
+from personal_agent.runtime.storage.encrypted import EncryptedJsonStore
 
 STATIC_DIR = Path(__file__).resolve().parent / "static"
 PING_S = 15
+
+PROFILE_LABELS = {
+    "sex": "性别",
+    "age": "年龄",
+    "height_cm": "身高",
+    "weight_kg": "体重",
+    "goal": "目标",
+    "activity": "活动量",
+    "pregnant": "孕期",
+    "allergies": "过敏",
+    "conditions": "慢病",
+    "medications": "用药",
+    "exercise_limits": "运动限制",
+}
+GOAL_LABELS = {"fat_loss": "减脂", "muscle_gain": "增肌", "maintain": "维持"}
+SEX_LABELS = {"male": "男", "female": "女"}
+
+
+def health_section(store: Any, owner: str, *, include_values: bool = True) -> dict[str, Any] | None:
+    """Read the health profile for the memory drawer; values are loopback-only."""
+    if store is None:
+        return None
+    storage = "encrypted" if isinstance(store, EncryptedJsonStore) else "ephemeral"
+    try:
+        profile, version = store.read_profile(owner)
+    except HealthError as exc:
+        return {"storage": storage, "error": str(exc)[:200]}
+    fields: list[dict[str, Any]] = []
+    for key, label in PROFILE_LABELS.items():
+        value = profile.get(key)
+        if value in (None, [], ""):
+            continue
+        if include_values:
+            fields.append({"key": key, "label": label, "value": _display_field(key, value)})
+        else:
+            fields.append({"key": key, "label": label})
+    observations = profile.get("observations") or []
+    if observations:
+        fields.append({"key": "observations", "label": "指标记录", "value": f"{len(observations)} 条"})
+    return {"storage": storage, "version": version, "has_profile": bool(profile), "fields": fields}
+
+
+def _display_field(key: str, value: Any) -> str:
+    if key == "sex":
+        return SEX_LABELS.get(str(value), str(value))
+    if key == "goal":
+        return GOAL_LABELS.get(str(value), str(value))
+    if key in {"allergies", "conditions", "medications", "exercise_limits"}:
+        return "、".join(str(item) for item in value) if isinstance(value, list) else str(value)
+    if key == "height_cm":
+        return f"{value} cm"
+    if key == "weight_kg":
+        return f"{value} kg"
+    if key == "age":
+        return f"{value} 岁"
+    if isinstance(value, bool):
+        return "是" if value else "否"
+    return str(value)
+
+
+def _is_loopback(host: str) -> bool:
+    try:
+        return ipaddress.ip_address(host).is_loopback
+    except ValueError:
+        return host in {"localhost", ""}
 
 
 class ConsoleApp:
@@ -160,11 +228,19 @@ class Handler(BaseHTTPRequestHandler):
         )
         try:
             result = asyncio.run(self.app.runtime.run_turn(turn, lambda item: None))
-        except RuntimeError as exc:
+        except (RuntimeError, ValueError) as exc:
             return self._send_json(HTTPStatus.CONFLICT, {"error": str(exc)})
         return self._send_json(
             HTTPStatus.OK,
-            {"text": result.get("text", ""), "view": (result.get("memory") or {}).get("view") or {}},
+            {
+                "text": result.get("text", ""),
+                "view": (result.get("memory") or {}).get("view") or {},
+                "health": health_section(
+                    getattr(self.app.runtime, "store", None),
+                    self.app.runtime.owner,
+                    include_values=_is_loopback(self.client_address[0]),
+                ),
+            },
         )
 
     # -- handlers --------------------------------------------------------
@@ -229,10 +305,21 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--no-model-log", action="store_true", help="do not record prompts/responses")
     args = parser.parse_args(argv)
 
+    load_local_env()
     if not ensure_api_key():
         print("警告：没有找到 TOKENLINK_API_KEY（.env 或环境变量），模型调用会失败。")
 
-    server = make_server(args.host, args.port, ConsoleRuntime(record_models=not args.no_model_log))
+    try:
+        runtime = ConsoleRuntime(record_models=not args.no_model_log)
+    except HealthError as exc:
+        print(f"记忆/健康存储配置错误：{exc}")
+        return 1
+    if isinstance(runtime.store, EncryptedJsonStore):
+        print(f"记忆存储：加密（{runtime.store.path}）")
+    else:
+        print("记忆存储：临时（重启后丢失；配置 HEALTH_DATA_DIR / HEALTH_ENCRYPTION_KEY 可持久化）")
+
+    server = make_server(args.host, args.port, runtime)
     host, port = server.server_address[:2]
     url = f"http://{host}:{port}/"
     print(f"Steward 测试界面：{url}  （Ctrl+C 退出）")
