@@ -112,6 +112,8 @@ def _financial_ask(step: PlanStep, task_id: str, clarification: Any, questions: 
         fields=[q.field for q in ask_questions if q.field],
         question_fields={q.id: q.field or "" for q in ask_questions},
         question_kinds=kinds,
+        question_labels={q.id: q.label for q in ask_questions},
+        question_units={q.id: q.unit for q in ask_questions},
         original_goal=step.goal,
     )
     payload = AskPayload(
@@ -160,6 +162,8 @@ def _health_ask(step: PlanStep, task_id: str, clarification: Any, so: dict) -> t
         fields=[q.field for q in questions if q.field],
         question_fields={q.id: q.field or "" for q in questions},
         question_kinds={q.id: q.kind for q in questions},
+        question_labels={q.id: q.label for q in questions},
+        question_units={q.id: q.unit for q in questions},
         original_goal=step.goal,
     )
     payload = AskPayload(

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import math
 import re
 import uuid
 from collections.abc import Callable
@@ -121,13 +122,13 @@ class StewardAgent:
         answers_payload = request.clarification_answers or {}
         ask_id = answers_payload.get("ask_id")
         if ask_id:
-            pending = next((p for p in session.pending if p.ask_id == ask_id), None)
-            if pending is None:
+            pendings = [p for p in session.pending if p.ask_id == ask_id]
+            if not pendings:
                 return self._result(
                     ctx, session, self._ask_again(session), Usage(), {"view": store.view()}
                 )
             answers = dict(answers_payload.get("answers") or {})
-            return await self._resume(ctx, session, [pending], answers, store, doc)
+            return await self._resume(ctx, session, pendings, answers, store, doc)
 
         goal = _goal_text(request)
         if not goal.strip():
@@ -145,9 +146,15 @@ class StewardAgent:
             session.pending, session.pending_plan = [], None
             return self._reply(ctx, session, "好，上一条待确认的问题我先放下了。", store)
         if decision.intent == "answer":
+            facts, rejected = adapters.mentioned_facts(decision, goal)
+            stored = store.remember(facts)
+            if rejected:
+                ctx.tracer.emit("memory_rejected", {"keys": [r.key for r in rejected]}, agent_id=self.agent_id)
             pendings = _match_pending(session, decision.answers)
             if pendings:
-                return await self._resume(ctx, session, pendings, decision.answers, store, doc)
+                return await self._resume(
+                    ctx, session, pendings, decision.answers, store, doc, extra_stored=stored
+                )
             return self._reply(ctx, session, "我没对上这是哪一道题的答案，可以再说一次吗？", store)
         if decision.intent == "chitchat":
             return self._reply(ctx, session, self._capability_intro(), store)
@@ -164,6 +171,7 @@ class StewardAgent:
     ) -> AgentResult:
         session.pending = []  # a new task drops previously pending questions
         session.pending_plan = None
+        session.collected_answers.clear()
         facts, rejected = adapters.mentioned_facts(decision, _goal_text(ctx.request))
         stored = store.remember(facts)
         if rejected:
@@ -190,9 +198,11 @@ class StewardAgent:
 
     async def _resume(
         self, ctx: ExecutionContext, session: SessionState, pendings: list[PendingAsk],
-        answers: dict[str, Any], store: JsonMemoryStore, doc: MemoryDoc,
+        answers: dict[str, Any], store: MemoryStore, doc: MemoryDoc,
+        *, extra_stored: list[MemoryFact] | None = None,
     ) -> AgentResult:
         outcomes: list[StepOutcome] = []
+        promoted: list[MemoryFact] = []
         for pending in pendings:
             if pending.agent_id == "steward":
                 plan = session.pending_plan or {}
@@ -208,9 +218,22 @@ class StewardAgent:
                 for qid, value in answers.items()
                 if qid in pending.question_fields or pending.kind == "consent"
             }
-            outcomes.append(await self._resume_step(ctx, session, pending, own, doc))
+            collected = session.collected_answers.setdefault(pending.task_id, {})
+            collected.update(_keyed_answers(pending, own))
+            outcome = await self._resume_step(ctx, session, pending, own, doc)
+            outcomes.append(outcome)
+            if pending.agent_id == adapters.FINANCIAL:
+                if outcome.result.status == AgentStatus.SUCCESS:
+                    promoted.extend(_facts_from_answers(session.collected_answers.pop(pending.task_id, {})))
+                elif outcome.result.status == AgentStatus.FAILED:
+                    session.collected_answers.pop(pending.task_id, None)
+        stored = list(extra_stored or [])
+        if promoted:
+            stored.extend(store.remember(promoted))
+        if stored:
+            doc = store.load()
         session.pending = [p for p in session.pending if p not in pendings]
-        return await self._finish(ctx, session, outcomes, Usage(), store, doc, [])
+        return await self._finish(ctx, session, outcomes, Usage(), store, doc, stored)
 
     async def _resume_step(
         self, ctx: ExecutionContext, session: SessionState, pending: PendingAsk,
@@ -226,6 +249,24 @@ class StewardAgent:
             task_id=pending.task_id if keep_task else None, goal=goal, answers=clarification,
         )
 
+    def _remember_diagnosis(
+        self, ctx: ExecutionContext, outcomes: list[StepOutcome], store: MemoryStore,
+    ) -> bool:
+        """Persist a compact F2 conclusion for display; never used as a profile input."""
+        summary = _diagnosis_summary(outcomes)
+        if summary is None:
+            return False
+        try:
+            store.set_domain_state("financial", {"last_diagnosis": summary})
+        except StoreError as exc:
+            ctx.tracer.emit(
+                "memory_write_failed",
+                {"what": "last_diagnosis", "error": str(exc)[:200]},
+                agent_id=self.agent_id,
+            )
+            return False
+        return True
+
     async def _finish(
         self, ctx: ExecutionContext, session: SessionState, outcomes: list[StepOutcome],
         usage: Usage, store: JsonMemoryStore, doc: MemoryDoc, stored: list[MemoryFact],
@@ -239,17 +280,23 @@ class StewardAgent:
             pendings, payloads, _, more_used, _ = self._collect_asks(outcomes, doc)
             used = {**used, **more_used}
 
+        if self._remember_diagnosis(ctx, outcomes, store):
+            doc = store.load()
+
         l3 = [o for o in outcomes if o.safety_level == "L3"]
         if l3:
             session.pending = []
             return self._safety_result(ctx, session, outcomes, store, stored, used)
 
         if pendings:
-            session.pending = pendings
             ask = _merge_asks(payloads)
+            if len(payloads) > 1:
+                for pending in pendings:
+                    pending.ask_id = ask.ask_id  # every constituent answers the merged card
+            session.pending = pendings
             session.remember("user", _goal_text(ctx.request))
             session.remember("steward", ask.intro)
-            output = self._need_info_output(ask, session, outcomes, memory=_memory_view(stored, used))
+            output = self._need_info_output(ask, session, outcomes, memory=_memory_view(stored, used, doc))
             return self._result(ctx, session, output, usage, {"view": store.view()})
 
         session.pending = []
@@ -276,7 +323,7 @@ class StewardAgent:
             charts=charts,
             tables=tables,
             steps=[self._step_summary(o) for o in outcomes],
-            memory=_memory_view(stored, used),
+            memory=_memory_view(stored, used, doc),
             session=session.model_dump(mode="json"),
         )
         return self._result(ctx, session, output, _merge_usage(usage, coord_usage), {"view": store.view()})
@@ -457,7 +504,7 @@ class StewardAgent:
             removed = store.forget(decision.memory_key)
             text = "已删除这条记忆，本会话不会再问你这项。" if removed else "记忆里没有这一项，已标记为不再提醒。"
         else:
-            text = _memory_text(doc)
+            text = _memory_text(doc, include_insights=True)
         output = StewardOutput(
             status="success",
             explanation=text,
@@ -472,7 +519,7 @@ class StewardAgent:
         doc = store.load()
         output = StewardOutput(
             status="success",
-            explanation=_memory_text(doc),
+            explanation=_memory_text(doc, include_insights=True),
             memory={"view": doc.model_dump(mode="json")},
             session=session.model_dump(mode="json"),
         )
@@ -687,7 +734,9 @@ def _max_safety(levels: list[str]) -> str:
     return max(known, key=order.index) if known else "L0"
 
 
-def _memory_view(stored: list[MemoryFact], used: dict[str, MemoryFact]) -> dict[str, Any]:
+def _memory_view(
+    stored: list[MemoryFact], used: dict[str, MemoryFact], doc: MemoryDoc | None = None,
+) -> dict[str, Any]:
     def card(fact: MemoryFact) -> dict[str, Any]:
         return {
             "key": fact.key,
@@ -696,17 +745,144 @@ def _memory_view(stored: list[MemoryFact], used: dict[str, MemoryFact]) -> dict[
             "unit": fact.unit,
         }
 
-    return {"saved": [card(fact) for fact in stored], "used": [card(fact) for fact in used.values()]}
+    view: dict[str, Any] = {
+        "saved": [card(fact) for fact in stored],
+        "used": [card(fact) for fact in used.values()],
+    }
+    summary = _last_diagnosis(doc)
+    if summary:
+        view["insights"] = {"last_diagnosis": summary}
+    return view
 
 
-def _memory_text(doc: MemoryDoc) -> str:
-    if not doc.facts:
-        return "我还没有记住任何信息。你告诉我的收入、支出、存款，我可以记下来，下次直接用。"
+def _last_diagnosis(doc: MemoryDoc | None) -> dict[str, Any] | None:
+    if doc is None:
+        return None
+    financial = doc.domain_state.get("financial") or {}
+    summary = financial.get("last_diagnosis")
+    return summary if isinstance(summary, dict) and summary else None
+
+
+def _memory_text(doc: MemoryDoc, *, include_insights: bool = False) -> str:
     lines = [
         f"- {STORED_FIELDS.get(key, (key, None))[0]}：{fact.value}{fact.unit or ''}（{fact.saved_at}）"
         for key, fact in doc.facts.items()
     ]
+    if include_insights:
+        insight = _diagnosis_line(doc)
+        if insight:
+            lines.append(insight)
+    if not lines:
+        return "我还没有记住任何信息。你告诉我的收入、支出、存款，我可以记下来，下次直接用。"
     return "我记住了这些：\n" + "\n".join(lines)
+
+
+RATING_CN = {"healthy": "健康", "watch": "关注", "risk": "风险", "na": "N/A"}
+
+
+def _diagnosis_line(doc: MemoryDoc) -> str:
+    summary = _last_diagnosis(doc)
+    if not summary:
+        return ""
+    parts = [
+        f"{m.get('label') or m.get('key')} {_metric_display(m.get('value'), m.get('unit'))}"
+        f"（{RATING_CN.get(str(m.get('rating')), '')}）"
+        for m in summary.get("metrics") or []
+        if isinstance(m, dict)
+    ]
+    board = "、".join(str(item) for item in summary.get("short_board") or [])
+    tail = f"；短板：{board}" if board else "；各项在健康线以上"
+    return (
+        f"- 上次财务诊断（{summary.get('at', '')}）：{'、'.join(parts) or '无指标'}{tail}"
+        "（仅供参考，不当作新数字）"
+    )
+
+
+def _metric_display(value: Any, unit: Any) -> str:
+    try:
+        number = float(value)
+    except (TypeError, ValueError):
+        return str(value)
+    return f"{number:.1f}%" if unit == "percent" else f"{number:.1f} 个月"
+
+
+def _diagnosis_summary(outcomes: list[StepOutcome]) -> dict[str, Any] | None:
+    """Last successful F2 step of this turn, reduced to a display-friendly summary."""
+    for outcome in reversed(outcomes):
+        if outcome.step.domain != adapters.FINANCIAL:
+            continue
+        data = (outcome.result.structured_output or {}).get("data") or {}
+        steps = data.get("steps")
+        if not isinstance(steps, list):
+            continue
+        for step in reversed(steps):
+            if not isinstance(step, dict) or step.get("capability") != "F2" or step.get("status") != "success":
+                continue
+            step_data = step.get("data") or {}
+            metrics: list[dict[str, Any]] = []
+            raw_metrics = step_data.get("metrics") or {}
+            if isinstance(raw_metrics, dict):
+                for key, metric in raw_metrics.items():
+                    if not isinstance(metric, dict):
+                        continue
+                    number = _number(metric.get("value"))
+                    if number is None:
+                        continue
+                    metrics.append(
+                        {
+                            "key": key,
+                            "label": metric.get("label") or key,
+                            "value": number,
+                            "unit": metric.get("unit"),
+                            "rating": metric.get("rating"),
+                        }
+                    )
+            return {
+                "at": date.today().isoformat(),
+                "income_basis": step_data.get("income_basis"),
+                "short_board": [str(item) for item in step_data.get("short_board") or []],
+                "metrics": metrics[:6],
+            }
+    return None
+
+
+def _number(value: Any) -> float | None:
+    if isinstance(value, bool):
+        return None
+    try:
+        number = float(value)
+    except (TypeError, ValueError):
+        return None
+    return number if math.isfinite(number) and number >= 0 else None
+
+
+def _keyed_answers(pending: PendingAsk, answers: dict[str, Any]) -> dict[str, Any]:
+    """Form answers that map onto a stored profile slot, accumulated until the task succeeds."""
+    keyed: dict[str, Any] = {}
+    for qid, value in answers.items():
+        key = pending.question_fields.get(qid, "")
+        if key in STORED_FIELDS and pending.question_kinds.get(qid) != "single_choice":
+            keyed[key] = value
+    return keyed
+
+
+def _facts_from_answers(fields: dict[str, Any]) -> list[MemoryFact]:
+    facts: list[MemoryFact] = []
+    for key, value in fields.items():
+        number = _number(value)
+        if key not in STORED_FIELDS or number is None:
+            continue
+        label, unit = STORED_FIELDS[key]
+        facts.append(
+            MemoryFact(
+                key=key,
+                value=number,
+                unit=unit,
+                source="user_answer",
+                quote=f"答题卡：{label}={number:g}",
+            )
+        )
+    return facts
 
 
 def _catalog_text(registry: AgentRegistry) -> str:
@@ -722,8 +898,12 @@ def _pending_text(session: SessionState) -> str:
         return "无"
     lines = []
     for pending in session.pending:
-        ids = "、".join(pending.question_fields) or "confirm"
-        lines.append(f"- [{pending.agent_id}] 问题 id：{ids}")
+        parts = []
+        for qid, field in pending.question_fields.items():
+            label = pending.question_labels.get(qid) or field or qid
+            kind = pending.question_kinds.get(qid, "text")
+            parts.append(f"{qid}（{label}，{kind}）")
+        lines.append(f"- [{pending.agent_id}] 问题 id：" + ("、".join(parts) or "confirm"))
     return "\n".join(lines)
 
 
@@ -738,11 +918,12 @@ def _strip_fence(text: str) -> str:
     return text.strip()
 
 
+_PLACEHOLDER = re.compile(r"\{\{(\w+)\}\}")
+
+
 def _render(name: str, **values: str) -> str:
     template = (PROMPT_DIR / name).read_text(encoding="utf-8")
-    for key, value in values.items():
-        template = template.replace("{{" + key + "}}", value)
-    return template
+    return _PLACEHOLDER.sub(lambda match: values.get(match.group(1), match.group(0)), template)
 
 
 def _merge_usage(*usages: Usage) -> Usage:
