@@ -17,6 +17,7 @@ from personal_agent.runtime.config import Settings
 from personal_agent.runtime.context.budget import BudgetTracker
 from personal_agent.runtime.context.execution_context import ExecutionContext
 from personal_agent.runtime.media.store import InMemoryMediaStore
+from personal_agent.runtime.models.recording import current_recorder
 from personal_agent.runtime.models.roles import load_model_roles
 from personal_agent.runtime.models.routing import RoleRoutedClient
 from personal_agent.runtime.tools.executor import ToolExecutor
@@ -55,6 +56,15 @@ def build_models(*, models_path: Path = ROLES_PATH, media: InMemoryMediaStore | 
     return RoleRoutedClient(providers, roles, media=media)
 
 
+def _health_tool_observer(event: dict) -> None:
+    """Forward health's tool events to the per-turn recorder, when one is active."""
+    recorder = current_recorder()
+    if recorder is None:
+        return
+    kind = str(event.get("type") or "tool_event")
+    recorder.record_tool(kind, event, agent="health")
+
+
 def build_health_store():
     """Encrypted store when HEALTH_DATA_DIR/HEALTH_ENCRYPTION_KEY are set; else ephemeral."""
     try:
@@ -71,7 +81,12 @@ def build_agent_registry(*, owner: str = DEFAULT_OWNER, models=None) -> AgentReg
     # Health must run without a cost cap (it refuses all model calls when one is set),
     # so the Steward drops the policy it hands to this agent.
     registry.register(
-        HealthAgent(owner=owner, store=build_health_store(), allow_model_data=True),
+        HealthAgent(
+            owner=owner,
+            store=build_health_store(),
+            allow_model_data=True,
+            observer=_health_tool_observer,
+        ),
         bindings={"policy": None},
     )
     registry.register(StewardAgent(registry))

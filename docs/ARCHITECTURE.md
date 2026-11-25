@@ -238,6 +238,8 @@ result = await parse_media(ctx, ref, templates=[LAB_REPORT], agent_id="health")
 
 只记录公开可观察的计划、动作、结果和自检摘要，不要求隐藏的思维链。以后可以通过 OpenTelemetry exporter 迁移。
 
+Debug 用途的完整模型原文单独存放：`artifacts/traces/<trace_id>.calls.jsonl` 记录每次模型调用的 prompt、响应、参数以及工具入参/返回值（列表摘要、PII 打码、保留数字），供 Verifier 做归因；事件日志里仍只保留元数据，不重复原文。该文件只存在于本地 artifact 目录（已 gitignore），不上报 LangFuse，可用 `PA_RECORD_MODELS=0` 关闭。
+
 ### 5.1 确定性回归：record / replay
 
 `ReplayModelClient` 包在真实 `ModelClient` 外层，有三种模式：

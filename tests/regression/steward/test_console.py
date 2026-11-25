@@ -48,7 +48,7 @@ class FakeAgent:
         )
 
 
-def _serve(tmp_path: Path):
+def _serve(tmp_path: Path, *, record_models: bool = True):
     model = RouteModel([
         {"intent": "task", "steps": [{"id": "s1", "domain": "financial", "goal": "算预算"}]},
         {"intent": "memory", "memory_op": "view"},
@@ -57,7 +57,9 @@ def _serve(tmp_path: Path):
     registry.register(FakeAgent())
     steward = StewardAgent(registry, memory=JsonMemoryStore(tmp_path, owner="local"))
     registry.register(steward)
-    server = make_server("127.0.0.1", 0, ConsoleRuntime(models=model, registry=registry))
+    server = make_server(
+        "127.0.0.1", 0, ConsoleRuntime(models=model, registry=registry, record_models=record_models)
+    )
     threading.Thread(target=server.serve_forever, daemon=True).start()
     return server
 
@@ -97,6 +99,13 @@ def test_console_runs_a_turn_and_streams_the_trace(tmp_path):
         assert result["text"] == "预算 900 元。"
         assert "session" in result or result.get("sections") is not None
 
+        # prompts and raw model output are written next to the event trace
+        calls_file = result.get("calls_file")
+        assert calls_file and Path(calls_file).exists()
+        entries = [json.loads(line) for line in Path(calls_file).read_text().splitlines()]
+        assert any(entry["type"] == "model_call" for entry in entries)
+        assert entries[0]["request"]["messages"][0]["content"]
+
         memory = _post(port, "/api/memory", {"session_id": "s1", "action": "view"})
         assert memory["view"]["owner"] == "local"
         assert "facts" in memory["view"]
@@ -114,6 +123,19 @@ def test_console_rejects_a_second_turn_while_busy(tmp_path):
         conn = HTTPConnection("127.0.0.1", port, timeout=10)
         conn.request("POST", "/api/chat", body=json.dumps({"session_id": "s2", "text": "hi"}), headers={"Content-Type": "application/json"})
         assert conn.getresponse().status == 409
+    finally:
+        server.shutdown()
+        server.server_close()
+
+
+def test_console_can_turn_off_model_logging(tmp_path):
+    server = _serve(tmp_path, record_models=False)
+    port = server.server_address[1]
+    try:
+        accepted = _post(port, "/api/chat", {"session_id": "off", "text": "帮我算预算"})
+        items = _stream(port, accepted["request_id"])
+        result = next(item for item in items if item["type"] == "result")["payload"]
+        assert result["calls_file"] is None and result["model_calls"] >= 0
     finally:
         server.shutdown()
         server.server_close()

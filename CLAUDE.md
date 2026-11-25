@@ -171,6 +171,7 @@ contracts
 - C3 买房：F4 用 `home` 段把房价换算成首付缺口和贷款（C3 口径：现有存款不增值；默认三成 / 30 年 / 3%）；F4 月供经 handoff 写进 F2 的 `monthly_debt_payment`。最后一步是辅助步骤且只缺信息时仍是 success。
 - 测试用 `RoutingModel` 按 system prompt 首行路由所有 LLM 调用（主干 + 原子能力），可以真实串联原子能力。
 - 推理开关：hy4-flash 默认带推理，输出 token 大部分是推理（慢的主因）。只有主干 plan / reflect / summary 推理；原子能力的上下文用 `models_policy.NoReasoningClient` 补 `reasoning_effort: "none"`（tokenlink 只认 `"none"`，`low` / `minimal` / `enable_thinking` 都无效）。不改 `configs/`。
+- **模型原文日志**：`artifacts/traces/<trace_id>.calls.jsonl` 记录每次模型调用的完整 prompt、模型原文、参数和工具入参/返回（长列表摘要成 count/first/last），供排障和 Verifier 使用；事件流（`<trace_id>.jsonl`）仍只放元数据，两者不要混。PII（证件/卡号/手机号）打码，金额与数字保留；`PA_RECORD_MODELS=0` 或 `--no-model-log` 关闭；文件在 gitignore 的 `artifacts/` 下，不外传。
 - 清单：每次 todo 变化发 `todo_updated` 整表快照（不含子指令原文）。Steward 接入约定（`constraints.profile`、`clarification_answers`、`missing_fields`、`budget.max_steps / timeout_s`、短 `summary`、LangFuse trace 合并）写在 `agents/financial/README.md` 主干一节。
 
 ## Steward 的实现经验

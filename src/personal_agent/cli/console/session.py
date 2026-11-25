@@ -7,6 +7,7 @@ import uuid
 from dataclasses import dataclass, field
 from typing import Any
 
+from personal_agent.agents.financial.tools.executor import RetryingToolExecutor
 from personal_agent.agents.registry import AgentRegistry
 from personal_agent.cli.wiring import (
     DEFAULT_OWNER,
@@ -16,6 +17,13 @@ from personal_agent.cli.wiring import (
     build_models,
 )
 from personal_agent.contracts.agent import AgentRequest, Budget
+from personal_agent.runtime.models.recording import (
+    JsonlCallRecorder,
+    RecordingModelClient,
+    activate,
+    deactivate,
+    logging_enabled,
+)
 from personal_agent.runtime.tracing.sinks.jsonl import JsonlSink
 from personal_agent.runtime.tracing.tracer import EventTracer
 
@@ -43,7 +51,15 @@ class Session:
 
 
 class ConsoleRuntime:
-    def __init__(self, *, owner: str = DEFAULT_OWNER, models: Any = None, registry: AgentRegistry | None = None):
+    def __init__(
+        self,
+        *,
+        owner: str = DEFAULT_OWNER,
+        models: Any = None,
+        registry: AgentRegistry | None = None,
+        record_models: bool | None = None,
+    ):
+        self.record_models = logging_enabled() if record_models is None else record_models
         self.models = models if models is not None else build_models()
         self.registry = registry if registry is not None else build_agent_registry(owner=owner, models=self.models)
         self.sessions: dict[str, Session] = {}
@@ -83,12 +99,28 @@ class ConsoleRuntime:
         tracer = EventTracer(
             trace_id, [JsonlSink(trace_path)], task_id=request.task_id, on_event=_trace_emitter(emit)
         )
-        ctx = build_context(request, models=self.models, tracer=tracer)
+        calls_path = TRACE_DIR / f"{trace_id}.calls.jsonl"
+        models = self.models
+        tools = RetryingToolExecutor()
+        recorder = None
+        if self.record_models:
+            recorder = JsonlCallRecorder(calls_path, trace_id=trace_id, tracer=tracer)
+            models = RecordingModelClient(self.models, recorder)
+            tools.bind(
+                lambda item: recorder.record_tool(
+                    item.get("event_type", "tool_event"), item.get("payload") or {}, agent="financial"
+                )
+            )
+        token = activate(recorder)
         try:
-            result = await self.registry.get("steward").run(ctx)
-        except Exception as exc:
-            tracer.emit("turn_error", {"type": type(exc).__name__, "message": str(exc)[:500]})
-            raise
+            ctx = build_context(request, models=models, tracer=tracer, tools=tools)
+            try:
+                result = await self.registry.get("steward").run(ctx)
+            except Exception as exc:
+                tracer.emit("turn_error", {"type": type(exc).__name__, "message": str(exc)[:500]})
+                raise
+        finally:
+            deactivate(token)
 
         output = result.structured_output or {}
         session.state = output.get("session") or session.state
@@ -106,6 +138,8 @@ class ConsoleRuntime:
             "clarification": result.clarification.model_dump(mode="json") if result.clarification else None,
             "trace_id": trace_id,
             "trace_file": str(trace_path),
+            "calls_file": str(calls_path) if recorder is not None else None,
+            "model_calls": recorder.counts.get("model_call", 0) if recorder else result.usage.model_calls,
         }
         emit({"type": "result", "payload": payload})
         return payload

@@ -34,6 +34,7 @@ class HealthAgent:
         phone_metrics: frozenset[str] = frozenset(),
         allow_phone_sync: bool = False,
         native_tools: bool = False,
+        observer=None,
     ):
         self.owner = owner
         self.store = store
@@ -45,6 +46,7 @@ class HealthAgent:
         self.phone_metrics = phone_metrics
         self.allow_phone_sync = allow_phone_sync
         self.native_tools = native_tools
+        self.observer = observer  # optional event sink (tool args/results) for trace logs
 
     def capabilities(self) -> list[CapabilitySpec]:
         import yaml
@@ -104,7 +106,7 @@ class HealthAgent:
                 trace_id=request.trace_id,
                 summary="健康任务预算已耗尽。",
             )
-        service = HealthService()
+        service = HealthService(observer=self.observer)
         health = HealthContext(
             owner=self.owner,
             task_id=request.task_id,

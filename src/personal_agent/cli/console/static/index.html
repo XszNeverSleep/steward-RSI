@@ -413,6 +413,9 @@ function renderReceipt(payload) {
   if (payload.trace_file) {
     parts.push(`<div class="group">本轮日志</div><div class="cardline">${esc(payload.trace_file)}</div>`);
   }
+  if (payload.calls_file) {
+    parts.push(`<div class="cardline">模型原文 ${esc(payload.model_calls ?? 0)} 次 · ${esc(payload.calls_file)}</div>`);
+  }
   box.innerHTML = parts.join("");
 }
 

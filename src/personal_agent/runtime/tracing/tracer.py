@@ -66,6 +66,10 @@ class EventTracer:
             self._next += 1
             return span_id
 
+    def current_span_id(self) -> str | None:
+        stack = _SPANS.get()
+        return stack[-1] if stack else None
+
     def _publish(self, event: TraceEvent, payload: Any = None) -> None:
         for sink in self._sinks:
             sink.write(event, payload)

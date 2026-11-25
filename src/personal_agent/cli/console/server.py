@@ -226,12 +226,13 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--host", default="127.0.0.1")
     parser.add_argument("--port", type=int, default=8766)
     parser.add_argument("--open", action="store_true", help="open the browser after starting")
+    parser.add_argument("--no-model-log", action="store_true", help="do not record prompts/responses")
     args = parser.parse_args(argv)
 
     if not ensure_api_key():
         print("警告：没有找到 TOKENLINK_API_KEY（.env 或环境变量），模型调用会失败。")
 
-    server = make_server(args.host, args.port)
+    server = make_server(args.host, args.port, ConsoleRuntime(record_models=not args.no_model_log))
     host, port = server.server_address[:2]
     url = f"http://{host}:{port}/"
     print(f"Steward 测试界面：{url}  （Ctrl+C 退出）")

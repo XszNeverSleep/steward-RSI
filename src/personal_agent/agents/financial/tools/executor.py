@@ -16,6 +16,7 @@ from typing import Any
 
 from personal_agent.agents.financial.tools.market import TOOLS
 from personal_agent.contracts.errors import ErrorCode, Issue
+from personal_agent.runtime.models.recording import summarize
 from personal_agent.runtime.tools.executor import ToolResult
 
 logger = logging.getLogger(__name__)
@@ -176,7 +177,14 @@ class RetryingToolExecutor:
         last_error, last_exc = "no attempt", None
         for attempt in range(1, self.max_attempts + 1):
             self._notify(
-                "tool_call", {"tool": tool_id, "call_index": call_index, "attempt": attempt, "max_attempts": self.max_attempts}
+                "tool_call",
+                {
+                    "tool": tool_id,
+                    "call_index": call_index,
+                    "attempt": attempt,
+                    "max_attempts": self.max_attempts,
+                    "args": args,
+                },
             )
             started = time.perf_counter()
             exc: BaseException | None = None
@@ -197,6 +205,7 @@ class RetryingToolExecutor:
                         "attempt": attempt,
                         "status": "ok",
                         "latency_ms": latency_ms,
+                        "output": summarize(output),
                     },
                 )
                 return ToolResult(ok=True, output=output, span_id="tool")
