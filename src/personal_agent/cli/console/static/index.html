@@ -410,6 +410,9 @@ function renderReceipt(payload) {
     parts.push(`<div class="group">本轮自动记住</div><div class="cardline">${mem.saved.map((f) =>
       `<span class="chip">${esc(f.label || f.key)} ${esc(f.value)}${esc(f.unit || "")}</span>`).join("")}</div>`);
   }
+  if (payload.trace_file) {
+    parts.push(`<div class="group">本轮日志</div><div class="cardline">${esc(payload.trace_file)}</div>`);
+  }
   box.innerHTML = parts.join("");
 }
 
