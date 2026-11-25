@@ -147,7 +147,7 @@ class StewardAgent:
             return self._reply(ctx, session, "好，上一条待确认的问题我先放下了。", store)
         if decision.intent == "answer":
             facts, rejected = adapters.mentioned_facts(decision, goal)
-            stored = store.remember(facts)
+            stored = self._remember(ctx, store, facts)
             if rejected:
                 ctx.tracer.emit("memory_rejected", {"keys": [r.key for r in rejected]}, agent_id=self.agent_id)
             pendings = _match_pending(session, decision.answers)
@@ -173,7 +173,7 @@ class StewardAgent:
         session.pending_plan = None
         session.collected_answers.clear()
         facts, rejected = adapters.mentioned_facts(decision, _goal_text(ctx.request))
-        stored = store.remember(facts)
+        stored = self._remember(ctx, store, facts)
         if rejected:
             ctx.tracer.emit("memory_rejected", {"keys": [r.key for r in rejected]}, agent_id=self.agent_id)
 
@@ -229,9 +229,12 @@ class StewardAgent:
                     session.collected_answers.pop(pending.task_id, None)
         stored = list(extra_stored or [])
         if promoted:
-            stored.extend(store.remember(promoted))
+            stored.extend(self._remember(ctx, store, promoted))
         if stored:
-            doc = store.load()
+            try:
+                doc = store.load()
+            except StoreError:
+                pass
         session.pending = [p for p in session.pending if p not in pendings]
         return await self._finish(ctx, session, outcomes, Usage(), store, doc, stored)
 
@@ -248,6 +251,22 @@ class StewardAgent:
             ctx, session, step, {}, doc, consent=False,
             task_id=pending.task_id if keep_task else None, goal=goal, answers=clarification,
         )
+
+    def _remember(
+        self, ctx: ExecutionContext, store: MemoryStore, facts: list[MemoryFact],
+    ) -> list[MemoryFact]:
+        """Memory writes are best-effort; a broken store must not fail an answer."""
+        if not facts:
+            return []
+        try:
+            return store.remember(facts)
+        except StoreError as exc:
+            ctx.tracer.emit(
+                "memory_write_failed",
+                {"what": "facts", "error": str(exc)[:200]},
+                agent_id=self.agent_id,
+            )
+            return []
 
     def _remember_diagnosis(
         self, ctx: ExecutionContext, outcomes: list[StepOutcome], store: MemoryStore,
