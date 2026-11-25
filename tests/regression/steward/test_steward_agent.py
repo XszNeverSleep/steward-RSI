@@ -589,7 +589,8 @@ async def test_memory_view_and_forget(tmp_path):
     steward.memory = store
 
     viewed = await turn(steward, make_ctx("你记住了什么", model))
-    assert "月收入" in viewed.structured_output["explanation"]
+    assert viewed.structured_output["memory"]["action"] == "view"
+    assert "月收入" not in viewed.structured_output["explanation"]  # the drawer shows it, not the chat
     forgotten = await turn(steward, make_ctx("别记我的收入", model))
     assert "已删除" in forgotten.structured_output["explanation"]
     assert store.load().facts == {}

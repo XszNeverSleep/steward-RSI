@@ -356,27 +356,14 @@ function renderResult(payload) {
   const domain = domainTags(payload.steps);
   if (domain) metaParts.push(domain);
 
-  const extra = document.createElement("div");
-  extra.className = "cards";
   const mem = payload.memory || {};
-  if (mem.used && mem.used.length) {
-    const line = document.createElement("div");
-    line.className = "cardline";
-    line.innerHTML = "<b>用了记忆</b>" + mem.used.map((f) =>
-      `<span class="chip">${esc(f.label || f.key)} ${esc(f.value)}${esc(f.unit || "")}</span>`).join("");
-    extra.appendChild(line);
+  if (mem.action === "view") {
+    openMemory();
+    addMeta("已打开记忆面板");
+    renderReceipt(payload);
+    return;
   }
-  if (mem.saved && mem.saved.length) {
-    const line = document.createElement("div");
-    line.className = "cardline";
-    line.innerHTML = "<b>已自动记住</b>" + mem.saved.map((f) =>
-      `<span class="chip">${esc(f.label || f.key)} ${esc(f.value)}${esc(f.unit || "")}<span class="x" data-key="${esc(f.key)}">×</span></span>`).join("");
-    line.querySelectorAll(".x").forEach((x) => {
-      x.onclick = () => forgetFact(x.dataset.key, x.closest(".chip"));
-    });
-    extra.appendChild(line);
-  }
-  const bubble = addMessage("steward", payload.text || "（没有返回内容）", { meta: metaParts.join(""), extra: extra.childElementCount ? extra : null });
+  const bubble = addMessage("steward", payload.text || "（没有返回内容）", { meta: metaParts.join("") });
   const visuals = renderVisuals(payload);
   if (visuals.childElementCount) bubble.appendChild(visuals);
   renderReceipt(payload);

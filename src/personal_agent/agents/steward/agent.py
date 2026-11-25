@@ -523,11 +523,11 @@ class StewardAgent:
             removed = store.forget(decision.memory_key)
             text = "已删除这条记忆，本会话不会再问你这项。" if removed else "记忆里没有这一项，已标记为不再提醒。"
         else:
-            text = _memory_text(doc, include_insights=True)
+            text = "记忆在「记忆」面板里，可以直接查看和删除。"
         output = StewardOutput(
             status="success",
             explanation=text,
-            memory={"view": store.view()},
+            memory={"view": store.view(), "action": decision.memory_op or "view"},
             session=session.model_dump(mode="json"),
         )
         return self._result(ctx, session, output, Usage(), output.memory)

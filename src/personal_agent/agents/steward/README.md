@@ -34,7 +34,7 @@
 - 入库来源有三条：用户原话里的 `mentioned_facts`（`quote` 逐字校验）、答题卡成功提交的 6 个财务槽位（按 `task_id` 跨轮累积、F2 整体 success 后入库，`source=user_answer`）、以及 `intent=answer` 分支上的 `mentioned_facts`。
 - 子 Agent 推导出来的数字（储蓄率、月供、结余）不入 `facts`；F2 结论以 `domain_state.financial.last_diagnosis` 保存（日期、短板、最多 6 个指标），只用于记忆抽屉和"你记得什么"的展示，永不进入 `constraints.profile`。
 - 健康答案不进 Steward 记忆；健康档案由健康助手在同一个加密库里自行管理，删除也只删 `profile`/`history`。
-- 界面以卡片展示"用了哪些记忆 / 自动记住了哪些"，卡片可撤销；删除进 `declined`，之后不再提供。`constraints["ui_action"]`（`view` / `forget`）供测试台直接读写记忆，不需要模型。
+- 对话里不再展示"我记住了…"或记忆卡片；记忆只通过「记忆」面板查看和删除（`memory.action="view"` 时前端自动打开面板，不生成聊天气泡）。删除进 `declined`，之后不再提供。`constraints["ui_action"]`（`view` / `forget`）供测试台直接读写记忆，不需要模型。
 
 ### 与子 Agent 的约定
 
