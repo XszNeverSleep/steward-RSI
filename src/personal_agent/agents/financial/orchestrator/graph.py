@@ -93,6 +93,7 @@ class GraphState(TypedDict, total=False):
     summary: str
     summary_fallback: bool
     questions: list[str]
+    question_fields: list[str | None]
     missing_fields: list[str]
     pending_request: str | None
     clarify_rounds: int
@@ -301,6 +302,7 @@ async def _plan(run: Run, state: GraphState) -> GraphState:
                 "todos": [],
                 "outcome": "clarify",
                 "questions": decision.questions,
+                "question_fields": decision.question_fields,
                 "missing_fields": decision.missing_fields,
                 "pending_request": run.goal,
                 "clarify_rounds": run.prior_clarify_rounds + 1,

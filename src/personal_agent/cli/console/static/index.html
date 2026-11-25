@@ -381,7 +381,10 @@ function renderResult(payload) {
   if (visuals.childElementCount) bubble.appendChild(visuals);
   renderReceipt(payload);
   renderAsk(payload.ask);
-  if (mem.view) renderMemorySheet(mem.view);
+  if (mem.view) {
+    if ($("memoryDrawer").classList.contains("open")) openMemory();
+    else renderMemorySheet(mem.view);
+  }
 }
 
 function renderReceipt(payload) {
@@ -727,26 +730,58 @@ async function openMemory() {
       body: JSON.stringify({ session_id: sessionId, action: "view" }),
     });
     const data = await resp.json();
-    renderMemorySheet(data.view || {});
+    if (!resp.ok) throw new Error(data.error || `HTTP ${resp.status}`);
+    renderMemorySheet(data.view || {}, data.health, data.text);
   } catch (err) {
     $("memorySheet").innerHTML = `<h2>记忆</h2><div class="empty">读取失败：${esc(err.message)}</div>`;
   }
 }
 
-function renderMemorySheet(doc) {
+function fmtNumber(value) {
+  const n = Number(value);
+  return Number.isFinite(n) ? n.toLocaleString("zh-CN", { maximumFractionDigits: 2 }) : value;
+}
+
+function fmtMetric(m) {
+  const n = Number(m.value);
+  const value = m.unit === "percent" ? `${n.toFixed(1)}%` : `${n.toFixed(1)} 个月`;
+  const rating = { healthy: "健康", watch: "关注", risk: "风险" }[m.rating] || "";
+  return `${m.label || m.key} ${value}${rating ? `（${rating}）` : ""}`;
+}
+
+function renderMemorySheet(doc, health, text) {
   const facts = doc.facts || {};
   const rows = Object.entries(facts).map(([key, f]) => `
     <div class="fact">
       <span class="k">${esc(key)}</span>
-      <span class="v">${esc(f.value)}${esc(f.unit || "")}</span>
+      <span class="v">${esc(fmtNumber(f.value))}${esc(f.unit || "")}</span>
       <span class="when">${esc(f.saved_at || "")}</span>
       <button class="small" data-key="${esc(key)}">删除</button>
     </div>`).join("");
+  const last = ((doc.domain_state || {}).financial || {}).last_diagnosis;
+  const insight = last ? `
+    <div class="group">上次财务诊断</div>
+    <div class="fact">
+      <span class="k">${esc(last.at || "")}</span>
+      <span class="v">${(last.metrics || []).map((m) => esc(fmtMetric(m))).join(" · ") || "无指标"}</span>
+    </div>
+    <div class="sub">${(last.short_board || []).length ? "短板：" + esc(last.short_board.join("、")) + "。" : "各项在健康线以上。"}仅供参考，不参与计算。</div>` : "";
+  const fields = (health && health.fields) || [];
+  const healthRows = fields.map((f) => `
+    <div class="fact"><span class="k">${esc(f.label || f.key)}</span><span class="v">${esc(f.value || "已记录")}</span></div>`).join("");
+  const healthBlock = health ? `
+    <div class="group">健康档案 · ${health.storage === "encrypted" ? "加密存储" : "临时存储"}</div>
+    ${health.error ? `<div class="sub" style="color:#e5b567">读取失败：${esc(health.error)}</div>` : ""}
+    ${health.storage === "ephemeral" ? `<div class="sub" style="color:#e5b567">当前是临时存储，重启后丢失。</div>` : ""}
+    ${healthRows || `<div class="empty">还没有保存健康档案。在对话里说“记录我的身高体重”即可。</div>`}
+    <div class="sub">健康数据与财务记忆在同一个加密库里，但分开存放；删除健康档案请在健康对话里说“删除全部健康数据”。</div>` : "";
   $("memorySheet").innerHTML = `
     <button class="ghost small close" onclick="document.getElementById('memoryDrawer').classList.remove('open')">关闭</button>
     <h2>记忆</h2>
-    <div class="sub" style="margin-bottom:12px">只保存你明确说过的财务数字；健康档案在健康助手自己的加密库里。</div>
-    ${rows || `<div class="empty">还没有记住任何内容。试试说“我月收入 2 万”。</div>`}`;
+    <div class="sub" style="margin-bottom:12px">只保存你明确说过的财务数字；健康档案由健康助手管理，同一加密库、按域分开。</div>
+    ${rows || `<div class="empty">还没有记住任何财务内容。试试说“我月收入 2 万”。</div>`}
+    ${insight}
+    ${healthBlock}`;
   $("memorySheet").querySelectorAll("button[data-key]").forEach((b) => {
     b.onclick = () => forgetFact(b.dataset.key, null);
   });
@@ -758,10 +793,10 @@ async function forgetFact(key, chipEl) {
       method: "POST", headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ session_id: sessionId, action: "forget", key }),
     });
-    const data = await resp.json();
+    await resp.json();
     if (chipEl) chipEl.remove();
     addMeta(`已删除记忆：${key}`);
-    if ($("memoryDrawer").classList.contains("open") && data.view) renderMemorySheet(data.view);
+    if ($("memoryDrawer").classList.contains("open")) openMemory();
   } catch (err) {
     addMeta("删除失败：" + err.message);
   }

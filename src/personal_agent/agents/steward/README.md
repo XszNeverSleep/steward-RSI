@@ -13,7 +13,7 @@
 | `agent.py` | `StewardAgent(registry, memory=JsonMemoryStore)`；`run(ctx)` 与回合状态机、多域调度 |
 | `models.py` | `RouteDecision`/`PlanStep`、`AskPayload`/`AskQuestion`、`PendingAsk`、`SessionState`、`MemoryDoc`/`MemoryFact`、`StewardOutput` |
 | `adapters.py` | 按 `agent_id` 分支的握手/追问/答案映射；不 import 任何领域包 |
-| `memory.py` | `JsonMemoryStore`：`artifacts/memory/<owner>.json`，原子写、0600、可查看/删除 |
+| `memory.py` | `EncryptedMemoryStore`（生产，与健康共用 `artifacts/health/health.sqlite3`，`kind=memory`）与 `JsonMemoryStore`（测试/无密钥回退）；共享 `remember/forget/set_domain_state`，旧 JSON 首次启动自动迁移并删除明文 |
 | `review.py` | S5 验收（确定性）与最终拼装 |
 | `prompts/route.md`、`coordinate.md` | 路由 JSON（含计划、答题、记忆抽取）、跨域协调结论 |
 
@@ -29,10 +29,12 @@
 
 ### 长期记忆
 
-- 位置：`artifacts/memory/<owner>.json`（gitignore）。只存用户**这轮明说**的财务数字（`monthly_income` / `monthly_expense` / `monthly_debt_payment` / `liquid_savings` / `total_assets` / `total_debt`）；`quote` 必须逐字出现在用户原话里，否则丢弃。
-- 子 Agent 推导出来的数字（账本汇总的收支、假设月供）不入库；健康档案只留在健康自己的加密库。
-- 界面上以卡片展示“用了哪些记忆 / 自动记住了哪些”，卡片可撤销；删除进 `declined`，之后不再提供。
-- `constraints["ui_action"]`（`view` / `forget`）供测试台直接读写记忆，不需要模型。
+- 位置：`artifacts/health/health.sqlite3`（AES-GCM，与健康档案同一个库，按 `owner + kind` 分区：`kind=memory` 是 Steward，`kind=profile` 是健康）。`HEALTH_DATA_DIR` / `HEALTH_ENCRYPTION_KEY` 同时配置才启用；只有其中一个或密钥错误时启动直接报错，不静默回退。无配置时测试/开发用 `artifacts/memory/<owner>.json`（0600），控制台会提示"临时存储"。
+- 旧明文 `artifacts/memory/<owner>.json` 在首次启动时写入加密库、读回校验后删除；`live-test` 等测试 owner 不受影响。
+- 入库来源有三条：用户原话里的 `mentioned_facts`（`quote` 逐字校验）、答题卡成功提交的 6 个财务槽位（按 `task_id` 跨轮累积、F2 整体 success 后入库，`source=user_answer`）、以及 `intent=answer` 分支上的 `mentioned_facts`。
+- 子 Agent 推导出来的数字（储蓄率、月供、结余）不入 `facts`；F2 结论以 `domain_state.financial.last_diagnosis` 保存（日期、短板、最多 6 个指标），只用于记忆抽屉和"你记得什么"的展示，永不进入 `constraints.profile`。
+- 健康答案不进 Steward 记忆；健康档案由健康助手在同一个加密库里自行管理，删除也只删 `profile`/`history`。
+- 界面以卡片展示"用了哪些记忆 / 自动记住了哪些"，卡片可撤销；删除进 `declined`，之后不再提供。`constraints["ui_action"]`（`view` / `forget`）供测试台直接读写记忆，不需要模型。
 
 ### 与子 Agent 的约定
 

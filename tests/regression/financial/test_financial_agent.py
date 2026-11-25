@@ -1393,3 +1393,25 @@ async def test_live_c5_one_shot_answers(ctx_factory, request_factory):
     out = second.structured_output
     assert out["status"] == "success", out["explanation"][:300]
     assert out["data"]["steps"][-1]["data"].get("allocation"), out["explanation"][:300]
+
+
+async def test_clarify_question_fields_follow_the_planner_order(ctx_factory, request_factory):
+    decision = {
+        **clarify("你每月到手收入大约是多少？", "你计划几年后买房？", "现在有多少存款？"),
+        "missing_fields": ["monthly_income", "liquid_savings"],
+        "question_fields": ["monthly_income", None, "liquid_savings"],
+    }
+    model = RoutingModel(orchestrator_plan=[decision])
+    result = await _orchestrate(_ctx(ctx_factory, request_factory, "想买房", model))
+    questions = result.structured_output["clarification"]["questions"]
+    assert [q["field"] for q in questions] == ["monthly_income", None, "liquid_savings"]
+    assert [q["kind"] for q in questions] == ["number", "text", "number"]
+
+
+def test_question_fields_must_line_up_with_questions():
+    from personal_agent.agents.financial.orchestrator.models import PlanDecision
+
+    with pytest.raises(ValueError):
+        PlanDecision.model_validate(
+            {"mode": "clarify", "questions": ["a", "b"], "question_fields": ["monthly_income"]}
+        )

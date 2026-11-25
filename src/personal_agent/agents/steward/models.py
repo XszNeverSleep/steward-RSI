@@ -63,6 +63,8 @@ class PendingAsk(BaseModel):
     fields: list[str] = Field(default_factory=list)
     question_fields: dict[str, str] = Field(default_factory=dict)  # question id -> field name
     question_kinds: dict[str, str] = Field(default_factory=dict)  # question id -> kind
+    question_labels: dict[str, str] = Field(default_factory=dict)  # question id -> label
+    question_units: dict[str, str | None] = Field(default_factory=dict)  # question id -> unit
     original_goal: str = ""
     autofill_used: bool = False
 
@@ -140,6 +142,8 @@ class SessionState(BaseModel):
     pending_plan: dict[str, Any] | None = None  # plan waiting for cross-domain consent
     financial_state: dict[str, Any] | None = None  # financial orchestrator state
     last_domain: str | None = None
+    # Answers submitted so far per sub-agent task; promoted once the task succeeds.
+    collected_answers: dict[str, dict[str, Any]] = Field(default_factory=dict)
 
     def remember(self, role: str, text: str, domain: str | None = None) -> None:
         self.messages.append({"role": role, "domain": domain, "text": text})

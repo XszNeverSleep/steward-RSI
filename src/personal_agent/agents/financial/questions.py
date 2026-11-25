@@ -27,6 +27,7 @@ LABEL_TO_FIELD = {
     "月收入": "monthly_income",
     "每月总支出": "monthly_expense",
     "月支出": "monthly_expense",
+    "每月实际开销": "monthly_expense",
     "存款": "liquid_savings",
     "可动用存款": "liquid_savings",
     "每月还贷": "monthly_debt_payment",

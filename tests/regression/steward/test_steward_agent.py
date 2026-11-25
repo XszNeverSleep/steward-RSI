@@ -615,3 +615,237 @@ async def test_financial_tables_and_charts_reach_the_steward_output(tmp_path):
     output = result.structured_output
     assert output["tables"] == [table]
     assert output["charts"] == [chart]
+
+
+MEMORY_ASK = [
+    {"id": "f1", "label": "月收入", "kind": "number", "field": "monthly_income", "unit": "元"},
+    {"id": "f2", "label": "存款", "kind": "number", "field": "liquid_savings", "unit": "元"},
+]
+
+
+async def test_form_answers_are_promoted_to_memory(tmp_path):
+    model = FakeModel(routes=[plan(step("s1", "financial", "做财务健康诊断"))])
+    financial = FakeAgent("financial", [needs_input(MEMORY_ASK), product(explanation="诊断完成。")])
+    _, steward = build(tmp_path, model, financial)
+    first = await turn(steward, make_ctx("帮我做财务健康诊断", model))
+
+    second = await turn(
+        steward,
+        make_ctx(
+            "", model,
+            constraints={"steward_session": first.structured_output["session"]},
+            answers={
+                "ask_id": first.structured_output["ask"]["ask_id"],
+                "answers": {"f1": "20000", "f2": 150000},
+            },
+        ),
+    )
+
+    store = JsonMemoryStore(tmp_path, owner="tester")
+    assert store.load().facts["monthly_income"].value == 20000
+    assert store.load().facts["liquid_savings"].value == 150000
+    assert store.load().facts["monthly_income"].source == "user_answer"
+    assert {card["key"] for card in second.structured_output["memory"]["saved"]} == {
+        "monthly_income", "liquid_savings",
+    }
+
+
+async def test_unsuccessful_or_health_answers_are_not_promoted(tmp_path):
+    model = FakeModel(routes=[plan(step("s1", "financial", "做财务健康诊断"))])
+    financial = FakeAgent(
+        "financial",
+        [needs_input(MEMORY_ASK), product("fail", "算不了。", agent_status=AgentStatus.FAILED)],
+    )
+    _, steward = build(tmp_path, model, financial)
+    first = await turn(steward, make_ctx("帮我做财务健康诊断", model))
+    await turn(
+        steward,
+        make_ctx(
+            "", model,
+            constraints={"steward_session": first.structured_output["session"]},
+            answers={"ask_id": first.structured_output["ask"]["ask_id"], "answers": {"f1": 20000}},
+        ),
+    )
+    assert JsonMemoryStore(tmp_path, owner="tester").load().facts == {}
+
+    model = FakeModel(routes=[plan(step("s1", "health", "算 BMI"))])
+    health = FakeAgent(
+        "health",
+        [
+            needs_input([{"id": "h1", "label": "体重", "kind": "number", "field": "weight_kg"}]),
+            product(explanation="BMI 26。"),
+        ],
+    )
+    _, steward = build(tmp_path, model, health=health)
+    first = await turn(steward, make_ctx("算 BMI", model))
+    await turn(
+        steward,
+        make_ctx(
+            "", model,
+            constraints={"steward_session": first.structured_output["session"]},
+            answers={"ask_id": first.structured_output["ask"]["ask_id"], "answers": {"h1": 80}},
+        ),
+    )
+    assert JsonMemoryStore(tmp_path, owner="tester").load().facts == {}
+
+
+async def test_typed_answers_on_the_answer_branch_remember_facts(tmp_path):
+    model = FakeModel(routes=[plan(step("s1", "financial", "做财务健康诊断"))])
+    financial = FakeAgent("financial", [needs_input(MEMORY_ASK), product(explanation="诊断完成。")])
+    _, steward = build(tmp_path, model, financial)
+    first = await turn(steward, make_ctx("帮我做财务健康诊断", model))
+    state = first.structured_output["session"]
+    model.routes.append(
+        {
+            "intent": "answer",
+            "answers": {"f1": 30000},
+            "mentioned_facts": [
+                {"key": "monthly_income", "value": 30000, "quote": "月收入 3 万"},
+            ],
+        }
+    )
+
+    second = await turn(
+        steward,
+        make_ctx("我月收入 3 万", model, constraints={"steward_session": state}),
+    )
+
+    assert second.structured_output["status"] == "success"
+    fact = JsonMemoryStore(tmp_path, owner="tester").load().facts["monthly_income"]
+    assert fact.value == 30000 and fact.source == "user_said"
+
+
+async def test_merged_ask_from_two_domains_can_be_answered(tmp_path):
+    model = FakeModel(
+        routes=[plan(step("s1", "financial", "诊断"), step("s2", "health", "算 BMI"))]
+    )
+    financial = FakeAgent("financial", [needs_input(MEMORY_ASK), product(explanation="诊断完成。")])
+    health = FakeAgent(
+        "health",
+        [
+            needs_input([{"id": "h1", "label": "体重", "kind": "number", "field": "weight_kg"}]),
+            product(explanation="BMI 26。"),
+        ],
+    )
+    _, steward = build(tmp_path, model, financial, health)
+
+    first = await turn(steward, make_ctx("同时看财务和体重", model))
+    ask = first.structured_output["ask"]
+    assert ask["source"]["agent_id"] == "financial+health"
+
+    second = await turn(
+        steward,
+        make_ctx(
+            "", model,
+            constraints={"steward_session": first.structured_output["session"]},
+            answers={"ask_id": ask["ask_id"], "answers": {"f1": 20000, "h1": 80}},
+        ),
+    )
+
+    assert second.structured_output["status"] == "success"
+    assert len(financial.requests) == 2 and len(health.requests) == 2
+
+
+async def test_f2_success_is_stored_as_an_insight_not_a_profile_fact(tmp_path):
+    diagnosis = {
+        "steps": [
+            {
+                "capability": "F2",
+                "status": "success",
+                "data": {
+                    "income_basis": "monthly",
+                    "short_board": ["负债收入比"],
+                    "metrics": {
+                        "savings_rate": {
+                            "key": "savings_rate",
+                            "label": "储蓄率",
+                            "value": 35.0,
+                            "unit": "percent",
+                            "rating": "healthy",
+                        },
+                        "debt_to_income": {
+                            "key": "debt_to_income",
+                            "label": "负债收入比",
+                            "value": 45.0,
+                            "unit": "percent",
+                            "rating": "watch",
+                        },
+                    },
+                },
+            }
+        ]
+    }
+    model = FakeModel(routes=[
+        plan(step("s1", "financial", "做财务健康诊断")),
+        plan(step("s2", "financial", "看看我还能贷多少")),
+    ])
+    financial = FakeAgent(
+        "financial",
+        [product(explanation="诊断完成。", data=diagnosis), product(explanation="可以。")],
+    )
+    _, steward = build(tmp_path, model, financial)
+
+    first = await turn(steward, make_ctx("帮我做财务健康诊断", model))
+    store = JsonMemoryStore(tmp_path, owner="tester")
+    summary = store.load().domain_state["financial"]["last_diagnosis"]
+    assert summary["short_board"] == ["负债收入比"]
+    assert summary["metrics"][0]["value"] == 35.0
+    assert first.structured_output["memory"]["insights"]["last_diagnosis"]["at"]
+    assert store.load().facts == {}
+
+    await turn(
+        steward,
+        make_ctx("看看我还能贷多少", model, constraints={"steward_session": first.structured_output["session"]}),
+    )
+    assert "profile" not in financial.requests[1].constraints
+
+
+async def test_route_prompt_includes_memory_catalog_and_pending(tmp_path):
+    store = JsonMemoryStore(tmp_path, owner="tester")
+    store.remember([MemoryFact(key="monthly_income", value=20000, quote="月收入 2 万")])
+    model = FakeModel(routes=[{"intent": "chitchat"}])
+    _, steward = build(tmp_path, model)
+    steward.memory = store
+
+    await turn(steward, make_ctx("你好", model))
+    prompt = model.requests[0].messages[0].content
+    assert "月收入" in prompt and "20000" in prompt
+    assert "financial" in prompt and "可用能力目录" in prompt
+    assert "{{memory}}" not in prompt and "{{catalog}}" not in prompt
+
+
+async def test_answers_accumulate_across_rounds_before_promotion(tmp_path):
+    model = FakeModel(routes=[plan(step("s1", "financial", "做财务健康诊断"))])
+    financial = FakeAgent(
+        "financial",
+        [
+            needs_input(MEMORY_ASK),
+            needs_input([{"id": "f3", "label": "月支出", "kind": "number", "field": "monthly_expense"}]),
+            product(explanation="诊断完成。"),
+        ],
+    )
+    _, steward = build(tmp_path, model, financial)
+    first = await turn(steward, make_ctx("帮我做财务健康诊断", model))
+    second = await turn(
+        steward,
+        make_ctx(
+            "", model,
+            constraints={"steward_session": first.structured_output["session"]},
+            answers={"ask_id": first.structured_output["ask"]["ask_id"], "answers": {"f1": 20000, "f2": 150000}},
+        ),
+    )
+    assert JsonMemoryStore(tmp_path, owner="tester").load().facts == {}
+
+    await turn(
+        steward,
+        make_ctx(
+            "", model,
+            constraints={"steward_session": second.structured_output["session"]},
+            answers={"ask_id": second.structured_output["ask"]["ask_id"], "answers": {"f3": 8000}},
+        ),
+    )
+
+    facts = JsonMemoryStore(tmp_path, owner="tester").load().facts
+    assert facts["monthly_income"].value == 20000
+    assert facts["liquid_savings"].value == 150000
+    assert facts["monthly_expense"].value == 8000

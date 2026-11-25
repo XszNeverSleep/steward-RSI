@@ -1342,3 +1342,10 @@ async def test_live_f2_cases(request_factory, ctx_factory):
             if metric is None or metric["value"] is None:
                 pytest.fail(f"{goal}: missing metric {key}, output={output}")
             assert metric["value"] == pytest.approx(value, abs=0.3), (goal, key, output)
+
+
+def test_clarification_label_maps_to_profile_slot():
+    from personal_agent.agents.financial.questions import label_to_field
+
+    assert label_to_field("每月实际开销") == "monthly_expense"
+    assert label_to_field("每月总支出") == "monthly_expense"

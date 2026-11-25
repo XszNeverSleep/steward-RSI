@@ -12,7 +12,7 @@
 
 **普通多轮**：`HealthAgent.run()` 通过现有 `ClarificationRequest` 返回最多3个字段及随机 `resume_token`；调用方在同一用户/任务的 `clarification_answers` 中传回该token和列出的字段值。`HealthService.resume()` 合并原动作并重新执行Schema、工具权限及安全校验，不再次调用规划器。K2补全会话档案/运动字段；K3通过 `body_metrics.*` 获取会话参数并保留已核对餐食估算检查点，不要求先写H1。恢复凭据15分钟有效、单次消费，累计步数/token预算不能跨轮重置；任务只在内存，进程退出须重新发起。缺依赖或手机缓存待更新等无可补字段的状态不生成恢复凭据，需解决依赖后重新查询。共享Steward/注册仍为骨架，不宣称已完成总管多轮集成。
 
-**持久化**：环境配置 `HEALTH_DATA_DIR`、`HEALTH_ENCRYPTION_KEY`（base64编码的32字节随机密钥）。密钥由使用者在环境或秘密管理系统注入，不写文件、不进入Git；后续启动使用同一密钥。`HEALTH_USER_ID` 为本地调用主体标识，缺省使用OS用户标识；这不是多用户认证系统。未配置存储时只允许临时咨询，不假报已保存。
+**持久化**：环境配置 `HEALTH_DATA_DIR`、`HEALTH_ENCRYPTION_KEY`（base64编码的32字节随机密钥）。密钥由使用者在环境或秘密管理系统注入；本地开发可放在 gitignore 的 `.env`（保持 0600，不进入 Git），后续启动使用同一密钥。`HEALTH_USER_ID` 为本地调用主体标识，缺省使用OS用户标识；这不是多用户认证系统。未配置存储时只允许临时咨询，不假报已保存。`health.sqlite3` 现在同时存放 Steward 的 `kind=memory` 记录；健康删除只删自己的 `profile`/`history`，不影响其他 kind。
 
 **模型**：自由文本模式需 `--allow-model-data` 明确同意将请求与必要上下文发送到当前tokenlink，并在环境配置 `TOKENLINK_hy4_flash_API_KEY`。复用 `configs/models.yaml` 的 `sub_agent/hy4-flash`。当前主体采用受限JSON动作协议；未声称完成供应商原生function calling验证。
 

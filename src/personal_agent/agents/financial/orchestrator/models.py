@@ -64,6 +64,7 @@ class PlanDecision(BaseModel):
     reply_kind: Literal["chitchat", "out_of_scope"] | None = None
     todos: list[TodoDraft] = Field(default_factory=list)
     questions: list[str] = Field(default_factory=list)  # clarify: everything to ask, at once
+    question_fields: list[str | None] = Field(default_factory=list)  # aligned with questions
     profile: dict[str, Any] = Field(default_factory=dict)  # financial numbers the user already gave
     missing_fields: list[str] = Field(default_factory=list)  # clarify: PROFILE_FIELDS keys still missing
 
@@ -78,14 +79,20 @@ class PlanDecision(BaseModel):
         if self.mode == "clarify":
             if not 1 <= len(self.questions) <= MAX_QUESTIONS:
                 raise ValueError(f"clarify needs 1..{MAX_QUESTIONS} questions")
+            if self.question_fields and len(self.question_fields) != len(self.questions):
+                raise ValueError("question_fields must line up with questions")
             if self.todos:
                 raise ValueError("clarify must not include todos; plan after the answers arrive")
         elif self.questions:
             raise ValueError("questions are only allowed in clarify mode")
         self.profile = clean_profile(self.profile)
         self.missing_fields = [f for f in dict.fromkeys(self.missing_fields) if f in PROFILE_FIELDS]
+        self.question_fields = [
+            f if f in PROFILE_FIELDS else None for f in self.question_fields
+        ]
         if self.mode != "clarify":
             self.missing_fields = []
+            self.question_fields = []
         return self
 
 

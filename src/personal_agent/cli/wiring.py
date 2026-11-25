@@ -5,6 +5,8 @@ from __future__ import annotations
 import os
 from pathlib import Path
 
+from dotenv import dotenv_values
+
 from personal_agent.agents.financial.agent import FinancialAgent
 from personal_agent.agents.financial.tools.executor import RetryingToolExecutor
 from personal_agent.agents.health.agent import HealthAgent
@@ -12,6 +14,11 @@ from personal_agent.agents.health.context import HealthError
 from personal_agent.agents.health.storage import SQLiteHealthStore
 from personal_agent.agents.registry import AgentRegistry
 from personal_agent.agents.steward.agent import StewardAgent
+from personal_agent.agents.steward.memory import (
+    EncryptedMemoryStore,
+    JsonMemoryStore,
+    MemoryStore,
+)
 from personal_agent.contracts.agent import AgentRequest
 from personal_agent.runtime.config import Settings
 from personal_agent.runtime.context.budget import BudgetTracker
@@ -20,6 +27,7 @@ from personal_agent.runtime.media.store import InMemoryMediaStore
 from personal_agent.runtime.models.recording import current_recorder
 from personal_agent.runtime.models.roles import load_model_roles
 from personal_agent.runtime.models.routing import RoleRoutedClient
+from personal_agent.runtime.storage.encrypted import EncryptedJsonStore, StoreError, decode_key
 from personal_agent.runtime.tools.executor import ToolExecutor
 from personal_agent.runtime.tracing.tracer import EventTracer, Tracer
 
@@ -28,6 +36,7 @@ ROLES_PATH = REPO_ROOT / "configs/models.yaml"
 TRACE_DIR = REPO_ROOT / "artifacts/traces"
 FALLBACK_KEY_ENV = "TOKENLINK_API_KEY"
 DEFAULT_OWNER = "local"
+LOCAL_ENV_KEYS = ("HEALTH_DATA_DIR", "HEALTH_ENCRYPTION_KEY", "HEALTH_USER_ID")
 
 
 def ensure_api_key() -> str | None:
@@ -65,17 +74,62 @@ def _health_tool_observer(event: dict) -> None:
     recorder.record_tool(kind, event, agent="health")
 
 
+def load_local_env(path: Path | None = None) -> dict[str, str]:
+    """Copy health storage settings from repo .env into os.environ without overriding."""
+    env_path = path or REPO_ROOT / ".env"
+    if not env_path.exists():
+        return {}
+    values = {
+        key: value
+        for key, value in dotenv_values(env_path).items()
+        if key in LOCAL_ENV_KEYS and value
+    }
+    for key, value in values.items():
+        os.environ.setdefault(key, value)
+    return values
+
+
 def build_health_store():
-    """Encrypted store when HEALTH_DATA_DIR/HEALTH_ENCRYPTION_KEY are set; else ephemeral."""
-    try:
-        return SQLiteHealthStore.from_env()
-    except HealthError:
+    """Encrypted store when both env vars are set; ephemeral only when both are absent."""
+    directory = (os.environ.get("HEALTH_DATA_DIR") or "").strip()
+    raw_key = (os.environ.get("HEALTH_ENCRYPTION_KEY") or "").strip()
+    if not directory and not raw_key:
         from personal_agent.evaluation.testbench.adapters import MemoryHealthStore
 
         return MemoryHealthStore()
+    if not directory or not raw_key:
+        raise HealthError("HEALTH_DATA_DIR 与 HEALTH_ENCRYPTION_KEY 必须同时配置")
+    path = Path(directory)
+    if not path.is_absolute():
+        path = REPO_ROOT / path
+    try:
+        key = decode_key(raw_key)
+    except StoreError as exc:
+        raise HealthError(str(exc)) from exc
+    return SQLiteHealthStore(path / "health.sqlite3", key)
 
 
-def build_agent_registry(*, owner: str = DEFAULT_OWNER, models=None) -> AgentRegistry:
+def build_memory_store(store, *, owner: str = DEFAULT_OWNER) -> MemoryStore:
+    """Same backend as health when encrypted; plaintext JSON only in ephemeral dev mode."""
+    if isinstance(store, EncryptedJsonStore):
+        return EncryptedMemoryStore(store, owner=owner)
+    return JsonMemoryStore(owner=owner)
+
+
+def migrate_legacy_memory(store, *, owner: str = DEFAULT_OWNER) -> bool:
+    """Move an old plaintext memory file into the encrypted store, then delete it."""
+    if not isinstance(store, EncryptedJsonStore):
+        return False
+    legacy = JsonMemoryStore(owner=owner).path
+    return EncryptedMemoryStore(store, owner=owner).migrate_json(legacy)
+
+
+def build_agent_registry(*, owner: str = DEFAULT_OWNER, models=None, store=None, memory=None) -> AgentRegistry:
+    store = store if store is not None else build_health_store()
+
+    def memory_factory(memory_owner: str) -> MemoryStore:
+        return build_memory_store(store, owner=memory_owner)
+
     registry = AgentRegistry()
     registry.register(FinancialAgent())
     # Health must run without a cost cap (it refuses all model calls when one is set),
@@ -83,13 +137,13 @@ def build_agent_registry(*, owner: str = DEFAULT_OWNER, models=None) -> AgentReg
     registry.register(
         HealthAgent(
             owner=owner,
-            store=build_health_store(),
+            store=store,
             allow_model_data=True,
             observer=_health_tool_observer,
         ),
         bindings={"policy": None},
     )
-    registry.register(StewardAgent(registry))
+    registry.register(StewardAgent(registry, memory=memory if memory is not None else memory_factory))
     return registry
 
 

@@ -7,7 +7,15 @@ from typing import Annotated
 import typer
 
 from personal_agent.agents.financial.tools.executor import RetryingToolExecutor
-from personal_agent.cli.wiring import TRACE_DIR, build_agent_registry, build_context, build_models
+from personal_agent.cli.wiring import (
+    TRACE_DIR,
+    build_agent_registry,
+    build_context,
+    build_health_store,
+    build_models,
+    load_local_env,
+    migrate_legacy_memory,
+)
 from personal_agent.contracts.agent import AgentRequest, Budget
 from personal_agent.contracts.media import MediaPart, TextPart
 from personal_agent.runtime.media.store import InMemoryMediaStore
@@ -51,8 +59,11 @@ def run_cmd(
         media_scope=scope,
         budget=DEFAULT_BUDGET,
     )
+    load_local_env()
     models = build_models(media=media)
-    registry = build_agent_registry(models=models)
+    store = build_health_store()
+    migrate_legacy_memory(store)
+    registry = build_agent_registry(models=models, store=store)
     trace_file = TRACE_DIR / f"{trace_id}.jsonl"
     calls_file = TRACE_DIR / f"{trace_id}.calls.jsonl"
     tracer = EventTracer(trace_id, [JsonlSink(trace_file)], task_id=task_id)
