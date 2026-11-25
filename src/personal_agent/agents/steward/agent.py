@@ -57,6 +57,8 @@ OWNER_KEY = "owner"
 CHILD_BUDGET = Budget(max_steps=12, timeout_s=240)
 MAX_REDO = 2
 PROMPT_DIR = Path(__file__).parent / "prompts"
+# Route/coordinate are short structured decisions; reasoning only adds seconds of latency.
+NO_REASONING = {"reasoning_effort": "none"}
 
 CHITCHAT_TEXT = "我是你的个人助理，可以同时安排金融和健康两件事：{caps}。有什么想处理的直接告诉我。"
 OUT_OF_SCOPE_TEXT = "这件事超出了我目前能处理的范围（金融和健康），我不会编造答案。"
@@ -631,6 +633,7 @@ class StewardAgent:
                     role="steward",
                     messages=[Message(role="system", content=prompt), Message(role="user", content=goal)],
                     response_format={"type": "json_object"},
+                    params=dict(NO_REASONING),
                 )
             )
         try:
@@ -648,7 +651,11 @@ class StewardAgent:
         listing = "\n\n".join(f"[{s['domain']}]\n{s['text']}" for s in sections)
         prompt = _render("coordinate.md", sections=listing)
         response = await ctx.models.complete(
-            ModelRequest(role="steward", messages=[Message(role="system", content=prompt)])
+            ModelRequest(
+                role="steward",
+                messages=[Message(role="system", content=prompt)],
+                params=dict(NO_REASONING),
+            )
         )
         text = (response.content or "").strip()
         if not text or _invented_numbers(text, listing):

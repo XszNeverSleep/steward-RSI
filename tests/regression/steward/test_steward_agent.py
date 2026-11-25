@@ -850,3 +850,18 @@ async def test_answers_accumulate_across_rounds_before_promotion(tmp_path):
     assert facts["monthly_income"].value == 20000
     assert facts["liquid_savings"].value == 150000
     assert facts["monthly_expense"].value == 8000
+
+
+async def test_steward_model_calls_disable_reasoning(tmp_path):
+    model = FakeModel(
+        routes=[plan(step("s1", "financial", "诊断"), step("s2", "health", "BMI"))],
+        coordinations=["两项都完成了。"],
+    )
+    financial = FakeAgent("financial", [product(explanation="诊断完成。")])
+    health = FakeAgent("health", [product(explanation="BMI 26。")])
+    _, steward = build(tmp_path, model, financial, health)
+
+    await turn(steward, make_ctx("同时看财务和体重", model))
+
+    assert model.requests
+    assert all(request.params.get("reasoning_effort") == "none" for request in model.requests)
