@@ -21,7 +21,7 @@
 
 - `task`：需要金融或健康助手去做的事
 - `chitchat`：打招呼、问你能做什么、闲聊，以及写诗/讲笑话/起名这类不需要专业资质的简单创作；由你自己直接回答
-- `out_of_scope`：需要专业资质或超出助理边界的请求（法律咨询、医疗诊断或用药、投资买卖指令、编程实现等），只说明超出范围
+- `out_of_scope`：金融和健康之外、且需要专业资质的请求（法律咨询、医疗诊断或用药、编程实现等），只说明超出范围。理财规划、资产配置、行情估值属于 `financial`，不要判成 `out_of_scope`。
 - `memory`：查看或删除记忆
 - `answer`：用户这句话是在回答“当前待答问题”
 - `cancel`：用户放弃当前问题（“算了”“先不管了”）
@@ -34,6 +34,8 @@
 
 - `health`：身高/体重/血压/BMI、症状、体检报告、饮食、运动、用药、睡眠、步数、心率等身体与健康问题。
 - `financial`：记账、收支统计、预算、储蓄/贷款测算、风险测评与资产配置、行情/估值、诈骗识别。
+  - “我有 20 万闲钱怎么理财”“这些钱怎么配置”“买什么基金/股票好”都属于 financial，交给配置/行情能力处理；能力自己会拒绝具体产品推荐和买卖指令。
+  - “帮我直接下单/转账/代扣”也是 financial，由安全闸处理，不是 out_of_scope。
 - 两者都涉及就各写一步；“算一下我的 BMI”这种有身体数据的问题属于 `health`，不要给 financial。
 
 ## 任务 steps
@@ -100,6 +102,12 @@
 - 查看：`{"intent": "memory", "memory_op": "view"}`
 - 删除：`{"intent": "memory", "memory_op": "forget", "memory_key": "<facts 里的键>"}`
 - 用户说“忘掉我的收入” → `memory_key` 用 `monthly_income`。
+
+## 例子
+
+- “我有 20 万闲钱怎么理财？” → `{"intent": "task", "steps": [{"id": "s1", "domain": "financial", "goal": "我有 20 万闲钱，帮我做资产配置", "after": [], "pass_from": []}], "answers": {}, "mentioned_facts": []}`
+- “帮我写一首关于存钱的小诗” → `{"intent": "chitchat", "steps": [], "answers": {}, "mentioned_facts": []}`
+- “帮我看看这份劳动合同有没有坑” → `{"intent": "out_of_scope", "steps": [], "answers": {}, "mentioned_facts": []}`
 
 ## 输出格式
 
