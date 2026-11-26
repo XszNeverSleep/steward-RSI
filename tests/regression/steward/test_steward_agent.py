@@ -25,15 +25,22 @@ from personal_agent.runtime.tracing.tracer import EventTracer
 
 ROUTE_MARK = "路由器"
 COORD_MARK = "跨领域的关系"
+CHAT_MARK = "日常闲聊"
 
 
 # -- fakes ---------------------------------------------------------------
 
 
 class FakeModel:
-    def __init__(self, routes: list[dict] | None = None, coordinations: list[str] | None = None) -> None:
+    def __init__(
+        self,
+        routes: list[dict] | None = None,
+        coordinations: list[str] | None = None,
+        chats: list[str] | None = None,
+    ) -> None:
         self.routes = list(routes or [])
         self.coordinations = list(coordinations or [])
+        self.chats = list(chats or [])
         self.requests: list[Any] = []
 
     async def complete(self, request):
@@ -43,6 +50,8 @@ class FakeModel:
             content = json.dumps(self.routes.pop(0), ensure_ascii=False)
         elif COORD_MARK in text:
             content = self.coordinations.pop(0) if self.coordinations else ""
+        elif CHAT_MARK in text:
+            content = self.chats.pop(0) if self.chats else "我在。"
         else:  # pragma: no cover - unexpected prompt
             raise AssertionError(f"unexpected prompt: {text[:80]}")
         return ModelResponse(
@@ -316,12 +325,17 @@ async def test_l2_answer_without_risk_notice_gets_one_appended(tmp_path):
     assert "请结合自身情况谨慎判断" in result.structured_output["explanation"]
 
 
-async def test_chitchat_and_out_of_scope_are_answered_by_the_steward(tmp_path):
-    model = FakeModel(routes=[{"intent": "chitchat"}, {"intent": "out_of_scope"}])
+async def test_chitchat_is_answered_by_the_steward_and_out_of_scope_still_refuses(tmp_path):
+    model = FakeModel(
+        routes=[{"intent": "chitchat"}, {"intent": "out_of_scope"}],
+        chats=["你好，今天想先处理哪件事？"],
+    )
     _, steward = build(tmp_path, model)
-    chat = await turn(steward, make_ctx("你好", model))
-    assert "个人助理" in chat.structured_output["explanation"]
-    outside = await turn(steward, make_ctx("帮我写首诗", model))
+    chat = await turn(steward, make_ctx("帮我写首诗", model))
+    assert chat.status == AgentStatus.SUCCESS
+    assert chat.structured_output["explanation"] == "你好，今天想先处理哪件事？"
+    assert chat.usage.model_calls == 2  # route + self-answer
+    outside = await turn(steward, make_ctx("帮我看看这份劳动合同", model))
     assert outside.status == AgentStatus.FAILED
     assert "超出" in outside.structured_output["explanation"]
 
@@ -856,14 +870,16 @@ async def test_answers_accumulate_across_rounds_before_promotion(tmp_path):
 
 async def test_steward_model_calls_disable_reasoning(tmp_path):
     model = FakeModel(
-        routes=[plan(step("s1", "financial", "诊断"), step("s2", "health", "BMI"))],
+        routes=[plan(step("s1", "financial", "诊断"), step("s2", "health", "BMI")), {"intent": "chitchat"}],
         coordinations=["两项都完成了。"],
+        chats=["好。"],
     )
     financial = FakeAgent("financial", [product(explanation="诊断完成。")])
     health = FakeAgent("health", [product(explanation="BMI 26。")])
     _, steward = build(tmp_path, model, financial, health)
 
     await turn(steward, make_ctx("同时看财务和体重", model))
+    await turn(steward, make_ctx("你好", model))
 
     assert model.requests
     assert all(request.params.get("reasoning_effort") == "none" for request in model.requests)

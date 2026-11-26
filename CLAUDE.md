@@ -178,6 +178,7 @@ contracts
 
 - Steward 只通过 `AgentRegistry` 调用子 Agent，`adapters.py` 里按 `agent_id` 字符串分支，不 import 金融/健康包（`.importlinter` 会拦）。
 - 路由一次 LLM（`steward` 角色 / hy4）：输出 `steps`（1–3 个，`after` 表示一层依赖）、`answers`（回答待答问题）、`mentioned_facts`（这轮明说的持久事实，`quote` 必须出现在原话里）。解析失败时退化成单个金融步骤，由金融自己的闲聊/越界兜底。路由与跨域协调都带 `reasoning_effort="none"`（hy4 默认推理会让单步从 ~1–2s 拖到几十秒），子 Agent 的 plan/reflect/summary 仍保留推理。
+- 闲聊与简单创作（写诗/笑话/寒暄/问能做什么）走 `chitchat`：Steward 用 `prompts/chat.md` 再调一次 hy4 直接回答，不调子 Agent，status=success；法律、医疗诊断或用药、投资买卖指令等专业越界仍是 `out_of_scope`，回固定拒答并标 fail。`chat.md` 明确禁止虚构用户数据、声称已执行操作、给专业意见。
 - 互不依赖的步骤并行（`asyncio.gather`），预算用 `ctx.child()` 各自 carve；健康绑定 `policy=None` 且不传 `max_cost_usd`（否则它拒绝调用模型），hy4-flash 的 key 缺失时 wiring 复用 `TOKENLINK_API_KEY`，不改 `configs/`。
 - 追问：金融直接用它的 `clarification.questions`；健康四种情况（补字段 / 确认 / L3 / 规划器追问）分别映射成 `resume_token`、`confirmation_id+approved`、直达、新任务。确认只认界面点击或明确肯定。
 - 记忆：金融事实与健康档案同存 `artifacts/health/health.sqlite3`（AES-GCM，按 owner + kind 分区；`kind=memory` / `kind=profile`）。健康删除只删自己的 kind，不会带走金融记忆。`HEALTH_DATA_DIR` / `HEALTH_ENCRYPTION_KEY` 同时配置才启用；缺一个直接报错，密钥错误不降级。旧 `artifacts/memory/<owner>.json` 首次启动迁移进加密库后删除。

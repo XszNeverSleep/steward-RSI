@@ -63,6 +63,5 @@ async def test_live_steward_answers_health_question():
 async def test_live_steward_chitchat():
     result = await _turn("你好，你能做什么？")
     assert result.status == AgentStatus.SUCCESS
-    explanation = result.structured_output["explanation"]
-    assert "个人助理" in explanation
-    assert "金融" in explanation and "健康" in explanation
+    assert result.structured_output["explanation"].strip()
+    assert result.usage.model_calls >= 2  # route + self-answer

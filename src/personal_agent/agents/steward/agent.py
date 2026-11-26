@@ -159,7 +159,8 @@ class StewardAgent:
                 )
             return self._reply(ctx, session, "我没对上这是哪一道题的答案，可以再说一次吗？", store)
         if decision.intent == "chitchat":
-            return self._reply(ctx, session, self._capability_intro(), store)
+            text, chat_usage = await self._chat(ctx, goal)
+            return self._reply(ctx, session, text, store, usage=_merge_usage(usage, chat_usage))
         if decision.intent == "out_of_scope":
             return self._reply(ctx, session, OUT_OF_SCOPE_TEXT, store, status="fail")
 
@@ -548,12 +549,12 @@ class StewardAgent:
 
     def _reply(
         self, ctx: ExecutionContext, session: SessionState, text: str,
-        store: JsonMemoryStore, *, status: str = "success",
+        store: MemoryStore, *, status: str = "success", usage: Usage | None = None,
     ) -> AgentResult:
         session.remember("user", _goal_text(ctx.request))
         session.remember("steward", text)
         output = StewardOutput(status=status, safety_level="L0", explanation=text, session=session.model_dump(mode="json"))
-        return self._result(ctx, session, output, Usage(), {"view": store.view()})
+        return self._result(ctx, session, output, usage or Usage(), {"view": store.view()})
 
     def _safety_result(
         self, ctx: ExecutionContext, session: SessionState, outcomes: list[StepOutcome],
@@ -644,6 +645,25 @@ class StewardAgent:
                 intent="task", steps=[PlanStep(id="s1", domain=adapters.FINANCIAL, goal=goal)]
             )
         return decision, response.usage
+
+    async def _chat(self, ctx: ExecutionContext, goal: str) -> tuple[str, Usage]:
+        """Casual chat and simple creative requests are answered by the Steward itself."""
+        prompt = _render("chat.md")
+        try:
+            response = await ctx.models.complete(
+                ModelRequest(
+                    role="steward",
+                    messages=[Message(role="system", content=prompt), Message(role="user", content=goal)],
+                    params=dict(NO_REASONING),
+                )
+            )
+        except Exception as exc:  # noqa: BLE001 - a failed chat must not break the turn
+            ctx.tracer.emit(
+                "chat_fallback", {"error": f"{type(exc).__name__}: {exc}"[:200]}, agent_id=self.agent_id
+            )
+            return self._capability_intro(), Usage()
+        text = (response.content or "").strip()
+        return (text or self._capability_intro()), response.usage
 
     async def _coordinate(
         self, ctx: ExecutionContext, sections: list[dict[str, Any]],

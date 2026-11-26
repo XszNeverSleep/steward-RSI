@@ -21,6 +21,7 @@
 
 1. 加载 `constraints["steward_session"]`（上一轮由 `structured_output.session` 带回）与长期记忆。
 2. 有待答问题时：表单提交（`clarification_answers={ask_id, answers}`）直接续跑；自由文本由路由模型判断是回答、换话题、取消还是闲聊。
+   - `chitchat`（寒暄、写诗、笑话等简单创作）不调子 Agent，用 `prompts/chat.md` 再调一次 hy4 直接回答；`out_of_scope`（法律、医疗诊断/用药、投资指令）回固定拒答并标 `fail`。
 3. `task`：路由模型输出 1–3 个步骤。互不依赖的步骤用 `asyncio.gather` 并行；`after` 指定一步依赖，`pass_from` 把上游结论以 `[上文：…]` 交给下游（Steward 不换算、不计算）。
 4. 子 Agent 返回 `NEEDS_INPUT`：先查长期记忆补财务字段（每条问题只自动补一次），补不齐就合并成一张 `AskPayload`。金融的问题卡直接用它自己的 `clarification.questions`（问卷 8 题带 A–E，画像字段带“元”）；健康的按四种情况推导（补字段 / 用户确认 / L3 / 规划器追问）。
 5. 续跑：金融 → `clarification_answers`（profile 键），问卷答案拼进 goal（`第 2 题 C`）；健康 → 同一 `task_id` 上带 `resume_token` + 被问字段，确认类 `{confirmation_id, approved}`（只认界面点击或明确肯定），无令牌的追问作为新任务重发。
