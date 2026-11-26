@@ -21,6 +21,18 @@ STORED_FIELDS = {
     "total_debt": ("总负债", "元"),
 }
 
+# Stable body data the user typed into a Steward form may be kept in the shared encrypted
+# memory so follow-up health questions do not ask again. Conditions/medications/report
+# values are deliberately excluded; those belong in the health profile with its own consent.
+HEALTH_MEMORY_FIELDS = {
+    "height_cm": ("身高", "cm"),
+    "weight_kg": ("体重", "kg"),
+    "age": ("年龄", "岁"),
+    "sex": ("性别", None),
+    "activity": ("活动水平", None),
+    "goal": ("目标", None),
+}
+
 
 class QuestionOption(BaseModel):
     value: str

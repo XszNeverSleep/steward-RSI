@@ -24,6 +24,7 @@ from personal_agent.agents.steward.memory import (
     UnavailableMemoryStore,
 )
 from personal_agent.agents.steward.models import (
+    HEALTH_MEMORY_FIELDS,
     STORED_FIELDS,
     AskPayload,
     AskQuestion,
@@ -206,6 +207,7 @@ class StewardAgent:
     ) -> AgentResult:
         outcomes: list[StepOutcome] = []
         promoted: list[MemoryFact] = []
+        health_written = False
         for pending in pendings:
             if pending.agent_id == "steward":
                 plan = session.pending_plan or {}
@@ -221,8 +223,14 @@ class StewardAgent:
                 for qid, value in answers.items()
                 if qid in pending.question_fields or pending.kind == "consent"
             }
+            if pending.agent_id == adapters.HEALTH:
+                own = adapters.normalize_answers(pending, own)
+                if own:
+                    session.remember("user", adapters.answers_text(pending, own), adapters.HEALTH)
             collected = session.collected_answers.setdefault(pending.task_id, {})
             collected.update(_keyed_answers(pending, own))
+            if pending.agent_id == adapters.HEALTH:
+                collected.update(adapters.health_memory_values(pending, own))
             outcome = await self._resume_step(ctx, session, pending, own, doc)
             outcomes.append(outcome)
             if pending.agent_id == adapters.FINANCIAL:
@@ -230,10 +238,16 @@ class StewardAgent:
                     promoted.extend(_facts_from_answers(session.collected_answers.pop(pending.task_id, {})))
                 elif outcome.result.status == AgentStatus.FAILED:
                     session.collected_answers.pop(pending.task_id, None)
+            elif pending.agent_id == adapters.HEALTH:
+                if outcome.result.status == AgentStatus.SUCCESS:
+                    fields = session.collected_answers.pop(pending.task_id, {})
+                    health_written = self._remember_health(ctx, store, fields) or health_written
+                elif outcome.result.status == AgentStatus.FAILED:
+                    session.collected_answers.pop(pending.task_id, None)
         stored = list(extra_stored or [])
         if promoted:
             stored.extend(self._remember(ctx, store, promoted))
-        if stored:
+        if stored or health_written:
             try:
                 doc = store.load()
             except StoreError:
@@ -270,6 +284,28 @@ class StewardAgent:
                 agent_id=self.agent_id,
             )
             return []
+
+    def _remember_health(
+        self, ctx: ExecutionContext, store: MemoryStore, fields: dict[str, Any],
+    ) -> bool:
+        """Keep stable body fields the user typed into a form; never conditions or reports."""
+        clean = {key: value for key, value in fields.items() if key in HEALTH_MEMORY_FIELDS}
+        if not clean:
+            return False
+        try:
+            existing = _health_facts(store.load())
+            store.set_domain_state(
+                "health",
+                {"fields": {**existing, **clean}, "updated_at": date.today().isoformat()},
+            )
+        except StoreError as exc:
+            ctx.tracer.emit(
+                "memory_write_failed",
+                {"what": "health", "error": str(exc)[:200]},
+                agent_id=self.agent_id,
+            )
+            return False
+        return True
 
     def _remember_diagnosis(
         self, ctx: ExecutionContext, outcomes: list[StepOutcome], store: MemoryStore,
@@ -385,7 +421,7 @@ class StewardAgent:
             if passed:
                 goal = "\n".join([goal, *[f"[上文：{line}]" for line in passed]])
         else:
-            goal = goal or adapters.health_goal(step, session.messages, passed)
+            goal = goal or adapters.health_goal(step, session.messages, passed, _health_facts(doc))
         task = task_id or uuid.uuid4().hex
         request = AgentRequest(
             task_id=task,
@@ -535,9 +571,14 @@ class StewardAgent:
         )
         return self._result(ctx, session, output, Usage(), output.memory)
 
-    def _ui_memory(self, ctx: ExecutionContext, store: JsonMemoryStore, ui: dict[str, Any], session: SessionState) -> AgentResult:
+    def _ui_memory(self, ctx: ExecutionContext, store: MemoryStore, ui: dict[str, Any], session: SessionState) -> AgentResult:
         if ui.get("action") == "forget" and ui.get("key"):
             store.forget(str(ui["key"]))
+        elif ui.get("action") == "forget_health":
+            try:
+                store.set_domain_state("health", {"fields": {}, "updated_at": date.today().isoformat()})
+            except StoreError:
+                pass
         doc = store.load()
         output = StewardOutput(
             status="success",
@@ -799,6 +840,12 @@ def _memory_view(
     if summary:
         view["insights"] = {"last_diagnosis": summary}
     return view
+
+
+def _health_facts(doc: MemoryDoc) -> dict[str, Any]:
+    health = doc.domain_state.get("health") or {}
+    fields = health.get("fields") if isinstance(health, dict) else None
+    return fields if isinstance(fields, dict) else {}
 
 
 def _last_diagnosis(doc: MemoryDoc | None) -> dict[str, Any] | None:

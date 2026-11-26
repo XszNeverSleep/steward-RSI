@@ -729,6 +729,15 @@ function fmtNumber(value) {
   return Number.isFinite(n) ? n.toLocaleString("zh-CN", { maximumFractionDigits: 2 }) : value;
 }
 
+const HEALTH_MEMORY_META = {
+  height_cm: ["身高", "cm"],
+  weight_kg: ["体重", "kg"],
+  age: ["年龄", "岁"],
+  sex: ["性别", ""],
+  activity: ["活动水平", ""],
+  goal: ["目标", ""],
+};
+
 function fmtMetric(m) {
   const n = Number(m.value);
   const value = m.unit === "percent" ? `${n.toFixed(1)}%` : `${n.toFixed(1)} 个月`;
@@ -746,6 +755,17 @@ function renderMemorySheet(doc, health, text) {
       <button class="small" data-key="${esc(key)}">删除</button>
     </div>`).join("");
   const last = ((doc.domain_state || {}).financial || {}).last_diagnosis;
+  const healthMemory = ((doc.domain_state || {}).health || {}).fields || {};
+  const healthMemoryRows = Object.entries(healthMemory).map(([key, value]) => {
+    const [label, unit] = HEALTH_MEMORY_META[key] || [key, ""];
+    return `<div class="fact"><span class="k">${esc(label)}</span><span class="v">${esc(value)}${esc(unit)}</span></div>`;
+  }).join("");
+  const healthMemoryBlock = Object.keys(healthMemory).length ? `
+    <div class="group">健康记忆 · 加密</div>
+    ${healthMemoryRows}
+    <div class="sub">你通过答题卡填过的身体数据，只用于下次少问一遍。
+      <button class="small" id="forgetHealth">清除健康记忆</button>
+    </div>` : "";
   const insight = last ? `
     <div class="group">上次财务诊断</div>
     <div class="fact">
@@ -767,11 +787,27 @@ function renderMemorySheet(doc, health, text) {
     <h2>记忆</h2>
     <div class="sub" style="margin-bottom:12px">只保存你明确说过的财务数字；健康档案由健康助手管理，同一加密库、按域分开。</div>
     ${rows || `<div class="empty">还没有记住任何财务内容。试试说“我月收入 2 万”。</div>`}
+    ${healthMemoryBlock}
     ${insight}
     ${healthBlock}`;
   $("memorySheet").querySelectorAll("button[data-key]").forEach((b) => {
     b.onclick = () => forgetFact(b.dataset.key, null);
   });
+  const forgetHealth = $("memorySheet").querySelector("#forgetHealth");
+  if (forgetHealth) forgetHealth.onclick = forgetHealthMemory;
+}
+
+async function forgetHealthMemory() {
+  try {
+    await fetch("/api/memory", {
+      method: "POST", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ session_id: sessionId, action: "forget_health" }),
+    });
+    addMeta("已清除健康记忆");
+    openMemory();
+  } catch (err) {
+    addMeta("清除失败：" + err.message);
+  }
 }
 
 async function forgetFact(key, chipEl) {

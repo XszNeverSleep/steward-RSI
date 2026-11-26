@@ -883,3 +883,76 @@ async def test_steward_model_calls_disable_reasoning(tmp_path):
 
     assert model.requests
     assert all(request.params.get("reasoning_effort") == "none" for request in model.requests)
+
+
+HEALTH_BODY_ASK = [
+    {"id": "h1", "label": "身高", "field": "height_cm"},
+    {"id": "h2", "label": "体重", "field": "weight_kg"},
+]
+
+
+async def test_health_numeric_answers_are_normalized_and_kept(tmp_path):
+    model = FakeModel(routes=[plan(step("s1", "health", "算 BMI"))])
+    health = FakeAgent(
+        "health",
+        [
+            needs_input(HEALTH_BODY_ASK, missing=["height_cm", "weight_kg"], token="rt2"),
+            product(explanation="按身高 175cm、体重 67kg 计算，你的 BMI 为 21.9，属于正常。"),
+        ],
+    )
+    _, steward = build(tmp_path, model, None, health)
+
+    first = await turn(steward, make_ctx("算一下我的BMI", model))
+    questions = {q["field"]: q for q in first.structured_output["ask"]["questions"]}
+    assert questions["height_cm"]["kind"] == "number" and questions["height_cm"]["unit"] == "cm"
+    assert questions["weight_kg"]["kind"] == "number" and questions["weight_kg"]["unit"] == "kg"
+
+    second = await turn(
+        steward,
+        make_ctx(
+            "", model,
+            constraints={"steward_session": first.structured_output["session"]},
+            answers={"ask_id": first.structured_output["ask"]["ask_id"], "answers": {"h1": "175CM", "h2": "67KG"}},
+        ),
+    )
+    assert health.requests[1].clarification_answers == {
+        "resume_token": "rt2", "height_cm": 175.0, "weight_kg": 67.0,
+    }
+    fields = JsonMemoryStore(tmp_path, owner="tester").load().domain_state["health"]["fields"]
+    assert fields == {"height_cm": 175.0, "weight_kg": 67.0}
+    user_lines = [m["text"] for m in second.structured_output["session"]["messages"] if m["role"] == "user"]
+    assert any("身高 175" in line and "体重 67" in line for line in user_lines)
+
+
+async def test_health_memory_reaches_followup_health_goals_only(tmp_path):
+    store = JsonMemoryStore(tmp_path, owner="tester")
+    store.set_domain_state("health", {"fields": {"height_cm": 175.0, "weight_kg": 67.0}})
+    model = FakeModel(
+        routes=[
+            plan(step("s1", "health", "之前胖十斤时的 BMI")),
+            plan(step("s2", "financial", "做个预算")),
+        ]
+    )
+    health = FakeAgent("health", [product(explanation="BMI 23.5。")])
+    financial = FakeAgent("financial", [product(explanation="预算 900 元。")])
+    _, steward = build(tmp_path, model, financial, health)
+    steward.memory = store
+
+    await turn(steward, make_ctx("我之前比现在胖10斤，那时候的BMI呢", model))
+    assert "[用户提供：" in health.requests[0].goal
+    assert "身高 175" in health.requests[0].goal and "体重 67" in health.requests[0].goal
+
+    await turn(steward, make_ctx("帮我做个预算", model))
+    assert "身高" not in financial.requests[0].goal and "体重" not in financial.requests[0].goal
+
+
+async def test_health_memory_can_be_cleared_from_the_drawer(tmp_path):
+    store = JsonMemoryStore(tmp_path, owner="tester")
+    store.set_domain_state("health", {"fields": {"height_cm": 175.0, "weight_kg": 67.0}})
+    _, steward = build(tmp_path, FakeModel([]))
+    steward.memory = store
+    idle = FakeModel([])
+
+    await turn(steward, make_ctx("", idle, constraints={"ui_action": {"action": "forget_health"}}))
+
+    assert store.load().domain_state["health"]["fields"] == {}

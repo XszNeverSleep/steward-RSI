@@ -183,7 +183,7 @@ contracts
 - 互不依赖的步骤并行（`asyncio.gather`），预算用 `ctx.child()` 各自 carve；健康绑定 `policy=None` 且不传 `max_cost_usd`（否则它拒绝调用模型），hy4-flash 的 key 缺失时 wiring 复用 `TOKENLINK_API_KEY`，不改 `configs/`。
 - 追问：金融直接用它的 `clarification.questions`；健康四种情况（补字段 / 确认 / L3 / 规划器追问）分别映射成 `resume_token`、`confirmation_id+approved`、直达、新任务。确认只认界面点击或明确肯定。
 - 记忆：金融事实与健康档案同存 `artifacts/health/health.sqlite3`（AES-GCM，按 owner + kind 分区；`kind=memory` / `kind=profile`）。健康删除只删自己的 kind，不会带走金融记忆。`HEALTH_DATA_DIR` / `HEALTH_ENCRYPTION_KEY` 同时配置才启用；缺一个直接报错，密钥错误不降级。旧 `artifacts/memory/<owner>.json` 首次启动迁移进加密库后删除。
-- 上升规则（代码）：路由模型从原话抽 `mentioned_facts`；答题卡里成功提交的财务字段按 `task_id` 累积，F2 整体 success 后一次性入库（`source=user_answer`）；F2 结论只进 `domain_state.financial.last_diagnosis`，永远不进 `facts` / `constraints.profile`。健康答案不入 Steward 记忆。`declined` 里的一律不再提。
+- 上升规则（代码）：路由模型从原话抽 `mentioned_facts`；答题卡里成功提交的财务字段按 `task_id` 累积，F2 整体 success 后一次性入库（`source=user_answer`）；F2 结论只进 `domain_state.financial.last_diagnosis`，永远不进 `facts` / `constraints.profile`。健康答题卡只把稳定身体字段（身高/体重/年龄/性别/活动量/目标）写进 `domain_state.health`（同一加密库，可在记忆面板清除）；症状、用药、报告值不自动入记忆。健康答案同时写一条本会话用户历史，健康追问的 `[上文]` 能看到；单位 `67KG`/`175cm` 在续跑前归一化成数字。`declined` 里的一律不再提。
 - `route.md` 必须保留 `{{memory}}` / `{{catalog}}` / `{{pending}}` / `{{history}}` 占位符（`_render` 单次正则替换）；"什么该上升"的细则写在该 prompt 的记忆一节，改规则先改 prompt 再补 fake-model 测试。
 - 汇总：子 Agent 的 explanation 原样分段；多域才调一次协调结论，句中数字不在子结果里就整段丢弃；L2 缺风险提示时追加一行而不是重写。
 - 测试台 `cli/console` 只组装、不写业务：`POST /api/chat|answer|memory` + SSE 事件流；健康令牌在内存，服务必须单进程长跑。

@@ -36,6 +36,7 @@ async def test_goal_expands_metrics_and_explains(context):
     assert "26.1" in result.explanation and "超重" in result.explanation
     assert "1759" in result.explanation
     assert "2418" in result.explanation and "1918" in result.explanation
+    assert "175" in result.explanation and "80" in result.explanation
     assert "能量" in result.explanation and "心率" not in result.explanation
 
 
@@ -95,6 +96,7 @@ async def test_bmi_only_reports_the_value_without_extra_questions(context):
     assert result.status == "success"
     assert result.data["missing_fields"] == []
     assert "26.1" in result.explanation and "超重" in result.explanation
+    assert "175" in result.explanation and "80" in result.explanation
     assert "能量" not in result.explanation and "心率" not in result.explanation
     assert "bmr_kcal" not in result.data and "tdee_kcal" not in result.data
 

@@ -179,3 +179,20 @@ def test_console_memory_drawer_includes_diagnosis_and_health(tmp_path):
     finally:
         server.shutdown()
         server.server_close()
+
+
+def test_console_can_clear_health_memory(tmp_path):
+    JsonMemoryStore(tmp_path, owner="local").set_domain_state(
+        "health", {"fields": {"height_cm": 175.0, "weight_kg": 67.0}}
+    )
+    server = _serve(tmp_path)
+    port = server.server_address[1]
+    try:
+        before = _post(port, "/api/memory", {"session_id": "s1", "action": "view"})
+        assert before["view"]["domain_state"]["health"]["fields"]["height_cm"] == 175.0
+        _post(port, "/api/memory", {"session_id": "s1", "action": "forget_health"})
+        after = _post(port, "/api/memory", {"session_id": "s1", "action": "view"})
+        assert after["view"]["domain_state"]["health"]["fields"] == {}
+    finally:
+        server.shutdown()
+        server.server_close()

@@ -10,6 +10,7 @@ from dataclasses import dataclass, field
 from typing import Any
 
 from personal_agent.agents.steward.models import (
+    HEALTH_MEMORY_FIELDS,
     STORED_FIELDS,
     AskPayload,
     AskQuestion,
@@ -43,8 +44,75 @@ HEALTH_FIELD_LABELS = {
 }
 
 
+HEALTH_FIELD_UNITS = {"height_cm": "cm", "weight_kg": "kg", "age": "岁"}
+HEALTH_NUMERIC_FIELDS = set(HEALTH_FIELD_UNITS)
+HEALTH_VALUE_LABELS = {
+    "male": "男",
+    "female": "女",
+    "sedentary": "久坐",
+    "light": "轻度活动",
+    "moderate": "中等活动",
+    "active": "高强度活动",
+    "very_active": "很高强度活动",
+    "fat_loss": "减脂",
+    "muscle_gain": "增肌",
+    "maintain": "维持",
+}
+
+
 def _health_label(field: str) -> str:
     return HEALTH_FIELD_LABELS.get(str(field).rsplit(".", 1)[-1], str(field))
+
+
+def _coerce_number(value: Any) -> Any:
+    """Form answers like "67KG"/"175cm" for numeric health slots become numbers."""
+    if isinstance(value, int | float):
+        return value
+    text = str(value).strip().lower().replace(" ", "")
+    for suffix in ("kg", "公斤", "千克", "cm", "厘米", "岁"):
+        if text.endswith(suffix):
+            text = text[: -len(suffix)]
+            break
+    try:
+        return float(text)
+    except ValueError:
+        return value
+
+
+def normalize_answers(pending: PendingAsk, answers: dict[str, Any]) -> dict[str, Any]:
+    """Coerce numeric health slots before they reach the sub-agent or session history."""
+    normalized: dict[str, Any] = {}
+    for qid, value in answers.items():
+        field_name = pending.question_fields.get(qid, "")
+        key = str(field_name).rsplit(".", 1)[-1]
+        normalized[qid] = _coerce_number(value) if key in HEALTH_NUMERIC_FIELDS else value
+    return normalized
+
+
+def _show(value: Any) -> str:
+    return f"{value:g}" if isinstance(value, int | float) and not isinstance(value, bool) else str(value)
+
+
+def answers_text(pending: PendingAsk, answers: dict[str, Any]) -> str:
+    """A short user-history line so later health turns can reuse the submitted values."""
+    parts = []
+    for qid, value in answers.items():
+        label = pending.question_labels.get(qid) or pending.question_fields.get(qid) or qid
+        unit = pending.question_units.get(qid) or ""
+        parts.append(f"{label} {_show(value)}{unit}".strip())
+    return "补充：" + "；".join(parts)
+
+
+def health_memory_values(pending: PendingAsk, answers: dict[str, Any]) -> dict[str, Any]:
+    """Stable body fields from a form answer; symptoms/reports/conditions never enter memory."""
+    values: dict[str, Any] = {}
+    for qid, value in answers.items():
+        key = pending.question_fields.get(qid, "")
+        if key not in HEALTH_MEMORY_FIELDS:
+            continue
+        value = _coerce_number(value) if key in HEALTH_NUMERIC_FIELDS else value
+        values[key] = HEALTH_VALUE_LABELS.get(str(value), value)
+    return values
 
 
 @dataclass
@@ -73,9 +141,20 @@ def build_handoff(
     return Handoff(goal=step.goal)
 
 
-def health_goal(step: PlanStep, history: list[dict[str, Any]], passed: list[str]) -> str:
+def health_goal(
+    step: PlanStep,
+    history: list[dict[str, Any]],
+    passed: list[str],
+    facts: dict[str, Any] | None = None,
+) -> str:
     """Health reads profile only through this marker; the Steward never copies its store."""
     parts = [step.goal]
+    if facts:
+        parts.append("[用户提供：" + "、".join(
+            f"{HEALTH_MEMORY_FIELDS[key][0]} {_show(value)}{HEALTH_MEMORY_FIELDS[key][1] or ''}"
+            for key, value in facts.items()
+            if key in HEALTH_MEMORY_FIELDS
+        ) + "]")
     lines = [f"{m.get('role')}: {m.get('text')}" for m in history if m.get("domain") == HEALTH][-6:]
     if lines:
         parts.append("[上文：" + "\n".join(lines) + "]")
@@ -162,8 +241,9 @@ def _health_ask(step: PlanStep, task_id: str, clarification: Any, so: dict) -> t
             AskQuestion(
                 id=f"h{i}",
                 label=_health_label(name),
-                kind="number" if name in STORED_FIELDS else "text",
+                kind="number" if str(name) in HEALTH_NUMERIC_FIELDS else "text",
                 field=str(name),
+                unit=HEALTH_FIELD_UNITS.get(str(name)),
             )
             for i, name in enumerate(clarification.missing_fields, start=1)
         ]
@@ -218,7 +298,8 @@ def answers_to_resume(pending: PendingAsk, answers: dict[str, Any]) -> tuple[str
             for qid, value in answers.items():
                 field_name = pending.question_fields.get(qid)
                 if field_name:
-                    clar[field_name] = value
+                    key = str(field_name).rsplit(".", 1)[-1]
+                    clar[field_name] = _coerce_number(value) if key in HEALTH_NUMERIC_FIELDS else value
             return "", clar
         return "；".join(f"{qid}={value}" for qid, value in answers.items()), {}
     return "", {}

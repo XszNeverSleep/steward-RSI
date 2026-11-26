@@ -131,7 +131,10 @@ async def calculate_body_metrics(
     notes: list[str] = []
     level = "L0"
     if bmi is not None:
-        notes.append(f"你的 BMI 为 {bmi:.1f}，属于{data['bmi_category']}。")
+        notes.append(
+            f"按身高 {request.height_cm:g}cm、体重 {request.weight_kg:g}kg 计算，"
+            f"你的 BMI 为 {bmi:.1f}，属于{data['bmi_category']}。"
+        )
         notes.append(BMI_STANDARD)
     if "bmr_kcal" in data:
         notes.append(f"你的 BMR（基础代谢）约 {data['bmr_kcal']:.0f} kcal/天。")

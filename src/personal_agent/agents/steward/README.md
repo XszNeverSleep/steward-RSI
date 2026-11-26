@@ -31,10 +31,11 @@
 ### 长期记忆
 
 - 位置：`artifacts/health/health.sqlite3`（AES-GCM，与健康档案同一个库，按 `owner + kind` 分区：`kind=memory` 是 Steward，`kind=profile` 是健康）。`HEALTH_DATA_DIR` / `HEALTH_ENCRYPTION_KEY` 同时配置才启用；只有其中一个或密钥错误时启动直接报错，不静默回退。无配置时测试/开发用 `artifacts/memory/<owner>.json`（0600），控制台会提示"临时存储"。
+- 健康答题卡成功提交后：只把稳定身体字段（`height_cm` / `weight_kg` / `age` / `sex` / `activity` / `goal`）写进 `domain_state.health`（同一加密库，可在记忆面板“清除健康记忆”）；症状、用药、报告指标不自动入记忆。健康追问时这些值以 `[用户提供：…]` 注入健康 goal，不会传给金融。答案同时写一条本会话用户历史；`67KG` / `175cm` 这类输入在续跑前归一化成数字。
 - 旧明文 `artifacts/memory/<owner>.json` 在首次启动时写入加密库、读回校验后删除；`live-test` 等测试 owner 不受影响。
 - 入库来源有三条：用户原话里的 `mentioned_facts`（`quote` 逐字校验）、答题卡成功提交的 6 个财务槽位（按 `task_id` 跨轮累积、F2 整体 success 后入库，`source=user_answer`）、以及 `intent=answer` 分支上的 `mentioned_facts`。
 - 子 Agent 推导出来的数字（储蓄率、月供、结余）不入 `facts`；F2 结论以 `domain_state.financial.last_diagnosis` 保存（日期、短板、最多 6 个指标），只用于记忆抽屉和"你记得什么"的展示，永不进入 `constraints.profile`。
-- 健康答案不进 Steward 记忆；健康档案由健康助手在同一个加密库里自行管理，删除也只删 `profile`/`history`。
+- 健康答案只把稳定身体字段写进 `domain_state.health`（见上）；完整的健康档案仍由健康助手在同一个加密库里管理，删除档案只删 `profile`/`history`，不动 Steward 的记忆行。
 - 对话里不再展示"我记住了…"或记忆卡片；记忆只通过「记忆」面板查看和删除（`memory.action="view"` 时前端自动打开面板，不生成聊天气泡）。删除进 `declined`，之后不再提供。`constraints["ui_action"]`（`view` / `forget`）供测试台直接读写记忆，不需要模型。
 
 ### 与子 Agent 的约定
