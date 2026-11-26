@@ -155,7 +155,16 @@ async def calculate_body_metrics(
             f"最大心率 ≈ 220 − 年龄 = {data['max_heart_rate']} 次/分；"
             f"燃脂区间（60%–70%）约 {low}–{high} 次/分，仅供参考。"
         )
-    notes.append("以上能量与心率均为公式估算，仅供参考。")
+    has_energy = any(key in data for key in ("bmr_kcal", "tdee_kcal", "target_kcal"))
+    has_heart_rate = "max_heart_rate" in data
+    if has_energy and has_heart_rate:
+        notes.append("以上能量与心率均为公式估算，仅供参考。")
+    elif has_energy:
+        notes.append("以上能量为公式估算，仅供参考。")
+    elif has_heart_rate:
+        notes.append("以上心率为公式估算，仅供参考。")
+    elif bmi is not None:
+        notes.append("BMI 仅按身高体重计算，仅供参考。")
     if bmi is not None and 18.5 <= bmi < 24 and request.goal == "fat_loss":
         notes.append("BMI正常，减脂需谨慎；女性每日摄入不低于1200 kcal，男性不低于1500 kcal。")
     if bmi is not None and bmi >= OBESITY_ALERT_BMI:

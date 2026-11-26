@@ -36,6 +36,7 @@ async def test_goal_expands_metrics_and_explains(context):
     assert "26.1" in result.explanation and "超重" in result.explanation
     assert "1759" in result.explanation
     assert "2418" in result.explanation and "1918" in result.explanation
+    assert "能量" in result.explanation and "心率" not in result.explanation
 
 
 async def test_intake_floor_is_applied_with_l1(context):
@@ -66,6 +67,7 @@ async def test_heart_rate_with_goal_does_not_require_body_data(context):
     assert result.status == "success"
     assert result.data["max_heart_rate"] == 173
     assert result.data["heart_rate_range"] == [104, 121]
+    assert "心率" in result.explanation and "能量" not in result.explanation
 
 
 async def test_conditions_raise_safety_level(context):
@@ -93,6 +95,7 @@ async def test_bmi_only_reports_the_value_without_extra_questions(context):
     assert result.status == "success"
     assert result.data["missing_fields"] == []
     assert "26.1" in result.explanation and "超重" in result.explanation
+    assert "能量" not in result.explanation and "心率" not in result.explanation
     assert "bmr_kcal" not in result.data and "tdee_kcal" not in result.data
 
 
