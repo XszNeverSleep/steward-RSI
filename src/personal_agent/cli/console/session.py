@@ -133,9 +133,11 @@ class ConsoleRuntime:
             deactivate(token)
 
         output = result.structured_output or {}
-        session.state = output.get("session") or session.state
-        session.messages.append({"role": "user", "text": turn.text or _answers_text(turn)})
-        session.messages.append({"role": "steward", "text": output.get("explanation") or result.summary})
+        if turn.ui_action is None:
+            # Drawer requests must not overwrite state or pollute chat history while a turn runs.
+            session.state = output.get("session") or session.state
+            session.messages.append({"role": "user", "text": turn.text or _answers_text(turn)})
+            session.messages.append({"role": "steward", "text": output.get("explanation") or result.summary})
         payload = {
             "status": result.status.value,
             "text": output.get("explanation") or result.summary,

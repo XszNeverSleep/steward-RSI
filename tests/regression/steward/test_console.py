@@ -196,3 +196,27 @@ def test_console_can_clear_health_memory(tmp_path):
     finally:
         server.shutdown()
         server.server_close()
+
+
+def test_console_memory_view_is_allowed_while_a_turn_is_busy(tmp_path):
+    server = _serve(tmp_path)
+    port = server.server_address[1]
+    runtime = server.RequestHandlerClass.app.runtime
+    session = runtime.session("s-busy")
+    session.busy = True
+    before = len(session.messages)
+    try:
+        viewed = _post(port, "/api/memory", {"session_id": "s-busy", "action": "view"})
+        assert "view" in viewed
+        assert len(session.messages) == before  # drawer requests stay out of chat history
+
+        conn = HTTPConnection("127.0.0.1", port, timeout=10)
+        conn.request(
+            "POST", "/api/memory",
+            body=json.dumps({"session_id": "s-busy", "action": "forget", "key": "monthly_income"}),
+            headers={"Content-Type": "application/json"},
+        )
+        assert conn.getresponse().status == 409
+    finally:
+        server.shutdown()
+        server.server_close()
