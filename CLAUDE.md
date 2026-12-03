@@ -4,7 +4,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 ## 项目定位
 
-分层 Personal Agent 研究平台：Steward + Financial/Health 子 Agent + Verifier + Codex RSI Optimizer。当前是研究型原型，运行数据用 JSONL、配置/声明用 YAML，外部模型走 tokenlink 的 OpenAI 兼容接口。
+分层 Personal Agent 研究平台：Steward + Financial/Health 子 Agent + Verifier + RSI Optimizer（HY4 出补丁，`optimization/backends/codex_cli.py` 仍是预留后端）。当前是研究型原型，运行数据用 JSONL、配置/声明用 YAML，外部模型走 tokenlink 的 OpenAI 兼容接口。RSI 只迭代 Agent 系统（代码、prompt、协作、记忆机制），不训练或微调模型。
 
 先读这些文档，不要凭记忆猜产品行为：
 
@@ -13,7 +13,8 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 - `docs/adr/0001-initial-decisions.md` — 已冻结的初始技术决策
 - `docs/大内总管_垂类Agent原子能力定义_v5.md` — 产品侧 13 个原子能力定义
 - `docs/大内总管_能力Case集_v2.md` — 278 条示例用例与判定规则
-- `docs/大内总管_Case扩充数据集.xlsx` — 1668 条扩充数据（1346 训练 / 322 测试）
+- `docs/大内总管_Case扩充数据集.xlsx` — 旧版扩充数据（1668 条），已被 `benchmarks/datasets/cases_v4` 取代
+- `docs/plans/Verifier与Optimizer闭环实施计划.md` — RSI 闭环（Verifier / Optimizer / 版本中心 / 数据审计）的设计依据与已定决策
 
 ## 常用命令
 
@@ -26,15 +27,18 @@ uv run pytest "tests/regression/financial/test_f2_health_diagnosis.py::test_agen
 uv run pytest tests/regression/financial -m live   # 真实调 hy4-flash，约 2–3 分钟
 uv run ruff check .
 uv run lint-imports
-uv run agent --help                             # run / console 可用，其余命令仍是 stub
-uv run agent console --port 8766 --open         # Steward 测试台（聊天 + 答题 + 调用链）
+uv run agent --help                             # run / console / testbench 可用；trace/verify/eval/optimize/compare/review 仍是 stub
+uv run agent console --port 8766 --open         # Steward 控制台（聊天 + 答题卡 + 调用链 + 记忆）
+uv run agent testbench --port 8765              # RSI 测试台（批跑 + Verifier + Optimizer + 版本中心）
 uv run agent run steward "我有 20 万闲钱怎么理财"  # 一次性跑某个 Agent
-uv run python -m personal_agent.agents.financial.devtools.server --port 8765 --open  # 金融测试台
+uv run python -m personal_agent.cli.account_console --help   # 账号控制台 / 邀请码管理（局域网入口）
+uv run python -m personal_agent.agents.financial.devtools.server --port 8767 --open  # 旧金融测试台（8765 已给 RSI 测试台）
 ```
 
-- CI 目前只跑 `uv run lint-imports`；`pytest` / `ruff` 需要本地跑。
+- CI 目前只跑 `uv run lint-imports`；`pytest` / `ruff` 需要本地跑。确定性测试约 1240 条，跑完约 45s。
 - `live` 测试从 `.env` 的 `TOKENLINK_API_KEY` 读取凭证；`.env` 已被 gitignore。
-- tokenlink 与模型绑定在 `configs/models.yaml`：`sub_agent` → `hy4-flash`，`steward` / `judge` → `hy4`。
+- tokenlink 与模型绑定在 `configs/models.yaml`：`sub_agent` → `hy4-flash`；`steward` / `judge` / `verifier` / `optimizer` → `hy4`。各 provider 的 key 由 `cli/wiring._load_provider_keys` 从 `.env` 补进进程，不会静默降级到别的 key。
+- 控制台和测试台都只绑 `127.0.0.1`；局域网入口（`cli/lan*.py`、`cli/console/account_server.py`）是另外启动的 HTTPS 服务，只放行私网段，凭证用 `STEWARD_LAN_PASSWORD` 和邀请码。
 - 如果 `uv` 不在 PATH，按 `README.md` 设置本机 conda 环境的 PATH。
 
 ## 架构约束
@@ -55,7 +59,60 @@ contracts
 - `runtime/` 不能导入具体 Agent。
 - 能力分支不要顺手改 `contracts/`、`runtime/`、`cli/`、`agents/base.py`、`configs/`；这些属于共享层，按 `.github/CODEOWNERS` 需要双方评审，应单独开 `shared/<topic>` 分支。
 
-**当前实现状态**：`contracts/` 是真实的 Pydantic 模型，但仍是 DRAFT；`verification/`、`evaluation/`、`optimization/` 绝大多数是接口或 stub。共享运行时已可用：`OpenAICompatClient`、`runtime.models.routing.RoleRoutedClient`（按 role 选 provider）、`ExecutionContext.child()`、`runtime.context.budget.BudgetTracker`（carve 不超过父级剩余、子级扣费回流父级）、`runtime.tracing.tracer.EventTracer`、`JsonlSink`、`AgentRegistry`、`agents.base.load_capabilities/load_stages`、`cli/wiring` 与 `cli/console`。`ToolExecutor`、`UserProfileStore`、`runtime.models.replay`、`verification`/`evaluation`/`optimization` 仍是 stub（金融用自己的 `RetryingToolExecutor`）。写 Agent 时只通过 `ctx.models` / `ctx.tools` / `ctx.tracer` / `ctx.budget` 访问外部世界，不要绕过它们。
+**当前实现状态**：`contracts/` 是真实的 Pydantic 模型，但仍是 DRAFT。共享运行时已可用：`OpenAICompatClient`、`runtime.models.routing.RoleRoutedClient`（按 role 选 provider）、`runtime.models.client.ThinkingModelClient`（单轮统一思考开关）、`runtime.models.recording`（模型/工具原文日志）、`runtime.prompts`（严格的 `{{var}}` 模板加载与哈希）、`runtime.storage.EncryptedJsonStore`（AES-GCM SQLite）、`ExecutionContext.child()`、`runtime.context.budget.BudgetTracker`（carve 不超过父级剩余、子级扣费回流父级）、`runtime.tracing.tracer.EventTracer`、`JsonlSink`、`AgentRegistry`、`agents.base.load_capabilities/load_stages`、`cli/wiring` 与 `cli/console`。RSI 闭环（Verifier / Optimizer / 版本中心）已经在测试台里跑通，见下文“RSI 闭环”；仍是 stub 的有：CLI 的 `trace/verify/eval/optimize/compare/review`、`verification/verifier.py` 里的通用 `Verifier` 协议、`ToolExecutor`、`UserProfileStore`、`runtime.models.replay`（金融用自己的 `RetryingToolExecutor`）。写 Agent 时只通过 `ctx.models` / `ctx.tools` / `ctx.tracer` / `ctx.budget` 访问外部世界，不要绕过它们。
+
+### 代码地图
+
+```text
+src/personal_agent/
+├── contracts/        Pydantic 契约（agent / trace / verification / optimization …，DRAFT）
+├── runtime/          models（路由、思考开关、原文日志）· prompts · storage（加密）· context · tracing · media · tools
+├── agents/
+│   ├── steward/      路由、并行调度、追问、记忆、汇总；prompts/route|coordinate|chat.md
+│   ├── financial/    F1–F7 原子能力 + orchestrator（LangGraph）+ devtools
+│   └── health/       HealthService、tools、storage；prompts/plan*.md、reply*.md（模板化）
+├── verification/     case_verifier（确定性判分）· episode / account_episode / user_episode（逐样本 HY4 判分）
+│                     · summary（batch + 全轮总结）· grouping（用户对话分组）· attribution/modules
+├── evaluation/       testbench/（批跑 runner、Steward 适配器、版本 worker、数据审计、用户对话、前端）
+│                     · versions（版本中心）· candidate_gate（候选门禁）· gitops
+├── optimization/     optimizer（任务编排）· spec_builder · triage · guards · workspace · report
+│                     · backends/hy4_patch（HY4 出结构化补丁）· prompts/patch.md
+└── cli/              wiring · console/（Steward 控制台 + 账号控制台）· testbench_app/state/wiring
+                      · agent_worker（指定版本的子进程）· accounts / account_console / account_reviews
+                      · lan / lan_viewer / lan_security（局域网 HTTPS 入口）
+```
+
+数据集在 `benchmarks/datasets/cases_v{2,3,4}.jsonl`（v4 为当前冻结版本，配 `*.audit.json` / `*.meta.json` 和 `media/` 图片）。
+
+## RSI 闭环（Verifier → Optimizer → 版本）
+
+入口是 RSI 测试台 `uv run agent testbench --port 8765`（组合根 `cli/testbench_app.py`）。流程：
+
+1. **批跑**：`evaluation/testbench/runner.RunManager` 用 `steward_adapter` 走生产 Steward → Health/Financial 链路，每个样本用隔离的档案和记忆（`cli/testbench_wiring.py`）。指定版本时由 `version_worker` 起子进程 `cli/agent_worker.py`，只把该版本的代码放进 `PYTHONPATH`；Verifier 和 Gate 不在 worker 里跑。
+2. **Verifier**：`verification/episode.py` 先做确定性检查，再用 `verifier` 角色（hy4）逐样本判分，结果分为追问通过 / 回答通过 / 失败 / 待定 / 待补充；待补充的样本补完信息后可以续跑。`summary.py` 先按 batch 诊断，再汇总全轮（以不足为主，保留少量成功对照）。用户真实对话由 `conversations.py` + `grouping.py` 切成问题级 episode，经 `user_episode.py` 判分。
+3. **Optimizer**：`optimization/optimizer.OptimizerService.start()` 只接受训练集或获准留存的用户样本的总结。全轮优化要求未筛选、完整执行的训练运行。流程是 `triage` 选失败簇 → `spec_builder` 生成规格和证据包 → `workspace` 在 `PA_WORKTREE_DIR`（默认 `<repo>/../.steward-rsi-worktrees`）下按已批准版本开 worktree → `backends/hy4_patch` 让 `optimizer` 角色（hy4）输出结构化 search/replace（模型不执行代码）→ `guards.check_diff` 按 `configs/optimization_scope.yaml` 检查路径范围、密钥、模型参数和受保护符号 → 跑 unit / regression / integration → 定向回归 + 完整训练回归 → `evaluation/candidate_gate` → `report` 生成修改清单和流程图。
+4. **决定**：候选停在测试台，由人在弹窗里选择实验更新 / 正式更新 / 保持 / 丢弃。`evaluation/versions.VersionCenter` 维护版本：首次启动把当前工作区存成 `v0`（git ref `refs/rsi/versions/v0`），之后可以回滚到任意已批准版本。
+
+不可破的规则：
+
+- Optimizer 只改 Agent 系统（`src/personal_agent/agents/**`，部分 runtime 目录需要完整回归）；`verification/`、`evaluation/`、`optimization/`、`cli/`、`runtime/models|storage`、`tests/`、`benchmarks/`、`configs/`、`.env*` 都在 `forbidden` 里。修改 `optimization_scope.yaml` 本身也属于人工维护。
+- 不训练、不改模型和推理参数：守卫会拦截 diff 里出现的 `temperature` / `reasoning_effort` / `max_tokens` / `thinking_enabled` / `model_id` 赋值。
+- 352 条 `access=acceptance_only` 的验收样本不进 Verifier 证据、RSI 任务包或 Optimizer；验收运行只能用冻结的数据版本。数据修复只走 `evaluation/testbench/audit.py` 生成新的不可变版本，不能改进行中轮次的分母或参考答案。
+- 运行列表按 `origin`（`manual` / `optimizer`）分组，Optimizer 自己发起的回归不能混进人工训练评测。
+
+运行数据位置（都在 gitignore 的 `artifacts/` 下）：
+
+```text
+artifacts/testbench/runs/           批跑记录与 Verifier 结果
+artifacts/testbench/optimizer/      Optimizer 任务（t-xxxxxxxx.json）
+artifacts/testbench/versions/       版本中心状态 state.json
+artifacts/testbench/conversations/  用户对话与 episode
+artifacts/testbench/rsi/            RSI brief
+artifacts/testbench/calibration_audit.jsonl  记忆/档案人工校准审计
+artifacts/personal-console/         账号库 accounts.sqlite3
+artifacts/lan/、artifacts/lan-viewer/  局域网入口的证书与状态
+artifacts/logs/                     testbench.log / console.log（按 README 的 nohup 启动方式）
+```
 
 ## 产品契约与仓库契约的差异
 
@@ -76,9 +133,9 @@ contracts
 - 分支：`fin/<capability>`、`health/<capability>`、`shared/<topic>`；`main` 只接受人工合并。
 - 每个能力单独一个测试文件；功能代码放在该能力的独立目录里，例如 `agents/financial/diagnosis/`。不要为每个能力散落一堆小文件。
 
-## 当前开发状态（2026-11-24）
+## 当前开发状态（2026-12-03）
 
-`main` 已合并 `fin/sub-agent` 与 `health/sub-agent`；金融后续开发仍走 `fin/sub-agent`，健康走 `health/sub-agent`。新 session 先读这张表 + `git status`，再决定从哪个能力继续。
+`main` 已合并 `fin/sub-agent` 与 `health/sub-agent`；RSI 闭环、账号控制台和局域网入口在 `steward/fenhe`（基于 `main` 的 `03923f1`，尚未合回 `main`）。金融后续开发仍走 `fin/sub-agent`，健康走 `health/sub-agent`。新 session 先读这张表 + `git status`，再决定从哪个能力继续。
 
 | 能力 | 状态 | 位置 / 备注 |
 |---|---|---|
@@ -93,10 +150,18 @@ contracts
 | F7 市场行情与估值 | ✅ 已实现 | `agents/financial/market/` + `tools/market.py`；测试 `tests/regression/financial/test_f7_market.py`；akshare 依赖已随 F1–F7 一起提交在 `fin/sub-agent`；`shared/akshare-dep` 暂不推送 |
 | 健康子 Agent（health 分支） | ✅ 已合并 | `agents/health/`、`evaluation/testbench/`、`verification/case_verifier.py`、`integrations/health/`（iOS/CLI/MCP）；测试 `tests/regression/health/`、`tests/regression/testbench/`；health live 需要 `.env` 里的 `TOKENLINK_hy4_flash_API_KEY`（`configs/models.yaml` 的 `tokenlink_hy4_flash` provider） |
 | 大内总管（Steward） | ✅ 已实现 | `agents/steward/`；测试 `tests/regression/steward/`、`tests/integration/test_steward_real_agents.py`；多域并行 + 一层依赖；金融记忆 + 健康档案统一在 `artifacts/health/health.sqlite3`（加密）；测试台 `uv run agent console --port 8766 --open` |
+| RSI 测试台 | ✅ 已实现（`steward/fenhe`） | `cli/testbench_app.py` + `evaluation/testbench/`；`uv run agent testbench --port 8765`；测试 `tests/regression/testbench/`、`tests/integration/test_testbench_steward_loop.py` |
+| Verifier | ✅ 测试台内可用 | `verification/episode.py`、`summary.py`、`grouping.py`、`user_episode.py`、`account_episode.py`；hy4 `verifier` 角色；测试 `test_verifier_loop.py`、`test_account_episode.py` |
+| Optimizer | ✅ 测试台内可用 | `optimization/`（hy4 结构化补丁 + 守卫 + worktree + 回归 + Gate）；人工确认才切版本；测试 `test_optimizer_loop.py` |
+| 版本中心 / 候选门禁 | ✅ 已实现 | `evaluation/versions.py`、`candidate_gate.py`、`gitops.py`；版本存为 `refs/rsi/versions/*` |
+| 数据审计 | ✅ 已实现 | `evaluation/testbench/audit.py`；冻结版本 `benchmarks/datasets/cases_v4`（1458 训练 / 352 验收）；测试 `test_data_audit.py` |
+| 账号控制台 / 局域网入口 | ✅ 已实现 | `cli/accounts.py`、`cli/console/account_*`、`cli/lan*.py`；测试 `test_account_console.py`、`test_lan*.py`、`tests/unit/cli/test_accounts.py` |
 
 每完成一个能力，更新这张表、`agents/financial/README.md`、capability YAML 的 `test_ids` 和 `stages.yaml` 的 `test_ids`。
 
-**最近完成（2026-11-20）**：金融 Agent 主干（`capability_id` 为空时的默认入口）。全量确定性测试通过；主干 live（C1-02 / C2-01 / C5-01 / C6-02 / C7-01 / C8-01 / 闲聊 + C3-02 两轮续跑）通过。F1–F7 于 2026-11-19 完成。
+**最近完成（2026-12-03，`steward/fenhe`）**：RSI 测试台、Verifier / Optimizer 闭环、版本中心与回滚、数据审计（`cases_v4`）、账号控制台与局域网入口；健康 prompt 模板化到 `agents/health/prompts/`；控制台思考开关；F3 预算续跑。
+
+**更早（2026-11-20）**：金融 Agent 主干（`capability_id` 为空时的默认入口）。全量确定性测试通过；主干 live（C1-02 / C2-01 / C5-01 / C6-02 / C7-01 / C8-01 / 闲聊 + C3-02 两轮续跑）通过。F1–F7 于 2026-11-19 完成。
 
 ## 通用原则：用户输入不用正则
 
@@ -112,7 +177,7 @@ contracts
 - 多轮状态：调用方把上一轮 `structured_output.data.state` 放回 `constraints["financial_state"]`；存在 `constraints["health_diagnosis"]` 时才跳过抽取 LLM。裸 `financial_state` 仍然要调用抽取，因为本轮原话可能包含“多出 8000 房贷”之类增量。
 - 安全闸由模型识别：抽取 prompt 要求代办交易时输出 `intent=trade_execution`，Python 映射为 `safety_confirm + L3`（不再用正则兜底，见“通用原则”）。
 - 雷达图只在至少 3 个指标可计算时返回；F2-02/04/05/06 这类单指标或两指标场景不返回无意义的雷达图。
-- 测试用训练集和合成边界值；不要使用扩充数据集里的 held-out 用例（F2 的 F2-03 / F2-08 族是测试集）。进入 RSI/Optimizer 前应把 322 条测试集导出到仓库外的 `PA_HELDOUT_DIR`。
+- 测试用训练集和合成边界值；不要使用 held-out 用例（F2 的 F2-03 / F2-08 族是测试集）。当前验收集是 `cases_v4` 中 `access=acceptance_only` 的 352 条（存放约定见“已知缺口”）。
 
 ## F4 的实现经验
 
@@ -212,7 +277,8 @@ contracts
 - F4 截图只用合成的清晰截图做过 live 验证，真实银行 App 截图未覆盖。
 - F4.3 名义总额、年龄语义、“吃紧”阈值是工程口径，已在 `agents/financial/README.md` 标注待产品确认。
 - `agents/base.py` 的 `load_capabilities` / `load_stages` 是 stub；financial 暂时在 `agents/financial/agent.py` 里本地加载 YAML，等 shared loader 实现后替换。
-- `runtime/models/openai_compat.py`、`runtime/tracing`、`runtime/tools`、`runtime/context` 还没有可运行实现；F2/F4 的 live 测试用 test-local httpx client，真实 CLI 接入时再补 shared runtime。
-- `cli/commands/*` 全部是 stub；`AgentRegistry` 是空实现，无法从 CLI 跑 Agent。
-- 322 条 held-out 测试集仍在 `docs/大内总管_Case扩充数据集.xlsx` 里，需要迁到 `PA_HELDOUT_DIR`。
+- `runtime/tools` 的共享 `ToolExecutor`、`UserProfileStore`、`runtime.models.replay` 仍是 stub；金融用自带 `RetryingToolExecutor`。
+- CLI 里 `run` / `console` / `testbench` 可用，`trace` / `verify` / `eval` / `optimize` / `compare` / `review` 仍是 `NotImplementedError`；闭环目前只能从测试台操作。`verification/verifier.py` 的通用 `Verifier` 协议也还没有实现，测试台用的是 `episode.py` 那一套。
+- **held-out 约定冲突**：原约定是把测试集放到仓库外的 `PA_HELDOUT_DIR`；`steward/fenhe` 改成把 352 条验收样本连同参考答案提交在 `benchmarks/datasets/cases_v*.jsonl`，靠 `access=acceptance_only` 做访问控制。合回 `main` 前需要确认采用哪种约定；无论哪种，prompt 和测试都不能引用验收样本。
+- `steward/fenhe` 的 README 和 `cases_v4.meta.json` 里写了同事本机的绝对路径（`/Users/finhe/...`）和局域网 IP；`.env.example` 还没补 `STEWARD_LAN_PASSWORD` 等新变量。
 - 产品中间档是推断的：储蓄率 0–20% 关注、<0 风险；负债收入比 40–50% 关注、≥50 风险。需要产品最终确认。
