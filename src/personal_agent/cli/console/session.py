@@ -19,6 +19,7 @@ from personal_agent.cli.wiring import (
     migrate_legacy_memory,
 )
 from personal_agent.contracts.agent import AgentRequest, Budget
+from personal_agent.runtime.models.client import ThinkingModelClient
 from personal_agent.runtime.models.recording import (
     JsonlCallRecorder,
     RecordingModelClient,
@@ -32,13 +33,14 @@ from personal_agent.runtime.tracing.tracer import EventTracer
 TURN_BUDGET = Budget(max_steps=20, timeout_s=300)
 
 
-@dataclass
+@dataclass(frozen=True)
 class Turn:
     session_id: str
     text: str = ""
     ask_id: str | None = None
     answers: dict[str, Any] = field(default_factory=dict)
     ui_action: dict[str, Any] | None = None
+    thinking_enabled: bool = False
 
 
 @dataclass
@@ -61,8 +63,10 @@ class ConsoleRuntime:
         registry: AgentRegistry | None = None,
         store: Any = None,
         record_models: bool | None = None,
+        persist_traces: bool = True,
     ):
-        self.record_models = logging_enabled() if record_models is None else record_models
+        self.persist_traces = persist_traces
+        self.record_models = persist_traces and (logging_enabled() if record_models is None else record_models)
         self.models = models if models is not None else build_models()
         self.owner = owner
         self.store = store
@@ -107,11 +111,12 @@ class ConsoleRuntime:
         )
         trace_path = TRACE_DIR / f"{trace_id}.jsonl"
         tracer = EventTracer(
-            trace_id, [JsonlSink(trace_path)], task_id=request.task_id, on_event=_trace_emitter(emit)
+            trace_id, [JsonlSink(trace_path)] if self.persist_traces else [],
+            task_id=request.task_id, on_event=_trace_emitter(emit)
         )
         calls_path = TRACE_DIR / f"{trace_id}.calls.jsonl"
         models = self.models
-        tools = RetryingToolExecutor()
+        tools = RetryingToolExecutor(tools=None if self.persist_traces else {})
         recorder = None
         if self.record_models:
             recorder = JsonlCallRecorder(calls_path, trace_id=trace_id, tracer=tracer)
@@ -121,13 +126,19 @@ class ConsoleRuntime:
                     item.get("event_type", "tool_event"), item.get("payload") or {}, agent="financial"
                 )
             )
+        roles = getattr(self.models, "roles", None)
+        models = ThinkingModelClient(
+            models, turn.thinking_enabled,
+            models_by_role={name: role.model for name, role in roles.items()} if roles is not None else None,
+        )
         token = activate(recorder)
         try:
             ctx = build_context(request, models=models, tracer=tracer, tools=tools)
             try:
                 result = await self.registry.get("steward").run(ctx)
             except Exception as exc:
-                tracer.emit("turn_error", {"type": type(exc).__name__, "message": str(exc)[:500]})
+                tracer.emit("turn_error", {"type": type(exc).__name__,
+                                           "message": str(exc)[:500] if self.persist_traces else "体验请求未完成"})
                 raise
         finally:
             deactivate(token)
@@ -149,9 +160,10 @@ class ConsoleRuntime:
             "steps": output.get("steps"),
             "clarification": result.clarification.model_dump(mode="json") if result.clarification else None,
             "trace_id": trace_id,
-            "trace_file": str(trace_path),
+            "trace_file": str(trace_path) if self.persist_traces else None,
             "calls_file": str(calls_path) if recorder is not None else None,
             "model_calls": recorder.counts.get("model_call", 0) if recorder else result.usage.model_calls,
+            "thinking_enabled": turn.thinking_enabled,
         }
         emit({"type": "result", "payload": payload})
         return payload

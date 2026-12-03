@@ -72,6 +72,13 @@ class AgentOutcome(BaseModel):
     error: str = ""
     path_steps: list[list[str]] = Field(default_factory=list)
     skipped: bool = False
+    # Steward end-to-end extras (empty for the Health domain adapter)
+    turns: list[dict[str, Any]] = Field(default_factory=list)
+    ask: dict[str, Any] | None = None
+    state_diff: dict[str, Any] = Field(default_factory=dict)
+    state: dict[str, Any] = Field(default_factory=dict)
+    media_mode: str = ""
+    continued: str = ""  # live | replayed (for supplemented revisions)
 
 
 class AgentAdapter(Protocol):
@@ -105,10 +112,12 @@ class MemoryHealthStore:
             self.version += 1
             return self.version
 
-    def delete_all(self, owner: str, generation: int) -> None:
+    def delete_all(self, owner: str, generation: int, expected_version: int) -> None:
         with self.lock:
             if generation != self.gen:
                 raise HealthError("删除代际不一致")
+            if expected_version != self.version:
+                raise HealthError("档案在删除预览后已更新，请重新查看并确认删除")
             self.profile, self.version = {}, 0
             self.gen += 1
 

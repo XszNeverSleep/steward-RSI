@@ -22,6 +22,7 @@
   "income": null,
   "income_irregular": false,
   "fixed_items": [{"label": "房租", "amount": 3500, "kind": "rent"}],
+  "fixed_total": null,
   "remove_fixed": [],
   "savings_amount": null,
   "savings_percent": null,
@@ -40,7 +41,8 @@
 - 收入不固定、没给数字 → `income_irregular: true`，`income: null`。不确定就不填，**不要猜**。
 - `fixed_items`：每月固定要付的钱，每项单独列出：
   - `kind`：房租 → `rent`；房贷 → `mortgage`；车贷、消费贷、分期、信用卡还款 → `loan`；给父母 / 赡养 / 家用 → `family`；其他（保险、物业、通讯套餐、宠物固定开销等）→ `other`。
-  - 用户只说“固定支出 1.1 万”没拆分 → `{"label": "固定支出", "amount": 11000, "kind": "other"}`。
+  - 用户说“固定支出总共1.1万” → `fixed_total:11000`，不另生成同名固定总额条目；房租水电等是总额组成，不再追加到总额上。
+  - 未明确月周期的“近期吃饭300”“午饭30”不是月度固定支出，也不是下月餐饮预算，不得用作 fixed_items/category_overrides。
   - “押一付三”等付款方式不改变月金额，按每月金额填。
   - 用户说某项不再需要 → 写进 `remove_fixed`（填 label）。
 - 储蓄目标：给金额（“每月想存 4000”）→ `savings_amount`；给比例（“存 30%”“存三成”）→ `savings_percent`（30）。
@@ -49,6 +51,8 @@
   - “先存后花”“发了工资先存起来剩下再花”“先储蓄后消费” → `"pay_first"`。
   - 要求换回 50/30/20 → `"50_30_20"`。
 - `use_history: true`：用户要求“按我的消费习惯 / 参考我这个月的花销 / 照这个情况”做预算。
+- `history_complete`：仅用户明确确认所提供账本包含一个完整月份全部收支时填true；单笔交易、近期片段、账本存在或仅授权读取都不能推断完整，未明确则null。
+- 已给固定支出和储蓄目标时必须保留，历史分类仅供参考；没有明确更改目标时不要重新设置，也不要把全部结余当指定储蓄额。
 - `category_overrides`：按习惯做预算时，用户说某个分类下个月会变 → 填新的月金额，例如“下月房租涨到 3800” → `{"住房": 3800}`。分类名只能用：住房、餐饮、交通、购物、娱乐、教育、医疗、日用通讯、人情、其他。
 - `investment_amount`：用户要在预算里留一笔钱去投资（“留 5000 买比特币”）→ 5000。
 - `intent`：要做或调整预算 → `budget` / `adjust`；只是闲聊 → `other`。

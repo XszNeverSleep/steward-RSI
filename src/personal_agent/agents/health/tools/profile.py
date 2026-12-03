@@ -15,21 +15,25 @@ async def manage_health_profile(ctx: HealthContext, request: ProfileRequest) -> 
         if request.operation == "delete":
             ctx.require_store()
             if not request.confirmation_id:
+                generation = ctx.generation()
+                _, version = ctx.profile()
                 token = ctx.confirmations.create(
                     ctx,
                     "delete",
-                    {},
+                    {"version": version},
                     {"tool": "health.manage_profile", "arguments": {"operation": "delete"}},
+                    generation=generation,
                 )
                 return HealthAbilityResult(
                     status="need_info",
                     sub_function="H1",
                     safety_level="L1",
-                    data={"confirmation_id": token, "missing_fields": ["delete_consent"]},
+                    data={"confirmation_id": token, "missing_fields": ["delete_consent"],
+                          "previous_version": version},
                     explanation="确认删除全部健康档案及历史？此操作不可撤销，不包含外部副本。",
                 )
             item = ctx.confirmations.take(request.confirmation_id, ctx, "delete")
-            ctx.require_store().delete_all(ctx.owner, item.generation)
+            ctx.require_store().delete_all(ctx.owner, item.generation, item.payload["version"])
             ctx.confirmations.clear_owner(ctx.owner)
             ctx.clarifications.clear_owner(ctx.owner)
             ctx.continuation_state.clear()

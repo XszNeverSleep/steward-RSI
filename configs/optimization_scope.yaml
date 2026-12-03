@@ -1,29 +1,65 @@
-# PROTECTED: this file itself is in `forbidden`.
+# PROTECTED: this file itself is in `forbidden`. Maintained by humans, never by the Optimizer.
+# Scope per docs/plans/Verifier与Optimizer闭环实施计划.md §14.1: the Optimizer improves the Agent
+# system (code, prompts, collaboration, profile/memory mechanisms) — never the model, the
+# evaluator, the gate, the tests/answers or the credentials.
 editable:
   - src/personal_agent/agents/**
 editable_with_full_regression:
-  - src/personal_agent/runtime/models/**
   - src/personal_agent/runtime/tools/**
   - src/personal_agent/runtime/context/**
   - src/personal_agent/runtime/policies/**
   - src/personal_agent/runtime/media/**
+  - src/personal_agent/runtime/prompts.py
 protected_needs_arch_review:
   - src/personal_agent/runtime/tracing/**
   - src/personal_agent/contracts/**
+# Allowed, but storage / schema / authorization changes need migration + rollback review
+# before approval (soft guard: blocks the approve button until acknowledged).
+review_required:
+  - src/personal_agent/agents/steward/memory.py
+  - src/personal_agent/agents/steward/models.py
+  - src/personal_agent/agents/health/storage.py
+  - src/personal_agent/agents/health/context.py
+  - src/personal_agent/agents/health/phone_sharing.py
+  - src/personal_agent/agents/financial/devtools/**
+# Identity / authorization / encryption / deletion protection: touching these symbols in a diff
+# is flagged for security review.
+protected_symbols:
+  - ConfirmationVault
+  - ClarificationVault
+  - delete_all
+  - _encrypt
+  - _decrypt
+  - allow_model_data
+  - HEALTH_ENCRYPTION_KEY
+  - api_key
+  - generation(
 forbidden:
   - src/personal_agent/verification/**
   - src/personal_agent/evaluation/**
   - src/personal_agent/optimization/**
+  - src/personal_agent/cli/**
+  - src/personal_agent/runtime/models/**
+  - src/personal_agent/runtime/storage/**
   - tests/**
   - benchmarks/**
   - data/**
-  - configs/eval_gates.yaml
-  - configs/optimization_scope.yaml
-  - configs/models.yaml
+  - configs/**
   - .importlinter
   - pyproject.toml
+  - uv.lock
   - artifacts/**
   - .env*
+  - .github/**
 limits:
   max_changed_files: 10
-  max_iterations: 3
+  max_iterations: 3          # candidate attempts per optimization task
+  max_patch_bytes: 200000
+  max_model_calls: 12        # including transient retries
+  max_model_input_bytes: 48000
+  model_call_timeout_s: 120
+  max_wall_s: 3600          # candidate generation phase for a selected scope
+  full_plan_wall_s: 43200    # generation only; remaining clusters are reported as not attempted
+  full_plan_max_changed_files: 40
+  full_plan_max_patch_bytes: 800000
+  regression_timeout_s: 172800  # per full/targeted regression run

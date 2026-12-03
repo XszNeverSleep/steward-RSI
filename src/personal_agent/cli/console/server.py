@@ -103,7 +103,7 @@ class ConsoleApp:
         self.queues: dict[str, queue.Queue[dict[str, Any] | None]] = {}
         self._lock = threading.Lock()
 
-    def start_turn(self, turn: Turn) -> str:
+    def start_turn(self, turn: Turn, *, on_done=None) -> str:
         session = self.runtime.session(turn.session_id)
         with self._lock:
             if session.busy:
@@ -112,12 +112,17 @@ class ConsoleApp:
         request_id = uuid.uuid4().hex[:12]
         events: queue.Queue[dict[str, Any] | None] = queue.Queue()
         self.queues[request_id] = events
-        threading.Thread(
-            target=self._worker, args=(turn, events, session), daemon=True, name=f"turn-{request_id}"
-        ).start()
+        try:
+            threading.Thread(
+                target=self._worker, args=(turn, events, session, on_done), daemon=True, name=f"turn-{request_id}"
+            ).start()
+        except RuntimeError:
+            self.queues.pop(request_id, None)
+            session.busy = False
+            raise
         return request_id
 
-    def _worker(self, turn: Turn, events: queue.Queue[dict[str, Any] | None], session) -> None:
+    def _worker(self, turn: Turn, events: queue.Queue[dict[str, Any] | None], session, on_done=None) -> None:
         def emit(item: dict[str, Any]) -> None:
             item.setdefault("ts", time.time())
             events.put(item)
@@ -129,11 +134,17 @@ class ConsoleApp:
                 flush=True,
             )
         except Exception as exc:  # noqa: BLE001 - surface the failure to the page
-            print(f"[console] turn failed {type(exc).__name__}: {exc}", flush=True)
-            events.put({"type": "error", "code": type(exc).__name__, "message": f"{type(exc).__name__}: {exc}"})
+            if getattr(self.runtime, "persist_traces", True):
+                message = f"{type(exc).__name__}: {exc}"
+                print(f"[console] turn failed {message}", flush=True)
+            else:
+                message = "体验请求未完成，请稍后重试。"
+            events.put({"type": "error", "code": type(exc).__name__, "message": message})
         finally:
-            events.put(None)
             session.busy = False
+            if on_done is not None:
+                on_done()
+            events.put(None)
 
     def release(self, request_id: str) -> None:
         self.queues.pop(request_id, None)
@@ -198,8 +209,12 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/api/reset":
             self.app.runtime.reset(session_id)
             return self._send_json(HTTPStatus.OK, {"ok": True})
+        thinking_enabled = payload.get("thinking_enabled", False)
+        if type(thinking_enabled) is not bool:
+            return self._send_json(HTTPStatus.BAD_REQUEST, {"error": "thinking_enabled 必须为布尔值"})
         if path == "/api/chat":
-            return self._start(Turn(session_id=session_id, text=str(payload.get("text") or "")))
+            return self._start(Turn(session_id=session_id, text=str(payload.get("text") or ""),
+                                    thinking_enabled=thinking_enabled))
         if path == "/api/answer":
             answers = payload.get("answers") or {}
             if not isinstance(answers, dict):
@@ -210,6 +225,7 @@ class Handler(BaseHTTPRequestHandler):
                     ask_id=str(payload.get("ask_id") or ""),
                     answers=answers,
                     text=str(payload.get("text") or ""),
+                    thinking_enabled=thinking_enabled,
                 )
             )
         if path == "/api/memory":
@@ -223,6 +239,7 @@ class Handler(BaseHTTPRequestHandler):
             return self._send_json(HTTPStatus.CONFLICT, {"error": "正在处理上一条消息，稍后再删除"})
         turn = Turn(
             session_id=session_id,
+            thinking_enabled=payload.get("thinking_enabled", False),
             ui_action={
                 "action": action,
                 "key": payload.get("key"),
@@ -271,7 +288,7 @@ class Handler(BaseHTTPRequestHandler):
         self.send_response(HTTPStatus.OK)
         self.send_header("Content-Type", "text/event-stream; charset=utf-8")
         self.send_header("Cache-Control", "no-cache")
-        self.send_header("Connection", "keep-alive")
+        self.send_header("Connection", "close")
         self.send_header("X-Accel-Buffering", "no")
         self.end_headers()
         try:

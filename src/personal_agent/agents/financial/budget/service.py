@@ -296,6 +296,15 @@ async def _run_f3(ctx: ExecutionContext, usages: list[Usage], evidence: list[str
         else:
             extraction = await _extract(ctx, state, goal, usages, has_ledger=has_ledger, financial=financial)
             mode = "llm"
+        user_inputs = request.constraints.get("budget_user_inputs")
+        if isinstance(user_inputs, dict):
+            supplied = {key: value for key, value in user_inputs.items()
+                        if key in {"fixed_total", "savings_amount", "savings_percent"} and value is not None}
+            if "savings_amount" in supplied:
+                supplied["savings_percent"] = None
+            elif "savings_percent" in supplied:
+                supplied["savings_amount"] = None
+            extraction = ExtractionResult.model_validate(extraction.model_dump() | supplied)
         _emit(
             ctx,
             EventType.INTENT_PARSED,

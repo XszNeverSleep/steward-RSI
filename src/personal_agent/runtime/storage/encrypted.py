@@ -170,13 +170,23 @@ class EncryptedJsonStore:
         return version
 
     def delete_all(
-        self, owner: str, expected_generation: int, *, kinds: Iterable[str] | None = None
+        self, owner: str, expected_generation: int, *, kinds: Iterable[str] | None = None,
+        expected_record: tuple[str, str, int] | None = None,
     ) -> None:
-        """Delete an owner's rows; when `kinds` is given only those kinds are removed."""
+        """Check generation and optional record version, then delete selected kinds atomically."""
         with self._connection() as db:
             current = self._generation(db, owner)
             if current != expected_generation:
                 raise StoreError("删除请求已失效")
+            if expected_record is not None:
+                kind, record_id, expected_version = expected_record
+                row = db.execute(
+                    "SELECT version FROM records WHERE owner = ? AND kind = ? AND id = ?",
+                    (owner, kind, record_id),
+                ).fetchone()
+                version = row[0] if row else 0
+                if version != expected_version:
+                    raise StoreError("记录在删除预览后已更新，请重新查看并确认删除")
             selected = list(kinds) if kinds is not None else None
             if selected is None:
                 db.execute("DELETE FROM records WHERE owner = ?", (owner,))

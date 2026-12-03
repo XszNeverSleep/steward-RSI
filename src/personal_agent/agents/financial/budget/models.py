@@ -57,9 +57,11 @@ class BudgetInputs(BaseModel):
     income: float | None = Field(default=None, gt=0)
     income_irregular: bool = False
     fixed_items: list[FixedItem] = Field(default_factory=list)
+    fixed_total: float | None = Field(default=None, ge=0, allow_inf_nan=False)
     savings_amount: float | None = Field(default=None, ge=0)
     savings_percent: float | None = Field(default=None, ge=0, le=100)
     method: Method = Method.RULE
+    history_complete: bool = False
     category_overrides: dict[str, float] = Field(default_factory=dict)  # history mode, e.g. rent going up
     investment_amount: float | None = Field(default=None, gt=0)
 
@@ -129,12 +131,14 @@ class ExtractionResult(BaseModel):
     intent: Intent = Intent.OTHER
     income: float | None = None
     income_irregular: bool = False
+    fixed_total: float | None = Field(default=None, ge=0, allow_inf_nan=False)
     fixed_items: list[FixedItem] = Field(default_factory=list)
     remove_fixed: list[str] = Field(default_factory=list)
     savings_amount: float | None = None
     savings_percent: float | None = None
     method: Method | None = None
     use_history: bool = False
+    history_complete: bool | None = None
     category_overrides: dict[str, float] = Field(default_factory=dict)
     investment_amount: float | None = None
     safety_flags: list[str] = Field(default_factory=list)

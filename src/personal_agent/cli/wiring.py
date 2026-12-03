@@ -51,6 +51,23 @@ def ensure_api_key() -> str | None:
     return key
 
 
+def _load_provider_keys(names: set[str]) -> None:
+    """Load the given provider key vars from repo .env into os.environ (never override).
+
+    Each model provider may use a distinct key (e.g. hy4-flash). Without this, an
+    env-only key that lives in .env but not in the process would be treated as missing
+    and silently fall back to TOKENLINK_API_KEY, which is not authorized for that model.
+    """
+    missing = [n for n in names if n and not os.environ.get(n)]
+    if not missing or not (REPO_ROOT / ".env").exists():
+        return
+    values = dotenv_values(REPO_ROOT / ".env")
+    for name in missing:
+        value = values.get(name)
+        if value:
+            os.environ.setdefault(name, value)
+
+
 def build_models(*, models_path: Path = ROLES_PATH, media: InMemoryMediaStore | None = None):
     """Role-routed client: steward -> hy4, sub_agent -> hy4-flash.
 
@@ -59,6 +76,7 @@ def build_models(*, models_path: Path = ROLES_PATH, media: InMemoryMediaStore | 
     """
     ensure_api_key()
     providers, roles = load_model_roles(str(models_path))
+    _load_provider_keys({p.api_key_env for p in providers.values()})
     flash = providers.get("tokenlink_hy4_flash")
     if flash is not None and not os.getenv(flash.api_key_env):
         providers["tokenlink_hy4_flash"] = flash.model_copy(update={"api_key_env": FALLBACK_KEY_ENV})

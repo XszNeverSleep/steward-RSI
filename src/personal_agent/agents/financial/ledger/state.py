@@ -339,7 +339,15 @@ def decide_turn(
     extraction: ExtractionResult,
     new_media: list[MediaDraft],
     today: date,
+    *, write_allowed: bool = True,
 ) -> TurnOutcome:
+    if not write_allowed:
+        safe = extraction.model_copy(update={"entries": [], "fill_pending": [], "media_reply": None,
+                                             "action_reply": None, "modify": None, "undo": False})
+        outcome = decide_turn(ledger, LedgerState(), safe, [], today)
+        outcome.state = state.model_copy(deep=True)
+        outcome.notes.append("本次仅查询或为预算提供参考，补充的支出说明未入账；记账需另行明确提出。")
+        return outcome
     outcome = TurnOutcome(
         ledger=ledger.model_copy(deep=True),
         state=state.model_copy(deep=True),

@@ -108,7 +108,7 @@ async def test_confirmation_bound_and_single_use(context):
 async def test_stale_confirmation_after_delete(context):
     draft = await manage_health_profile(context, ProfileRequest(patch=ProfilePatch(weight_kg=80)))
     token = draft.data["confirmation_id"]
-    context.store.delete_all(context.owner, context.generation())
+    context.store.delete_all(context.owner, context.generation(), context.profile()[1])
     context.accepted_confirmations = frozenset({token})
     result = await manage_health_profile(
         context, ProfileRequest(operation="commit", confirmation_id=token)
@@ -122,6 +122,73 @@ def test_wrong_key_and_version_conflict(context):
     context.store.save_profile(context.owner, {"weight_kg": 80}, 0, 0)
     with pytest.raises(HealthError):
         context.store.save_profile(context.owner, {"weight_kg": 70}, 0, 0)
+
+
+@pytest.mark.parametrize("backend", ["sqlite", "memory"])
+async def test_delete_preview_cannot_remove_concurrent_new_profile(context, key, backend):
+    if backend == "memory":
+        from personal_agent.evaluation.testbench.adapters import MemoryHealthStore
+
+        context.store = MemoryHealthStore()
+    await save(context, {"weight_kg": 80})
+    deletion = await manage_health_profile(context, ProfileRequest(operation="delete"))
+    token = deletion.data["confirmation_id"]
+    assert deletion.data["previous_version"] == 1
+    store = SQLiteHealthStore(context.store.path, key) if backend == "sqlite" else context.store
+    other = HealthContext(context.owner, "other-session", store=store)
+    assert (await save(other, {"weight_kg": 79})).data["version"] == 2
+    context.accepted_confirmations = frozenset({token})
+    rejected = await manage_health_profile(context, ProfileRequest(operation="delete", confirmation_id=token))
+    assert rejected.status == "fail" and "预览后已更新" in rejected.explanation
+    assert context.profile()[0]["weight_kg"] == 79 and context.profile()[1] == 2
+    assert context.generation() == 0
+    updated = await manage_health_profile(context, ProfileRequest(operation="delete"))
+    token = updated.data["confirmation_id"]
+    context.accepted_confirmations = frozenset({token})
+    assert (await manage_health_profile(context, ProfileRequest(operation="delete", confirmation_id=token))).data["deleted"]
+    assert context.profile() == ({}, 0) and context.generation() == 1
+
+
+async def test_delete_snapshot_generation_precedes_profile_read(context, monkeypatch):
+    await save(context, {"weight_kg": 80})
+    original = context.profile
+
+    def delete_and_recreate():
+        context.store.delete_all(context.owner, 0, 1)
+        context.store.save_profile(context.owner, {"weight_kg": 75}, 0, 1)
+        return original()
+
+    monkeypatch.setattr(context, "profile", delete_and_recreate)
+    preview = await manage_health_profile(context, ProfileRequest(operation="delete"))
+    monkeypatch.setattr(context, "profile", original)
+    token = preview.data["confirmation_id"]
+    context.accepted_confirmations = frozenset({token})
+    rejected = await manage_health_profile(context, ProfileRequest(operation="delete", confirmation_id=token))
+    assert rejected.status == "fail"
+    assert context.profile()[0]["weight_kg"] == 75 and context.generation() == 1
+
+
+async def test_health_confirmed_delete_preserves_steward_memory(context):
+    from personal_agent.agents.steward.memory import EncryptedMemoryStore
+    from personal_agent.agents.steward.models import MemoryFact
+
+    memory = EncryptedMemoryStore(context.store, owner=context.owner)
+    memory.remember([MemoryFact(key="monthly_income", value=20000)])
+    before = context.store.read(context.owner, "memory")
+    context.store.save_profile("synthetic-other", {"weight_kg": 60}, 0, 0)
+    await save(context, {"weight_kg": 80})
+    preview = await manage_health_profile(context, ProfileRequest(operation="delete"))
+    token = preview.data["confirmation_id"]
+    context.accepted_confirmations = frozenset({token})
+    assert (await manage_health_profile(context, ProfileRequest(operation="delete", confirmation_id=token))).data["deleted"]
+    assert context.store.read(context.owner, "memory") == before
+    assert context.store.read_profile("synthetic-other") == ({"weight_kg": 60}, 1)
+    assert context.profile() == ({}, 0) and context.generation() == 1
+    memory.remember([MemoryFact(key="monthly_expense", value=8000)])
+    assert set(memory.load().facts) == {"monthly_income", "monthly_expense"}
+    with context.store._connection() as db:
+        assert db.execute("SELECT COUNT(*) FROM records WHERE owner = ? AND kind IN (?, ?)",
+                          (context.owner, "profile", "history")).fetchone()[0] == 0
 
 
 async def test_body_metrics(context):
@@ -260,9 +327,16 @@ async def test_diet_estimate_and_constraints(context):
     assert result.data["plan"]["total_kcal"] >= 1200
 
 
-async def test_diet_missing_and_no_compensation(context):
-    result = await manage_diet(context, DietRequest(mode="plan", target_kcal=1918))
-    assert result.status == "need_info"
+async def test_diet_plan_asks_goal_then_no_compensation(context):
+    # Planning no longer demands an opaque target_kcal; it asks the user's goal instead.
+    ask = await manage_diet(context, DietRequest(mode="plan"))
+    assert ask.status == "need_info" and "goal" in ask.data["missing_fields"]
+    assert "target_kcal" not in ask.data.get("missing_fields", [])
+    # Given a goal and no body facts, it derives a population-estimate target and returns a plan.
+    planned = await manage_diet(context, DietRequest(mode="plan", goal="maintain"))
+    assert planned.status == "success" and planned.data["plan"]["total_kcal"] >= 1200
+    assert planned.data["target_basis"]["method"] == "estimate"
+    # Over-eating is still never compensated with a sub-floor plan.
     result = await manage_diet(
         context,
         DietRequest(
@@ -274,6 +348,21 @@ async def test_diet_missing_and_no_compensation(context):
         ),
     )
     assert result.data["remaining_kcal"] < 0 and "plan" not in result.data
+
+
+async def test_diet_plan_derives_target_from_profile_and_allergy_optional(context):
+    # Full body facts -> precise target (TDEE + goal delta); allergies may be omitted entirely.
+    result = await manage_diet(
+        context,
+        DietRequest(mode="plan", goal="fat_loss", height_cm=175, weight_kg=80, age=28,
+                    sex="male", activity="light"),
+    )
+    assert result.status == "success"
+    assert result.data["target_basis"]["method"] == "personal"
+    assert result.data["target_kcal"] == round(
+        (10 * 80 + 6.25 * 175 - 5 * 28 + 5) * 1.375 - 500
+    )
+    assert "如对某些食物过敏" in result.explanation
 
 
 async def test_exercise_constraints_and_redirection(context):

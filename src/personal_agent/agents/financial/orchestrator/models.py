@@ -43,9 +43,16 @@ class TodoStatus(StrEnum):
     SKIPPED = "skipped"
 
 
+class BudgetTaskInputs(BaseModel):
+    fixed_total: float | None = Field(default=None, ge=0, allow_inf_nan=False)
+    savings_amount: float | None = Field(default=None, ge=0, allow_inf_nan=False)
+    savings_percent: float | None = Field(default=None, ge=0, le=100, allow_inf_nan=False)
+
+
 class TodoDraft(BaseModel):
     capability: str
     goal: str = Field(min_length=1)
+    ledger_access: Literal["read_only", "write"] = "read_only"
     core: bool = False  # directly answers the user's question; unresolved need_info here blocks the run
 
     @field_validator("capability", mode="before")
@@ -66,6 +73,8 @@ class PlanDecision(BaseModel):
     questions: list[str] = Field(default_factory=list)  # clarify: everything to ask, at once
     question_fields: list[str | None] = Field(default_factory=list)  # aligned with questions
     profile: dict[str, Any] = Field(default_factory=dict)  # financial numbers the user already gave
+    budget_inputs: BudgetTaskInputs = Field(default_factory=BudgetTaskInputs)
+    resume_answers: dict[int, str] = Field(default_factory=dict)  # unfinished todo id -> relevant answer only
     missing_fields: list[str] = Field(default_factory=list)  # clarify: PROFILE_FIELDS keys still missing
 
     @model_validator(mode="after")
@@ -88,7 +97,8 @@ class PlanDecision(BaseModel):
         self.profile = clean_profile(self.profile)
         self.missing_fields = [f for f in dict.fromkeys(self.missing_fields) if f in PROFILE_FIELDS]
         self.question_fields = [
-            f if f in PROFILE_FIELDS else None for f in self.question_fields
+            f if f in (*PROFILE_FIELDS, "budget_fixed_total", "budget_savings_amount", "budget_savings_percent")
+            else None for f in self.question_fields
         ]
         if self.mode != "clarify":
             self.missing_fields = []
@@ -142,6 +152,8 @@ class OrchestratorState(BaseModel):
     context: dict[str, Any] = Field(default_factory=dict)  # constraint blackboard shared by capabilities
     pending_request: str | None = None  # original question waiting for the user's answers
     clarify_rounds: int = 0
+    question_routes: dict[str, dict[str, Any]] = Field(default_factory=dict)
+    pending_steps: list[StepRecord] = Field(default_factory=list)
 
     @property
     def blocked(self) -> Todo | None:

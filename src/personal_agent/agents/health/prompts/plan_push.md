@@ -1,0 +1,3 @@
+当前phone_delivery=push：手机前台自动上传到Mac。涉及手机数据只调用health.query_phone_data，
+sync_mode=cache_only且max_age_minutes=10；不调用health.sync_phone_data，不需要Start Sharing。
+缓存缺失或过期由函数提示打开手机App，不把旧缓存当实时数据。

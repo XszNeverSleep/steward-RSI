@@ -71,25 +71,41 @@ uv run agent --help
 常用命令：
 
 ```bash
-# Steward 可视化工作台
+# Steward 可视化控制台（端口 8766）
 uv run agent console --port 8766 --open
+
+# RSI 测试台（端口 8765）
+uv run agent testbench --port 8765
 
 # 一次性跑某个 Agent
 uv run agent run steward "我有 20 万闲钱怎么理财"
 uv run agent run financial "帮我做个财务健康诊断"
 uv run agent run health "算一下我的 BMI，身高 175 体重 80"
 
-# 金融独立测试台（旧版，端口 8765）
-uv run python -m personal_agent.agents.financial.devtools.server --port 8765 --open
-
-# 健康测试台聊天
-uv run --env-file .env python -m personal_agent.evaluation.testbench serve --port 8767
-
 # 健康 CLI
 uv run python -m personal_agent.agents.health --help
 ```
 
-> 端口 8765 很容易冲突；健康 testbench 和金融 devtools 同时开时请换端口。  
+### 重启测试台与控制台
+
+两个服务只绑定 `127.0.0.1`，日志写到 `artifacts/logs/`。重启前先停掉占用端口的旧进程，并务必**在项目根目录**执行（否则找不到 `artifacts/logs`）：
+
+```bash
+cd /Users/finhe/大内总管/steward-RSI
+mkdir -p artifacts/logs
+
+# 重启 RSI 测试台（8765）
+kill $(lsof -t -iTCP:8765 -sTCP:LISTEN) 2>/dev/null
+nohup .venv/bin/agent testbench --port 8765 > artifacts/logs/testbench.log 2>&1 &
+
+# 重启 Steward 控制台（8766）
+kill $(lsof -t -iTCP:8766 -sTCP:LISTEN) 2>/dev/null
+nohup .venv/bin/agent console --port 8766 > artifacts/logs/console.log 2>&1 &
+```
+
+启动后可用 `curl -s http://127.0.0.1:8765/api/status` 查看测试台状态（含 HY4 Verifier / Optimizer 是否就绪）。
+
+> 端口 8765 很容易冲突；与其他本地服务同时开时请换端口。  
 > 控制台必须**单进程长跑**：健康的续跑令牌保存在进程内存里，重启后未答问题需要重新发起。
 
 ---
@@ -112,6 +128,71 @@ uv run python -m personal_agent.agents.health --help
 - **并发行为**：一轮对话进行中可以打开记忆查看；删除/清除会等到本轮结束后再执行。
 
 控制台健康数据只对 loopback 请求返回值；非本机访问不返回健康数值。
+
+---
+
+## 3.5 RSI 测试台
+
+启动：`uv run agent testbench --port 8765` → <http://127.0.0.1:8765/>
+
+RSI 自迭代闭环的操作界面。可以指定代码版本把 Steward 对评测数据集跑端到端（每个样本用隔离的档案和记忆），HY4 Verifier 逐样本判分（追问通过 / 回答通过 / 失败 / 待定 / 待补充，待补充时可补充信息再续跑），再把只含训练集和用户样本的总结交给 HY4 Optimizer，在隔离的 git worktree 里生成改动、经守卫与回归测试和 Gate 后，由弹窗选择实验更新 / 正式更新 / 保持 / 丢弃。顶部按钮还提供数据审计（缺图修复、同族标记、验收权限、审计清单与数据版本冻结）、闭环流程图、用户对话分组、版本中心与回滚、记忆与健康档案的查看和校准。
+
+352 条独立验收集按用例标 `acceptance_only`，不会进入 Verifier 证据、RSI 任务包或 Optimizer；验收运行只允许使用已冻结的数据版本（当前为 `cases_v4`）。真实 HY4 调用需在 `.env` 配好 `TOKENLINK_API_KEY` 后才可用。首次启动会把当前工作区存成基线版本 `v0`（写入 git ref `refs/rsi/versions/v0`），建议代码整理好后再第一次启动。详见 [`docs/plans/Verifier与Optimizer闭环实施计划.md`](docs/plans/Verifier与Optimizer闭环实施计划.md)。
+
+运行列表按来源分成「训练评测」和「Optimizer 回归」两组：Optimizer 自己发起的定向回归、完整训练回归不会混进人工训练评测。这个标记落在运行清单的 `origin` 字段（`manual` / `optimizer`），历史运行按标签前缀 `t-xxxx` 回填识别。
+
+### 局域网共享入口与邀请码
+
+两个 HTTPS 入口，均只放行私有网段 `10.2.0.0/16`。自签证书首次生成后持久化在 `artifacts/` 下（私钥 `0600`，有效期 10 年），重启复用同一张证书——同事在浏览器信任一次后长期有效，不必每次重启重新信任。只有证书临近过期或本机 IP 变化时才会重新生成。
+
+| 入口 | 地址 | 未登录 / 普通成员 | 管理员登录后 |
+|---|---|---|---|
+| 共享测试台 | <https://10.2.39.106:8885/> | 脱敏训练评测，可发起/取消，结果经投影 | 与本机测试台功能完全一致 |
+| 个人控制台 | <https://10.2.39.106:8886/> | 需登录才能使用 | 与普通账号相同（账号、健康档案、记忆各自独立） |
+
+**两个入口各用一个统一邀请码，互不通用**：
+
+| 用途 | 邀请码 | 注册后的角色 |
+|---|---|---|
+| 共享测试台（`8885`） | `j3h0ideqxtQg9QkwnTzbo4Jnmz7ZWLyTJeM3ySSJ9r4` | 管理员：登录即全功能；不注册只能看普通成员的脱敏内容 |
+| 个人控制台（`8886`） | `uJL7seZn-MNG7NgCNmeiIgIiXve5JnL8ElSDb9w1e18` | 普通用户：各人账号、健康档案、记忆独立 |
+
+两个码都可重复使用、注册人数不限。拿测试台码去控制台注册、或反过来，都会被拒绝。注册时自定用户名和密码，密码只存 scrypt 哈希，邀请码只存 SHA-256 摘要。管理命令：
+
+```bash
+cd /Users/finhe/大内总管/steward-RSI
+
+# 更换测试台统一码（旧码立即失效，已注册账号不受影响）
+uv run python -m personal_agent.cli.account_console invite --shared --admin
+
+# 更换控制台统一码
+uv run python -m personal_agent.cli.account_console invite --console
+
+# 把某个既有邀请码登记为测试台 / 控制台统一码（码字符串不变）
+uv run python -m personal_agent.cli.account_console invite --shared --admin --token <CODE>
+uv run python -m personal_agent.cli.account_console invite --console --token <CODE>
+
+# 停用统一码
+uv run python -m personal_agent.cli.account_console invite --revoke-shared
+uv run python -m personal_agent.cli.account_console invite --revoke-console
+
+# 单独提升 / 撤销某个已注册账号的管理员权限
+uv run python -m personal_agent.cli.account_console set-admin <用户名>
+uv run python -m personal_agent.cli.account_console set-admin <用户名> --revoke
+```
+
+启动共享测试台：
+
+```bash
+kill $(lsof -t -iTCP:8885 -sTCP:LISTEN) 2>/dev/null
+nohup .venv/bin/python -m personal_agent.cli.lan_viewer \
+  --host 10.2.39.106 --subnet 10.2.0.0/16 --port 8885 --backend-port 8765 \
+  --enable-runs --run <可查看的本机运行ID> > artifacts/lan-viewer/serve.log 2>&1 &
+```
+
+> ⚠️ 本文件受 git 跟踪。把上面两个邀请码提交并 push，等于把「注册即成管理员」的测试台入口和普通用户注册入口一起公开。若不需要随代码分发，请改用本地未跟踪文件保存，或提交前用 `git update-index --skip-worktree README.md` 抑制本文件的差异。
+
+> 放行的是**来源网段**，不是 Wi‑Fi 名称。设备仍打不开时，多数是无线 AP 客户端隔离、公司路由或防火墙拦截，需要先用 `telnet 10.2.39.106 8885` 确认能否建立连接。
 
 ---
 

@@ -18,6 +18,9 @@ FIELD_LABELS = {
     "liquid_savings": "可动用存款",
     "total_assets": "总资产",
     "total_debt": "总负债",
+    "budget_fixed_total": "每月固定支出总额",
+    "budget_savings_amount": "本次预算储蓄目标金额",
+    "budget_savings_percent": "本次预算储蓄目标比例",
 }
 
 # Capabilities report missing values with their own Chinese wording; map it back to the slot
@@ -50,6 +53,7 @@ class QuestionSpec(BaseModel):
     field: str | None = None  # profile / capability field the answer fills, when known
     options: list[QuestionOption] = Field(default_factory=list)
     unit: str | None = None
+    todo_id: int | None = None
 
 
 def label_to_field(label: str) -> str | None:

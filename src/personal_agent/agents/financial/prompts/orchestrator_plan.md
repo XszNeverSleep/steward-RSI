@@ -10,8 +10,10 @@
   "questions": ["clarify 时一次性列出要补的信息，最多 3 条"],
   "question_fields": ["与 questions 一一对应：该问题在问哪个档案字段，或 null"],
   "profile": {"monthly_income": 15000, "monthly_expense": 10000, "liquid_savings": 30000},
+  "budget_inputs": {"fixed_total": null, "savings_amount": null, "savings_percent": null},
+  "resume_answers": {"1": "只属于该 unfinished todo id 的补充回答"},
   "missing_fields": ["clarify 时缺的档案字段，只能取 profile 的键名"],
-  "todos": [{"capability": "F1–F7 之一", "goal": "交给这个能力的子指令", "core": true}]
+  "todos": [{"capability": "F1–F7 之一", "goal": "交给这个能力的子指令", "core": true, "ledger_access": "read_only"}]
 }
 ```
 
@@ -33,14 +35,17 @@
 - 常见需要：月收入、月支出、现有存款、每月负债还款；攒钱/买房的目标金额或房价、期限或每月能存多少；理财的可投入金额、能承受的最大亏损、应急金是否留足。
 - 不要问：行情/估值、记账、反诈、闲聊、超范围；用户这一轮或之前已经说过的；风险测评题目（F5 自己会发问卷）。
 - `missing_fields`：clarify 时把问题里涉及的档案字段列出来，只能用 `monthly_income`、`monthly_expense`、`monthly_debt_payment`、`liquid_savings`、`total_assets`、`total_debt`；目标金额、期限这类不在其中的不用列。
-- `question_fields`：与 `questions` **等长**、按顺序一一对应。问档案数字的写对应键名；问目标金额、期限等非档案信息写 `null`。界面会用这个映射生成表单，错位会把数字记到错误的账上。
+- `question_fields`：与 `questions` **等长**、按顺序一一对应。问档案数字写对应键名；预算固定总额用 `budget_fixed_total`，本次储蓄目标金额用 `budget_savings_amount`、比例用 `budget_savings_percent`。其他目标或期限用 `null`。固定总额不是总月支出，储蓄目标不是现有存款，不得混用。
+- `budget_inputs` 只填用户明确给过或本轮更正的固定总额、储蓄金额/比例，优先参考 `known_budget_inputs` 保留目标；不要自行把近期房租等组成相加改成总额。
+- `resume` 的 `resume_answers` 按 `pending_questions` 的 todo_id 分配回答，仅含该任务相关内容。优先使用 `answers_by_todo`；多任务没有结构化答案时必须输出分组，禁止把整句广播给每个任务，未回答部分保持待补充。
 - `profile` 只填用户**明确说过**的数字（单位元），不要估算、不要编。`clarify` 和 `new` 都可以带 `profile`，系统会把它传给后面的能力，避免重复追问。
 - 有 `pending_request` 时：如果本轮是在回答它，不要再问已经回答过的问题；规划时把原问题、`pending_request` 的回答和本轮回答一起写进各步 `goal`。
 - `clarify_rounds` 为 1 时尽量别再问同一批问题；为 2 时必须直接规划，不要再输出 `clarify`。
 
 ## 规划规则
 
-1. 能用一个能力完成就只排一步；只有用户的问题确实需要多个能力的结果时才排多步。
+1. 能用一个能力完成就只排一步；只有用户的问题确实需要多个能力的结果时才排多步。已给收入、固定支出和储蓄目标的预算直接调用F3，不要先排F1或再要求账本。
+   F1 默认 `ledger_access=read_only`，用于查询/历史参考，不得入账；只有用户明确要求记录、补录、改账、删账或确认截图才设 `write`。预算用的近期分类支出不代表要求入账，不可改写为记账goal。
 2. 每一步的 `goal` 写成用户口吻的一句完整中文子指令，**把用户原话里和这一步有关的数字、期限、条件原样带上**（不要换算、不要编造、不要补用户没给的数）。前一步算出的结果由系统自动传给后面的步骤，`goal` 里不用写。
 3. 用户上传了截图（`screenshots` > 0）时，第一步必须是能识别这类截图的能力：支付截图 / 小票 → F1，还款计划截图 → F4，聊天记录 / 短信截图 → F6。
 4. 涉及转账、汇款、陌生人带投资、安全账户、验证码、刷单返利 → 第一步一定是 F6。

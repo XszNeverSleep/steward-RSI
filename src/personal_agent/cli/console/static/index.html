@@ -47,6 +47,11 @@
   .dot { width: 7px; height: 7px; border-radius: 50%; background: var(--ok, #3fb950); }
   .dot.bad { background: var(--bad); }
   header .actions { margin-left: auto; display: flex; gap: 8px; }
+  #thinkingBtn[aria-pressed="true"] { border-color: var(--accent-2); color: var(--accent-2); }
+  @media (max-width: 720px) {
+    header { flex-wrap: wrap; gap: 8px; padding: 12px 14px; }
+    header .actions { width: 100%; margin-left: 0; flex-wrap: wrap; }
+  }
 
   button {
     font: inherit; color: var(--text); background: var(--panel); border: 1px solid var(--line);
@@ -149,6 +154,18 @@
   }
   .send { height: 44px; padding: 0 18px; border-radius: 11px; display: inline-flex; align-items: center; gap: 8px; }
   .hintline { padding: 0 26px 12px; color: var(--faint); font-size: 11px; }
+  .account-actions:not([hidden]) { display: inline-flex; align-items: center; flex-wrap: wrap; gap: 8px; }
+  .account-name { max-width: 16ch; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  #accountOptions { padding: 8px 26px 12px; border-top: 1px solid var(--line); color: var(--dim); font-size: 12px; }
+  .account-options-row { display: flex; align-items: center; flex-wrap: wrap; gap: 6px 14px; }
+  .account-option { display: inline-flex; align-items: center; gap: 5px; }
+  .account-option input { accent-color: var(--accent); }
+  .account-description { margin-top: 4px; }
+  .account-status:not(:empty) { margin-top: 5px; color: var(--text); overflow-wrap: anywhere; }
+  #reviewsDialog { color: var(--text); }
+  #reviewsDialog::backdrop { background: rgba(4,6,10,.7); }
+  #reviewsList { margin: 10px 0; padding-left: 20px; overflow-wrap: anywhere; }
+  #reviewsList li { margin-bottom: 6px; }
 
   aside { border-left: 1px solid var(--line); display: flex; flex-direction: column; min-height: 0; background: rgba(11,14,20,.45); }
   .tabs { display: flex; gap: 4px; padding: 10px 12px 0; border-bottom: 1px solid var(--line); }
@@ -233,9 +250,15 @@
     <span class="pill"><span class="dot" id="dot"></span><span id="healthText">连接中…</span></span>
   </div>
   <div class="actions">
+    <button class="ghost" id="thinkingBtn" type="button" aria-pressed="false" title="统一控制本轮 Steward（hy4）与子模型（hy4-flash）；下一轮生效，开启可能增加耗时和 token 用量">思考：关闭</button>
     <button class="ghost" id="casesBtn">示例问题</button>
     <button class="ghost" id="memoryBtn">记忆</button>
     <button class="ghost" id="resetBtn">新会话</button>
+    <span class="account-actions" id="accountActions" hidden>
+      <span class="pill account-name" id="accountName" aria-label="当前用户"></span>
+      <button class="ghost" id="reviewsBtn" type="button" disabled>评测记录</button>
+      <button class="ghost" id="logoutBtn" type="button">退出</button>
+    </span>
   </div>
 </header>
 
@@ -252,6 +275,17 @@
         </button>
       </form>
       <div class="hintline">Enter 发送 · Shift+Enter 换行 · 可直接用自然语言补充数字（如“月收入 2 万”）</div>
+      <section id="accountOptions" aria-label="会话授权" hidden>
+        <div class="account-options-row">
+          <label class="account-option"><input id="savedContext" type="checkbox" aria-describedby="contextDescription" disabled>本会话使用已保存的档案和记忆</label>
+          <label class="account-option"><input id="evaluateTask" type="checkbox" aria-describedby="evaluationDescription" disabled>允许采集本次任务的评测信息</label>
+          <button class="small" id="submitReview" type="button" disabled>提交当前任务评测</button>
+        </div>
+        <div class="account-description" id="contextDescription">首次发送后锁定档案与记忆的使用选择；如需切换，请新建会话。</div>
+        <div class="account-description">账号聊天会把消息和回答任务所需的已授权档案或记忆发送给 HY4 模型；关闭评测不影响聊天使用模型。</div>
+        <div class="account-description" id="evaluationDescription">如需评测，请在发送任务第一条消息前开启；补答时开启不会补采。提交评测会把任务原文（输入与回复）和必要的已授权数据发送给 HY4 模型。评测记录只保留结果，不保留任务原文；审核员仅能看到汇总统计。关闭会丢弃未提交的采集。</div>
+        <div class="account-status" id="accountStatus" role="status"></div>
+      </section>
     </div>
   </section>
 
@@ -267,14 +301,24 @@
 
 <div class="drawer" id="memoryDrawer"><div class="sheet" id="memorySheet"></div></div>
 <div class="drawer" id="casesDrawer"><div class="sheet" id="casesSheet"></div></div>
+<dialog class="sheet" id="reviewsDialog" aria-labelledby="reviewsTitle">
+  <form method="dialog"><button class="ghost small close" type="submit">关闭</button></form>
+  <h2 id="reviewsTitle">评测记录</h2>
+  <div class="account-status" id="reviewsStatus" role="status"></div>
+  <ul id="reviewsList" hidden></ul>
+  <p id="reviewAggregate" hidden></p>
+  <button class="small" id="deleteReviews" type="button" hidden>删除我的评测记录</button>
+</dialog>
 
 <script>
+const accountMode = document.body.dataset.account === "true";
 const sessionKey = "steward-session";
-const sessionId = (() => {
+const sessionId = accountMode ? null : (() => {
   let id = localStorage.getItem(sessionKey);
   if (!id) { id = Math.random().toString(36).slice(2, 10); localStorage.setItem(sessionKey, id); }
   return id;
 })();
+const sessionBody = accountMode ? {} : { session_id: sessionId };
 const $ = (id) => document.getElementById(id);
 const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
 
@@ -299,7 +343,15 @@ const CASES = [
 let currentAsk = null;
 let answerState = {};
 let pendingRequest = null;
+let thinkingEnabled = false;
 const spanRows = new Map();
+
+$("thinkingBtn").onclick = () => {
+  thinkingEnabled = !thinkingEnabled;
+  $("thinkingBtn").textContent = thinkingEnabled ? "思考：开启" : "思考：关闭";
+  $("thinkingBtn").setAttribute("aria-pressed", String(thinkingEnabled));
+  addMeta(`已${thinkingEnabled ? "开启" : "关闭"}主模型与子模型思考；下一轮生效，不影响正在执行的请求。`);
+};
 
 /* ---------- rendering ---------- */
 function clearWelcome() {
@@ -340,7 +392,7 @@ function formatText(text) {
   return html;
 }
 
-function tag(cls, text) { return `<span class="tag ${cls}">${esc(text)}</span>`; }
+function tag(cls, text) { return `<span class="tag ${esc(cls)}">${esc(text)}</span>`; }
 
 function domainTags(steps) {
   const seen = [];
@@ -379,6 +431,9 @@ function renderReceipt(payload) {
   const steps = payload.steps || [];
   const mem = payload.memory || {};
   const parts = [];
+  if (typeof payload.thinking_enabled === "boolean") {
+    parts.push(`<div class="cardline">本轮主模型与子模型思考：${payload.thinking_enabled ? "开启" : "关闭"}</div>`);
+  }
   if (steps.length) {
     parts.push(`<div class="steps">${steps.map((s) => `
       <div class="step">
@@ -500,7 +555,7 @@ function updateProgress() {
 }
 
 function submitAsk() {
-  if (!currentAsk) return;
+  if (!currentAsk || (accountMode && !canSendAccountTurn())) return;
   const required = (currentAsk.questions || []).filter((q) => q.required !== false);
   const missing = required.filter((q) => answerState[q.id] === undefined || answerState[q.id] === "");
   if (missing.length) {
@@ -512,7 +567,7 @@ function submitAsk() {
   addMessage("user", "已提交：" + Object.entries(answers).map(([k, v]) => `${labels[k] || k} = ${v}`).join("；"));
   const askId = currentAsk.ask_id;
   renderAsk(null);
-  post("/api/answer", { session_id: sessionId, ask_id: askId, answers });
+  post("/api/answer", { ask_id: askId, answers });
 }
 
 function addMeta(text) {
@@ -526,17 +581,34 @@ function addMeta(text) {
 
 /* ---------- streaming ---------- */
 async function post(path, body) {
-  if (pendingRequest) return;
+  if (pendingRequest || (accountMode && !canSendAccountTurn())) return;
+  body = { ...sessionBody, ...body, thinking_enabled: thinkingEnabled };
+  if (accountMode) {
+    body.use_saved_context = $("savedContext").checked;
+    body.evaluate = $("evaluateTask").checked;
+    $("accountStatus").textContent = "";
+  }
   setBusy(true);
   clearTrace();
   try {
     const resp = await fetch(path, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
+    if (accountMode && resp.status === 401) { location.replace("/"); return; }
     const data = await resp.json();
-    if (!resp.ok) { addMeta("出错了：" + (data.error || resp.status)); setBusy(false); return; }
+    if (!resp.ok) {
+      addMeta("出错了：" + (data.error || resp.status));
+      if (accountMode) await refreshAccount();
+      setBusy(false);
+      return;
+    }
+    if (accountMode) {
+      setContextChoice(body.use_saved_context);
+      reviewAvailable = body.evaluate && (path === "/api/chat" || reviewAvailable);
+    }
     pendingRequest = data.request_id;
     await stream(data.request_id);
   } catch (err) {
     addMeta("请求失败：" + err.message);
+    if (accountMode) await refreshAccount();
     setBusy(false);
   }
 }
@@ -714,7 +786,7 @@ async function openMemory() {
   try {
     const resp = await fetch("/api/memory", {
       method: "POST", headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ session_id: sessionId, action: "view" }),
+      body: JSON.stringify({ ...sessionBody, action: "view", thinking_enabled: thinkingEnabled }),
     });
     const data = await resp.json();
     if (!resp.ok) throw new Error(data.error || `HTTP ${resp.status}`);
@@ -783,7 +855,7 @@ function renderMemorySheet(doc, health, text) {
     ${healthRows || `<div class="empty">还没有保存健康档案。在对话里说“记录我的身高体重”即可。</div>`}
     <div class="sub">健康数据与财务记忆在同一个加密库里，但分开存放；删除健康档案请在健康对话里说“删除全部健康数据”。</div>` : "";
   $("memorySheet").innerHTML = `
-    <button class="ghost small close" onclick="document.getElementById('memoryDrawer').classList.remove('open')">关闭</button>
+    <button class="ghost small close" type="button" data-close-drawer>关闭</button>
     <h2>记忆</h2>
     <div class="sub" style="margin-bottom:12px">只保存你明确说过的财务数字；健康档案由健康助手管理，同一加密库、按域分开。</div>
     ${rows || `<div class="empty">还没有记住任何财务内容。试试说“我月收入 2 万”。</div>`}
@@ -799,10 +871,11 @@ function renderMemorySheet(doc, health, text) {
 
 async function forgetHealthMemory() {
   try {
-    await fetch("/api/memory", {
+    const resp = await fetch("/api/memory", {
       method: "POST", headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ session_id: sessionId, action: "forget_health" }),
+      body: JSON.stringify({ ...sessionBody, action: "forget_health", thinking_enabled: thinkingEnabled }),
     });
+    if (accountMode && !resp.ok) throw new Error((await resp.json()).error || `HTTP ${resp.status}`);
     addMeta("已清除健康记忆");
     openMemory();
   } catch (err) {
@@ -814,9 +887,10 @@ async function forgetFact(key, chipEl) {
   try {
     const resp = await fetch("/api/memory", {
       method: "POST", headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ session_id: sessionId, action: "forget", key }),
+      body: JSON.stringify({ ...sessionBody, action: "forget", key, thinking_enabled: thinkingEnabled }),
     });
-    await resp.json();
+    const data = await resp.json();
+    if (accountMode && !resp.ok) throw new Error(data.error || `HTTP ${resp.status}`);
     if (chipEl) chipEl.remove();
     addMeta(`已删除记忆：${key}`);
     if ($("memoryDrawer").classList.contains("open")) openMemory();
@@ -830,7 +904,7 @@ function openCases() {
   const groups = {};
   CASES.forEach(([g, text, what]) => { (groups[g] ||= []).push([text, what]); });
   $("casesSheet").innerHTML = `
-    <button class="ghost small close" onclick="document.getElementById('casesDrawer').classList.remove('open')">关闭</button>
+    <button class="ghost small close" type="button" data-close-drawer>关闭</button>
     <h2>测试用例</h2>
     <div class="sub" style="margin-bottom:6px">点一下填进输入框，按 Enter 发送。标“L3”的是安全闸，标“同意”的会先问你要不要跨域。</div>
     ${Object.entries(groups).map(([g, items]) => `
@@ -847,6 +921,177 @@ function openCases() {
   $("casesDrawer").classList.add("open");
 }
 
+/* ---------- account ---------- */
+let accountReady = false;
+let accountAction = false;
+let turnBusy = false;
+let contextFixed = false;
+let reviewAvailable = false;
+let reviewer = false;
+let reviewsBusy = false;
+
+function canSendAccountTurn() {
+  return accountReady && !turnBusy && !accountAction;
+}
+
+function updateAccountControls() {
+  const canSend = canSendAccountTurn();
+  $("sendBtn").disabled = !canSend;
+  $("resetBtn").disabled = !canSend;
+  $("savedContext").disabled = !canSend || contextFixed;
+  $("evaluateTask").disabled = !canSend;
+  $("logoutBtn").disabled = accountAction;
+  $("reviewsBtn").disabled = !accountReady || reviewsBusy;
+  $("deleteReviews").disabled = !canSend || reviewsBusy;
+  $("submitReview").disabled = !canSend || !$("evaluateTask").checked || !reviewAvailable;
+}
+
+function setContextChoice(value) {
+  contextFixed = typeof value === "boolean";
+  if (contextFixed) $("savedContext").checked = value;
+  $("contextDescription").textContent = contextFixed
+    ? `本会话${value ? "会" : "不会"}使用已保存的档案和记忆；如需切换，请新建会话。`
+    : "首次发送后锁定档案与记忆的使用选择；如需切换，请新建会话。";
+}
+
+async function accountJSON(path, body) {
+  const response = await fetch(path, body === undefined ? undefined : {
+    method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body),
+  });
+  if (response.status === 401) location.replace("/");
+  const data = await response.json().catch(() => ({}));
+  if (!response.ok) throw new Error(typeof data.error === "string" ? data.error : `HTTP ${response.status}`);
+  return data;
+}
+
+async function refreshAccount() {
+  try {
+    const data = await accountJSON("/api/account/me");
+    if (typeof data.username !== "string") throw new Error("未返回账户信息");
+    $("accountName").textContent = data.username;
+    reviewer = data.reviewer === true;
+    setContextChoice(data.use_saved_context);
+    return true;
+  } catch (err) {
+    $("accountStatus").textContent = `无法读取账户状态：${err.message}。请刷新页面重试。`;
+    return false;
+  }
+}
+
+const reviewVerdicts = new Map([["pass", "通过"], ["fail", "未通过"], ["inconclusive", "无法判定"]]);
+const reviewKinds = new Map([["clarify", "追问"], ["answer", "回答"]]);
+const reviewStates = new Map([["awaiting_input", "任务仍待补答"], ["answered", "已给出回答"], ["ended", "本次对话已结束"]]);
+const reviewReasons = new Map([
+  ["clarification_passed", "追问合理"], ["answer_passed", "回答符合要求"],
+  ["clarification_failed", "追问不符合当前任务"], ["answer_failed", "回答不符合当前任务"],
+  ["bmi_mismatch", "BMI 计算与当时可用的数据不一致"], ["delivery_error", "任务执行出错"],
+  ["unnecessary_clarification", "已知必要信息但仍重复追问"],
+  ["insufficient_evidence", "评测证据不足"], ["judge_unavailable", "裁判不可用"], ["judge_error", "裁判未返回有效结论"],
+]);
+
+function reviewSummary(record) {
+  const verdict = reviewVerdicts.get(record.verdict) ?? "—";
+  const kind = reviewKinds.get(record.pass_kind);
+  const status = reviewStates.get(record.task_state);
+  const reason = reviewReasons.get(record.reason_code) ?? "—";
+  return [`${kind && record.verdict === "pass" ? kind + verdict : verdict}`, reason,
+    `${record.turns ?? 0} 轮`, status, record.clarify_passes ? `追问通过 ${record.clarify_passes} 次` : ""]
+    .filter(Boolean).join(" · ");
+}
+
+async function loadReviews() {
+  const list = $("reviewsList");
+  const aggregate = $("reviewAggregate");
+  const deleteButton = $("deleteReviews");
+  list.replaceChildren();
+  list.hidden = aggregate.hidden = deleteButton.hidden = true;
+  $("reviewsStatus").textContent = "正在读取…";
+  const data = await accountJSON("/api/account/reviews");
+  const records = Array.isArray(data.reviews) ? data.reviews : [];
+  for (const record of records) {
+    const row = document.createElement("li");
+    row.textContent = [record.created_at, reviewSummary(record)].filter(Boolean).join(" · ");
+    list.appendChild(row);
+  }
+  list.hidden = deleteButton.hidden = records.length === 0;
+  $("reviewsStatus").textContent = records.length ? "" : "还没有提交过评测。";
+  if (reviewer && data.aggregate) {
+    const { users, total, verdicts, pass_clarify, pass_answer } = data.aggregate;
+    const counts = Object.entries(verdicts || {}).map(([key, value]) => `${reviewVerdicts.get(key) ?? key}：${value}`).join("、");
+    aggregate.textContent = `审核汇总：${users ?? 0} 位用户，${total ?? 0} 条记录。${counts ? `判定：${counts}。` : ""}通过（澄清）：${pass_clarify ?? 0}；通过（回答）：${pass_answer ?? 0}。`;
+    aggregate.hidden = false;
+  }
+}
+
+function initAccountControls() {
+  $("accountActions").hidden = $("accountOptions").hidden = false;
+  $("accountName").textContent = "正在读取…";
+  $("savedContext").checked = $("evaluateTask").checked = false;
+  updateAccountControls();
+
+  const status = $("accountStatus");
+  async function runAction(action, failure) {
+    accountAction = true;
+    updateAccountControls();
+    try { await action(); }
+    catch (err) { status.textContent = `${failure}：${err.message}`; }
+    finally { accountAction = false; updateAccountControls(); }
+  }
+
+  $("evaluateTask").onchange = () => {
+    const requested = $("evaluateTask").checked;
+    reviewAvailable = false;
+    $("evaluateTask").checked = false;
+    status.textContent = "";
+    runAction(async () => {
+      await accountJSON("/api/account/discard", {});
+      $("evaluateTask").checked = requested;
+      status.textContent = requested ? "已授权评测；从下一次发送新任务开始采集。" : "已关闭评测，并丢弃尚未提交的采集。";
+    }, requested ? "未能开启评测，请重试" : "已停止新的评测采集，但无法确认先前采集已丢弃，请重试或新建会话");
+  };
+  $("submitReview").onclick = () => runAction(async () => {
+    status.textContent = "正在提交任务评测…";
+    const result = await accountJSON("/api/account/review", {});
+    reviewAvailable = false;
+    $("evaluateTask").checked = false;
+    status.textContent = `已提交任务评测：${reviewSummary(result)}`;
+  }, "提交评测失败");
+  $("logoutBtn").onclick = () => runAction(async () => {
+    await accountJSON("/api/account/logout", {});
+    location.replace("/");
+  }, "退出失败");
+
+  async function updateReviews(deleteExisting) {
+    if (reviewsBusy || (deleteExisting && !canSendAccountTurn())) return;
+    reviewsBusy = true;
+    if (deleteExisting) accountAction = true;
+    updateAccountControls();
+    try {
+      if (deleteExisting) {
+        await accountJSON("/api/account/reviews/delete", {});
+        reviewAvailable = false;
+        $("evaluateTask").checked = false;
+        status.textContent = "已丢弃当前任务未提交的评测采集。";
+      }
+      await loadReviews();
+      if (deleteExisting) $("reviewsStatus").textContent = "已删除自己的评测记录。";
+    } catch (err) {
+      $("reviewsStatus").textContent = `${deleteExisting ? "删除或刷新失败" : "读取失败"}：${err.message}`;
+    } finally {
+      reviewsBusy = false;
+      if (deleteExisting) accountAction = false;
+      updateAccountControls();
+    }
+  }
+  $("reviewsBtn").onclick = () => {
+    $("reviewsDialog").showModal();
+    updateReviews(false);
+  };
+  $("deleteReviews").onclick = () => {
+    if (window.confirm("删除当前账号的全部评测记录？此操作不可撤销。")) updateReviews(true);
+  };
+}
+
 /* ---------- session ---------- */
 async function restoreSession() {
   const welcome = document.createElement("div");
@@ -861,7 +1106,8 @@ async function restoreSession() {
   });
 
   try {
-    const resp = await fetch(`/api/sessions/${sessionId}`);
+    const resp = await fetch(accountMode ? "/api/sessions/current" : `/api/sessions/${sessionId}`);
+    if (accountMode && resp.status === 401) { location.replace("/"); return; }
     const data = await resp.json();
     (data.messages || []).forEach((m) => {
       if (!m.text) return;
@@ -874,13 +1120,16 @@ async function restoreSession() {
 $("composer").onsubmit = (ev) => {
   ev.preventDefault();
   const text = $("input").value.trim();
-  if (!text) return;
+  if (!text || (accountMode && !canSendAccountTurn())) return;
   $("input").value = "";
   addMessage("user", text);
-  post("/api/chat", { session_id: sessionId, text });
+  post("/api/chat", { text });
 };
 $("input").addEventListener("keydown", (ev) => {
-  if (ev.key === "Enter" && !ev.shiftKey) {
+  // Ignore Enter while an IME (拼音等) composition is active: that Enter is
+  // committing the candidate, not sending the message. isComposing covers modern
+  // browsers; keyCode 229 is the legacy fallback for the same state.
+  if (ev.key === "Enter" && !ev.shiftKey && !ev.isComposing && ev.keyCode !== 229) {
     ev.preventDefault();
     $("composer").requestSubmit();
   }
@@ -893,7 +1142,26 @@ $("input").addEventListener("input", () => {
 $("memoryBtn").onclick = openMemory;
 $("casesBtn").onclick = openCases;
 $("resetBtn").onclick = async () => {
-  await fetch("/api/reset", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ session_id: sessionId }) });
+  if (accountMode) {
+    if (!canSendAccountTurn()) return;
+    accountAction = true;
+    updateAccountControls();
+    try {
+      await accountJSON("/api/reset", {});
+      location.reload();
+    } catch (err) {
+      $("accountStatus").textContent = `无法新建会话：${err.message}`;
+      accountAction = false;
+      updateAccountControls();
+    }
+    return;
+  }
+  const response = await fetch("/api/reset", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(sessionBody) });
+  if (!response.ok) {
+    const data = await response.json().catch(() => ({}));
+    addMeta(data.error || "无法新建会话，请稍后重试。");
+    return;
+  }
   localStorage.removeItem(sessionKey);
   location.reload();
 };
@@ -904,7 +1172,9 @@ document.querySelectorAll(".tab").forEach((tab) => {
   };
 });
 ["memoryDrawer", "casesDrawer"].forEach((id) => {
-  $(id).addEventListener("click", (ev) => { if (ev.target.id === id) $(id).classList.remove("open"); });
+  $(id).addEventListener("click", (ev) => {
+    if (ev.target.id === id || ev.target.closest("[data-close-drawer]")) $(id).classList.remove("open");
+  });
 });
 
 fetch("/api/health").then((r) => r.json()).then((d) => {
@@ -918,7 +1188,12 @@ fetch("/api/health").then((r) => r.json()).then((d) => {
 });
 
 function setBusy(busy) {
-  $("sendBtn").disabled = busy;
+  if (accountMode) {
+    turnBusy = busy;
+    updateAccountControls();
+  } else {
+    $("sendBtn").disabled = busy;
+  }
   if (busy) {
     const line = document.createElement("div");
     line.className = "msg"; line.id = "busyLine";
@@ -930,7 +1205,15 @@ function setBusy(busy) {
   }
 }
 
-restoreSession();
+if (accountMode) {
+  initAccountControls();
+  Promise.all([restoreSession(), refreshAccount()]).then(([, ready]) => {
+    accountReady = ready;
+    updateAccountControls();
+  });
+} else {
+  restoreSession();
+}
 </script>
 </body>
 </html>

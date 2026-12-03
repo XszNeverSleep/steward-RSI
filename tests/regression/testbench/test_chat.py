@@ -51,7 +51,13 @@ def create(manager, **kwargs):
 
 
 def message(manager, session, **kwargs):
-    return manager.turn(session, {"allow_model_data": True, "message": "帮我算BMI", **kwargs})
+    visible = getattr(manager, "_test_visible_pending", {})
+    if kwargs.get("action", "message") != "message":
+        kwargs.setdefault("pending_id", visible.get(session))
+    response = manager.turn(session, {"allow_model_data": True, "message": "帮我算BMI", **kwargs})
+    visible[session] = response.get("pending_id")
+    manager._test_visible_pending = visible
+    return response
 
 
 def test_thinking_switches_between_turns_and_preserves_history(tmp_path):
@@ -236,6 +242,49 @@ def test_new_question_cancels_pending(tmp_path):
         message(manager, token, action="confirm", message="")
 
 
+@pytest.mark.parametrize("action", ["confirm", "reject", "resume"])
+def test_old_visible_pending_cannot_act_on_unseen_new_draft(tmp_path, action):
+    tool = "health.calculate_body_metrics" if action == "resume" else "health.manage_profile"
+    arguments = {"metrics": ["bmi"]} if action == "resume" else {
+        "operation": "preview", "patch": {"weight_kg": 70}}
+    model = FakeModel([{"tool": tool, "arguments": arguments}, {"tool": tool, "arguments": arguments}])
+    manager = ChatManager(tmp_path, context_factory=factory(model))
+    session = create(manager)
+    shown = message(manager, session)
+    unseen = manager.turn(session, {"allow_model_data": True, "message": "新的问题，响应在网络丢失"})
+    assert shown["pending_id"] != unseen["pending_id"]
+    before = len(model.requests)
+    turns = manager.sessions[session].turns
+    for pending_id in (None, shown["pending_id"]):
+        with pytest.raises(ChatError) as error:
+            manager.turn(session, {"allow_model_data": True, "action": action,
+                                  "pending_id": pending_id, "answers": {"height_cm": 175, "weight_kg": 70} if action == "resume" else {}})
+        assert error.value.status == 409
+    assert len(model.requests) == before
+    assert manager.sessions[session].turns == turns
+    assert manager.sessions[session].context.profile()[0] == {}
+    assert manager.sessions[session].result is not None
+    if action == "confirm":
+        done = manager.turn(session, {"allow_model_data": True, "action": action,
+                                      "pending_id": unseen["pending_id"]})
+        assert done["result"]["data"]["saved"]
+    manager.close()
+
+
+def test_pending_id_not_sent_to_model_and_bound_to_session(tmp_path):
+    model = FakeModel([{"tool": "health.manage_profile", "arguments": {
+        "operation": "preview", "patch": {"weight_kg": 70}}}] * 2)
+    manager = ChatManager(tmp_path, context_factory=factory(model))
+    a, b = create(manager), create(manager)
+    shown_a, shown_b = message(manager, a), message(manager, b)
+    assert shown_a["pending_id"] not in json.dumps([r.model_dump(mode="json") for r in model.requests])
+    assert "confirmation_id" not in json.dumps(shown_a["result"])
+    with pytest.raises(ChatError):
+        message(manager, b, action="confirm", pending_id=shown_a["pending_id"])
+    assert message(manager, b, action="confirm", pending_id=shown_b["pending_id"])["result"]["data"]["saved"]
+    manager.close()
+
+
 async def test_cache_provider_never_calls_phone_sync():
     provider = SimpleNamespace(owner="user", allowed_metrics=frozenset({"steps"}), env={})
     wrapped = CacheOnlyPhone(provider)
@@ -366,6 +415,18 @@ def test_http_origin_token_and_chat_routes(tmp_path):
         return response.status, data
 
     try:
+        for route, body in [("/api/chat/identities", {}),
+                            ("/api/chat/demo-data", {"identity_id": "demo-active", "demo_mode": True})]:
+            status, _ = post(route, body, {"Origin": "https://evil.example"})
+            assert status == 403
+        status, data = post("/api/chat/identities", {})
+        assert status == 200 and data["identities"][0]["id"] == "self"
+        status, _ = post("/api/chat/identities", {"owner": "other"})
+        assert status == 400
+        status, _ = post("/api/chat/demo-data", {"identity_id": "self", "demo_mode": False})
+        assert status == 403
+        status, _ = post("/api/chat/demo-data", {"identity_id": "demo-active", "demo_mode": True, "owner": "other"})
+        assert status == 400
         status, _ = post("/api/chat/create", {"allow_model_data": True}, {"Origin": "https://evil.example"})
         assert status == 403
         status, data = post("/api/chat/create", {"allow_model_data": True})

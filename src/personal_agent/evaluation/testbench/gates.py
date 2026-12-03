@@ -12,6 +12,7 @@ from pathlib import Path
 
 import yaml
 
+from personal_agent.evaluation.testbench.dataset import is_acceptance
 from personal_agent.evaluation.testbench.runner import RunManager, light_row
 
 MIN_IMPROVEMENT = 0.01
@@ -144,6 +145,8 @@ def build_rsi_brief(manager: RunManager, run_id: str) -> dict:
     if manifest["config"]["split"] != "train":
         raise ValueError("RSI 只能使用训练集轨迹（v5 §1B.2：测试集不得参与优化）")
     records = manager.load_records(run_id)
+    if any(is_acceptance(r["case"]) for r in records):
+        raise ValueError("该运行包含独立验收样本（acceptance_only），不能生成 RSI 任务包")
     groups: dict[str, list[dict]] = defaultdict(list)
     passes: dict[str, list[dict]] = defaultdict(list)
     for record in records:

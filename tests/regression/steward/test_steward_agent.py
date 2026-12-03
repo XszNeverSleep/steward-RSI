@@ -386,7 +386,7 @@ async def test_financial_answers_become_clarification_answers(tmp_path):
     )
     assert second.structured_output["status"] == "success"
     resumed = financial.requests[1]
-    assert resumed.clarification_answers == {"monthly_income": 20000}
+    assert resumed.clarification_answers == {"monthly_income": 20000, "question_answers": {"f1": 20000, "q2": "C"}}
     assert "第 2 题 C" in resumed.goal
     assert resumed.task_id == financial.requests[0].task_id
 
@@ -590,7 +590,7 @@ async def test_memory_autofill_answers_once_without_asking(tmp_path):
     result = await turn(steward, make_ctx("算储蓄率", model))
     assert result.structured_output["status"] == "success"
     assert len(financial.requests) == 2
-    assert financial.requests[1].clarification_answers == {"monthly_income": 20000.0}
+    assert financial.requests[1].clarification_answers == {"monthly_income": 20000.0, "question_answers": {"f1": 20000.0}}
     assert [card["key"] for card in result.structured_output["memory"]["used"]] == ["monthly_income"]
 
 

@@ -81,8 +81,11 @@ class SQLiteHealthStore(EncryptedJsonStore):
         except StoreError as exc:
             raise HealthError(str(exc)) from exc
 
-    def delete_all(self, owner: str, generation: int) -> None:
+    def delete_all(self, owner: str, generation: int, expected_version: int) -> None:
         try:
-            super().delete_all(owner, generation, kinds=("profile", "history"))
+            super().delete_all(
+                owner, generation, kinds=("profile", "history"),
+                expected_record=("profile", "current", expected_version),
+            )
         except StoreError as exc:
             raise HealthError(str(exc)) from exc

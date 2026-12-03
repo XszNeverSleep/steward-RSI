@@ -24,7 +24,7 @@ class RecordStore(Protocol):
     def save_profile(
         self, owner: str, payload: dict[str, Any], expected_version: int, generation: int
     ) -> int: ...
-    def delete_all(self, owner: str, generation: int) -> None: ...
+    def delete_all(self, owner: str, generation: int, expected_version: int) -> None: ...
 
 
 class MediaParser(Protocol):
@@ -249,6 +249,7 @@ class HealthContext:
     model: ModelClient | None = None
     allow_model_data: bool = False
     thinking_enabled: bool | None = None
+    synthetic_data: bool = False
     health_data: "HealthDataProvider | None" = None
     phone_metrics: frozenset[str] = frozenset()
     allow_phone_sync: bool = False

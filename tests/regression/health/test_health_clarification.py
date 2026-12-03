@@ -254,7 +254,7 @@ async def test_delete_clears_resume_payloads_and_generation(setup):
 async def test_external_delete_invalidates_separate_vault(setup):
     agent, runtime, _ = setup
     first = await agent.run(runtime)
-    agent.store.delete_all(agent.owner, agent.store.generation(agent.owner))
+    agent.store.delete_all(agent.owner, agent.store.generation(agent.owner), agent.store.read_profile(agent.owner)[1])
     assert (await answer(agent, runtime, first, {"weight_kg": 80})).status == AgentStatus.BLOCKED
 
 
@@ -318,7 +318,7 @@ async def test_k2_nested_body_and_exercise_completion(setup):
     assert agent.store.read_profile(agent.owner) == ({}, 0)
 
 
-async def test_diet_missing_allergy_and_unknown_breakfast(setup):
+async def test_diet_optional_allergy_then_consumed_breakfast(setup):
     agent, runtime, _ = setup
     runtime.request.capability_id = "H5"
     runtime.request.constraints = {
@@ -326,13 +326,13 @@ async def test_diet_missing_allergy_and_unknown_breakfast(setup):
             "mode": "estimate_then_plan",
             "items": [{"name": "米饭", "grams": 200}],
             "target_kcal": 1918,
+            "allergies": ["牛奶"],
         }
     }
     first = await agent.run(runtime)
-    assert first.clarification.missing_fields == ["allergies"]
-    second = await answer(agent, runtime, first, {"allergies": ["牛奶"]})
-    assert second.clarification.missing_fields == ["consumed_kcal"]
-    done = await answer(agent, runtime, second, {"consumed_kcal": 300})
+    # Allergies no longer block planning; only the already-eaten calories are still required.
+    assert first.clarification.missing_fields == ["consumed_kcal"]
+    done = await answer(agent, runtime, first, {"consumed_kcal": 300})
     assert done.structured_output["data"]["remaining_kcal"] == 1386
     assert not any(x["name"] == "牛奶" for x in done.structured_output["data"]["plan"]["items"])
 

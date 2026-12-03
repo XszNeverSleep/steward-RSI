@@ -22,6 +22,53 @@ FIELD_LABELS = {
     "activity": "活动水平",
 }
 BMI_STANDARD = "BMI 成人中国标准：<18.5 偏瘦，18.5–23.9 正常，24–27.9 超重，≥28 肥胖。"
+GOAL_LABELS = {"fat_loss": "减脂", "muscle_gain": "增肌", "maintain": "维持体重"}
+# Population-average TDEE used when the user gives no body facts, so meal planning can still
+# return a usable, clearly-labelled estimate instead of demanding numbers the user won't know.
+POPULATION_TDEE = {"male": 2200, "female": 1800, None: 2000}
+
+
+def mifflin_bmr(*, weight_kg: float, height_cm: float, age: int, sex: str) -> float:
+    return 10 * weight_kg + 6.25 * height_cm - 5 * age + (5 if sex == "male" else -161)
+
+
+def resolve_target_kcal(
+    *,
+    height_cm: float | None,
+    weight_kg: float | None,
+    age: int | None,
+    sex: str | None,
+    activity: str | None,
+    goal: str | None,
+) -> tuple[int, dict]:
+    """Derive a daily calorie target from goal + body facts (no opaque target_kcal from the user).
+
+    Precise (Mifflin BMR × activity + goal delta) when height/weight/age/sex are known; otherwise
+    a population-average estimate. Applies the safe intake floor and refuses fat-loss for a thin BMI.
+    """
+    goal = goal or "maintain"
+    basis: dict = {"goal": goal}
+    bmi = weight_kg / (height_cm / 100) ** 2 if height_cm and weight_kg else None
+    if bmi is not None:
+        basis["bmi"] = round(bmi, 1)
+        if goal == "fat_loss" and bmi < 18.5:
+            goal = "maintain"
+            basis["goal_adjusted"] = "你的 BMI 偏瘦，不建议减脂，已按维持体重安排"
+    if height_cm and weight_kg and age is not None and sex:
+        act = activity or "light"
+        tdee = mifflin_bmr(weight_kg=weight_kg, height_cm=height_cm, age=age, sex=sex) * ACTIVITY_FACTORS[act]
+        basis.update(method="personal", tdee_kcal=round(tdee), activity=act, activity_assumed=activity is None)
+    else:
+        tdee = POPULATION_TDEE.get(sex, POPULATION_TDEE[None])
+        basis.update(method="estimate", tdee_kcal=round(tdee),
+                     estimate_note="按一般成年人估算，告诉我身高、体重、年龄可更精准")
+    target = tdee + GOAL_DELTA[goal]
+    floor = INTAKE_FLOOR.get(sex) or INTAKE_FLOOR["female"]
+    if target < floor:
+        basis["intake_floor_applied"] = floor
+        target = floor
+    basis["goal"] = goal
+    return round(target), basis
 
 
 def _thin_result(bmi: float, data: dict) -> HealthAbilityResult:

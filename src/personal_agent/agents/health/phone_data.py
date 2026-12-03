@@ -270,6 +270,16 @@ async def query_phone_health_data(
         responses[metric] = data
         stale |= old
         complete &= bool(data.get("rangeComplete")) and not data.get("truncated", False)
+    if ctx.synthetic_data and getattr(provider, "delivery_mode", "pull") == "synthetic":
+        for data in responses.values():
+            data["stale"] = False
+        return HealthAbilityResult(
+            sub_function="HEALTH_DATA", safety_level="L0",
+            data={"metrics": responses, "stale": False, "complete": complete,
+                  "source": "synthetic_demo", "synthetic": True, "sync_completed": False,
+                  "external_model_sent": False, "stored_in_profile": False},
+            explanation="已读取当前演示身份的合成健康记录；不来自真实用户、未连接手机，也未自动保存到档案。",
+        )
     if getattr(provider, "delivery_mode", "pull") == "push":
         waiting = stale or not complete
         return HealthAbilityResult(

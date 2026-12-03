@@ -6,6 +6,7 @@
   <title>大内总管 · Agent 测试台</title>
   <link rel="stylesheet" href="/static/app.css">
   <link rel="stylesheet" href="/static/chat.css">
+  <link rel="stylesheet" href="/static/rsi.css">
 </head>
 <body>
   <header class="topbar">
@@ -13,15 +14,21 @@
       <span class="logo">◆</span>
       <div>
         <div class="brand-title">大内总管 · Agent 测试台</div>
-        <div class="brand-sub">Case 回归 · Verifier 判分 · 回归门禁 · RSI</div>
+        <div class="brand-sub">Steward 端到端 · HY4 Verifier · HY4 Optimizer · 版本/回滚</div>
       </div>
     </div>
     <div id="env" class="env"></div>
     <div class="top-actions">
       <button class="btn ghost" id="btn-thinking" type="button" data-thinking-toggle aria-pressed="true" title="用于聊天下一轮和新建测试；不影响已在执行的请求">思考：开启</button>
-      <button class="btn primary" id="btn-chat" aria-controls="chat-panel" aria-expanded="true">健康顾问</button>
+      <button class="btn primary" id="btn-chat" aria-controls="chat-panel" aria-expanded="false">健康顾问</button>
       <button class="btn ghost" id="btn-import">导入数据集</button>
+      <button class="btn ghost" id="btn-audit">数据审计</button>
       <button class="btn ghost" id="btn-compare">门禁对比</button>
+      <button class="btn ghost" id="btn-flow">闭环流程</button>
+      <button class="btn ghost" id="btn-conv">用户对话</button>
+      <button class="btn ghost" id="btn-optimizer">Optimizer 迭代</button>
+      <button class="btn ghost" id="btn-versions">版本 / 回滚</button>
+      <button class="btn ghost" id="btn-state">记忆与健康档案</button>
       <button class="btn primary" id="btn-new">＋ 新建测试</button>
     </div>
   </header>
@@ -56,6 +63,7 @@
       <button data-tab="trace" class="tab active">执行轨迹</button>
       <button data-tab="verify" class="tab">判分详情</button>
       <button data-tab="spec" class="tab">用例定义</button>
+      <button data-tab="state" class="tab">本样本状态快照</button>
       <button data-tab="raw" class="tab">原始 JSON</button>
     </div>
     <div id="drawer-body" class="drawer-body"></div>
@@ -71,7 +79,7 @@
     </div>
   </div>
 
-  <section id="chat-panel" class="chat-panel" aria-labelledby="chat-title">
+  <section id="chat-panel" class="chat-panel hidden" aria-labelledby="chat-title">
     <header class="chat-head">
       <div><h2 id="chat-title">健康顾问</h2><span class="chat-sub">看懂身体信号，让健康管理更简单</span></div>
       <div class="chat-head-actions">
@@ -80,13 +88,21 @@
         <button id="chat-close" class="icon-btn" type="button" aria-label="收起聊天">×</button>
       </div>
     </header>
+    <div class="chat-identity">
+      <div class="chat-identity-row">
+        <label class="chat-demo-toggle"><input id="chat-demo-mode" type="checkbox" disabled> 模拟数据演示 · 无需手机</label>
+        <button id="chat-switch-identity" class="btn ghost" type="button" disabled>切换身份</button>
+      </div>
+      <fieldset id="chat-identities" class="chat-identities"><legend>开始对话前，请先选择你的身份</legend></fieldset>
+      <div id="chat-current-identity" class="chat-identity-status" role="status">正在加载可选身份…</div>
+    </div>
     <div class="chat-consent">
       <label><input id="chat-model-consent" type="checkbox"> 同意由外部模型分析本次输入、对话上下文和必要结果（可能产生调用费用）</label>
       <details id="chat-permissions">
         <summary>连接健康数据与档案 · 可选设置</summary>
       <label><input id="chat-phone-consent" type="checkbox"> 读取我的手机健康数据（使用本机已有记录）</label>
       <label><input id="chat-values-consent" type="checkbox"> 允许将所选健康数值、单位和采样时间发送给外部模型分析</label>
-      <label><input id="chat-profile-consent" type="checkbox"> 使用我的加密健康档案：读取必要信息，修改经我确认后保存</label>
+      <label><input id="chat-profile-consent" type="checkbox"> <span id="chat-profile-consent-text">使用本人加密健康档案：必要字段可随问题发送给模型；修改经我确认后保存</span></label>
       <fieldset id="chat-value-metrics" class="chat-value-metrics" disabled>
         <legend>允许发送的健康指标（可全选）</legend>
         <div><button id="chat-metrics-all" class="btn ghost" type="button">全选</button>
@@ -102,7 +118,7 @@
         <label><input type="checkbox" value="height" checked> 身高</label>
         <label><input type="checkbox" value="exerciseTime" checked> 运动时间</label>
       </fieldset>
-      <p id="chat-sharing-note">每项最多发送20条记录及查询统计，不含设备名和凭据。仅使用已获得的真实数据。新对话会清空聊天，但保留已确认保存的档案；已发送到模型的数据无法撤回。设置在新会话生效。</p>
+      <p id="chat-sharing-note">每项最多发送20条记录及查询统计，不含设备名和凭据。真实模式不补造缺测；演示模式仅使用明确标注的合成数据。切换身份会清空聊天，但保留各身份已确认保存的独立档案；已发送到模型的数据无法撤回。设置在新会话生效。</p>
       </details>
     </div>
     <div id="chat-messages" class="chat-messages" role="log" aria-live="polite"></div>
@@ -119,5 +135,6 @@
   <div id="toast" class="toast hidden"></div>
   <script src="/static/app.js"></script>
   <script src="/static/chat.js"></script>
+  <script src="/static/rsi.js"></script>
 </body>
 </html>

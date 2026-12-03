@@ -35,8 +35,9 @@ HEALTH_FIELD_LABELS = {
     "height_cm": "身高",
     "weight_kg": "体重",
     "goal": "目标",
+    "target_kcal": "每日目标热量",
     "pregnant": "孕期",
-    "allergies": "过敏",
+    "allergies": "食物过敏",
     "conditions": "疾病",
     "medications": "用药",
     "exercise_limits": "运动限制",
@@ -56,8 +57,38 @@ HEALTH_VALUE_LABELS = {
     "very_active": "很高强度活动",
     "fat_loss": "减脂",
     "muscle_gain": "增肌",
-    "maintain": "维持",
+    "maintain": "维持体重",
 }
+# Fields the user can answer with one tap instead of typing.
+HEALTH_FIELD_OPTIONS = {
+    "goal": ["fat_loss", "maintain", "muscle_gain"],
+    "sex": ["male", "female"],
+    "activity": ["sedentary", "light", "moderate", "active", "very_active"],
+}
+# Fields the user may leave blank (no red *). Allergies: blank = "none declared".
+HEALTH_OPTIONAL_FIELDS = {"allergies"}
+
+
+def _health_question(qid: str, field: str) -> AskQuestion:
+    key = str(field).rsplit(".", 1)[-1]
+    required = key not in HEALTH_OPTIONAL_FIELDS
+    if key in HEALTH_FIELD_OPTIONS:
+        return AskQuestion(
+            id=qid,
+            label=_health_label(field),
+            kind="single_choice",
+            field=str(field),
+            options=[QuestionOption(value=v, label=HEALTH_VALUE_LABELS.get(v, v)) for v in HEALTH_FIELD_OPTIONS[key]],
+            required=required,
+        )
+    return AskQuestion(
+        id=qid,
+        label=_health_label(field),
+        kind="number" if key in HEALTH_NUMERIC_FIELDS else "text",
+        field=str(field),
+        unit=HEALTH_FIELD_UNITS.get(key),
+        required=required,
+    )
 
 
 def _health_label(field: str) -> str:
@@ -238,13 +269,7 @@ def _health_ask(step: PlanStep, task_id: str, clarification: Any, so: dict) -> t
         kind = "consent"
     elif clarification.missing_fields and clarification.resume_token:
         questions = [
-            AskQuestion(
-                id=f"h{i}",
-                label=_health_label(name),
-                kind="number" if str(name) in HEALTH_NUMERIC_FIELDS else "text",
-                field=str(name),
-                unit=HEALTH_FIELD_UNITS.get(str(name)),
-            )
+            _health_question(f"h{i}", name)
             for i, name in enumerate(clarification.missing_fields, start=1)
         ]
         kind = "fields"
@@ -278,28 +303,34 @@ def answers_to_resume(pending: PendingAsk, answers: dict[str, Any]) -> tuple[str
     """(goal suffix for question-style answers, clarification_answers for the sub-agent)."""
     if pending.agent_id == FINANCIAL:
         suffix: list[str] = []
-        clar: dict[str, Any] = {}
+        clar: dict[str, Any] = {"question_answers": answers}
         for qid, value in answers.items():
             kind = pending.question_kinds.get(qid) or "text"
             field_name = pending.question_fields.get(qid) or ""
             if kind == "single_choice" and field_name.startswith("question_"):
                 number = field_name.rsplit("_", 1)[-1]
                 suffix.append(f"第 {number} 题 {value}")
-            elif field_name in STORED_FIELDS:
+            elif field_name in STORED_FIELDS or field_name in {
+                "budget_fixed_total", "budget_savings_amount", "budget_savings_percent"
+            }:
                 clar[field_name] = value
             else:
-                suffix.append(f"{qid}={value}")
+                suffix.append(f"{pending.question_labels.get(qid) or qid}={value}")
         return "；".join(suffix), clar
     if pending.agent_id == HEALTH:
         if pending.kind == "consent":
             return "", {"confirmation_id": pending.token, "approved": approved(answers.get("confirm"))}
         if pending.kind == "fields":
-            clar = {"resume_token": pending.token}
+            clar: dict[str, Any] = {"resume_token": pending.token}
             for qid, value in answers.items():
                 field_name = pending.question_fields.get(qid)
                 if field_name:
                     key = str(field_name).rsplit(".", 1)[-1]
                     clar[field_name] = _coerce_number(value) if key in HEALTH_NUMERIC_FIELDS else value
+            # An optional allergy question left blank means "asked, none declared" -> [].
+            for field_name in pending.fields:
+                if str(field_name).rsplit(".", 1)[-1] == "allergies" and field_name not in clar:
+                    clar[field_name] = []
             return "", clar
         return "；".join(f"{qid}={value}" for qid, value in answers.items()), {}
     return "", {}

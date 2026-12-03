@@ -11,6 +11,8 @@ from personal_agent.runtime.storage.encrypted import EncryptedJsonStore
 
 
 def test_flash_provider_reuses_the_tokenlink_key_when_its_own_is_missing(monkeypatch, tmp_path):
+    # Isolate .env so the flash key is genuinely absent everywhere (the repo .env may define it).
+    monkeypatch.setattr(wiring, "REPO_ROOT", tmp_path)
     monkeypatch.setenv("TOKENLINK_API_KEY", "test-key")
     monkeypatch.delenv("TOKENLINK_hy4_flash_API_KEY", raising=False)
     models = wiring.build_models(models_path=wiring.ROLES_PATH)

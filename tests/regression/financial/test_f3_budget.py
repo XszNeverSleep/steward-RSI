@@ -281,7 +281,7 @@ def test_investment_never_takes_needs():
 
 
 def test_history_with_healthy_surplus_keeps_categories():
-    outcome = _turn(ledger=ledger_month(L1_ROWS, 12000), use_history=True)
+    outcome = _turn(ledger=ledger_month(L1_ROWS, 12000), use_history=True, history_complete=True)
     budget = outcome.budget
     _assert_balanced(budget)
     assert budget.method == Method.HISTORY
@@ -294,7 +294,7 @@ def test_history_with_healthy_surplus_keeps_categories():
 
 def test_history_low_surplus_compresses_discretionary():
     rows = [("住房", 3000), ("餐饮", 2150), ("购物", 1680), ("交通", 450), ("娱乐", 620), ("医疗", 200)]
-    budget = _turn(ledger=ledger_month(rows, 9800), use_history=True).budget
+    budget = _turn(ledger=ledger_month(rows, 9800), use_history=True, history_complete=True).budget
     _assert_balanced(budget)
     assert budget.history.surplus == 1700
     assert budget.history.surplus_percent == 17.35
@@ -306,7 +306,7 @@ def test_history_low_surplus_compresses_discretionary():
 
 
 def test_history_override_for_rent_increase():
-    budget = _turn(ledger=ledger_month(L1_ROWS, 12000), use_history=True, category_overrides={"住房": 3800}).budget
+    budget = _turn(ledger=ledger_month(L1_ROWS, 12000), use_history=True, history_complete=True, category_overrides={"住房": 3800}).budget
     _assert_balanced(budget)
     assert _items(budget, "needs")["住房"] == 3800
     assert _groups(budget)["savings"] == 3000
@@ -480,9 +480,9 @@ async def test_agent_need_info_then_followup(request_factory, ctx_factory, model
 
 
 async def test_agent_history_budget_reads_ledger(request_factory, ctx_factory, model_factory):
-    model = model_factory(extract_responses=[f3_extract(use_history=True)], raise_on="explain")
+    model = model_factory(extract_responses=[f3_extract(use_history=True, history_complete=True)], raise_on="explain")
     ledger = ledger_month(L1_ROWS, 12000).model_dump(mode="json")
-    result = await _run(ctx_factory(_request(request_factory, "按我的消费习惯做下月预算", ledger=ledger), model=model))
+    result = await _run(ctx_factory(_request(request_factory, "这个账本是完整月记录，按我的消费习惯做下月预算", ledger=ledger), model=model))
     budget = result.structured_output["data"]["budget"]
     assert budget["method"] == "history"
     assert budget["income"] == 12000

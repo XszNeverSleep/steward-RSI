@@ -90,14 +90,15 @@ def _failure(ctx: ExecutionContext, code: ErrorCode, message: str, *, status: Ag
     )
 
 
-def _payload_with_questions(payload: ClarificationPayload, *, prefix: str = "") -> ClarificationPayload:
-    """Keep the capability's own questions and turn bare missing values into form inputs."""
-    if payload.questions:
-        return payload  # the capability already described its questions precisely
-    specs = [
+def _payload_with_questions(
+    payload: ClarificationPayload, *, prefix: str = "", todo_id: int | None = None
+) -> ClarificationPayload:
+    """Preserve question semantics and bind each answer to its originating todo."""
+    specs = payload.questions or [
         question_for_missing(entry, index=i, prefix=prefix)
         for i, entry in enumerate(payload.missing_fields, start=1)
     ]
+    specs = [q.model_copy(update={"todo_id": todo_id}) for q in specs]
     return payload.model_copy(update={"questions": specs})
 
 
@@ -112,8 +113,11 @@ def _merged_need_info(steps: list[StepRecord]) -> tuple[str, ClarificationPayloa
     sections, missing, questions = [], [], []
     for i, step in enumerate(asking.values(), start=1):
         payload = _payload_with_questions(
-            ClarificationPayload.model_validate(step.clarification), prefix=f"{step.todo_id}_"
+            ClarificationPayload.model_validate(step.clarification), prefix=f"{step.todo_id}_", todo_id=step.todo_id
         )
+        existing = {q.id for q in questions}
+        payload.questions = [q.model_copy(update={"id": f"{step.todo_id}_{q.id}"}) if q.id in existing else q
+                             for q in payload.questions]
         sections.append(f"{i}. {ATOMIC[step.capability].name}：\n{payload.question}")
         missing.extend(payload.missing_fields)
         questions.extend(payload.questions)
@@ -222,13 +226,19 @@ def _build_output(final: GraphState, context: dict[str, Any], notes: list[str]) 
         )
         clarification = ClarificationPayload.model_validate(last.clarification) if last.clarification else None
         if clarification is not None:
-            clarification = _payload_with_questions(clarification, prefix=f"{last.todo_id}_")
+            clarification = _payload_with_questions(clarification, prefix=f"{last.todo_id}_", todo_id=last.todo_id)
         merged = _merged_need_info(steps) if outcome == "need_info" else None
         if merged is not None:
             # Keep results already computed; steps with nothing computed contribute only their questions.
             bodies = [s.explanation for s in steps if s.explanation and NO_RESULT not in s.signals]
             explanation = "\n\n".join([*bodies, merged[0]])
             clarification = merged[1]
+        if clarification is not None:
+            data.state.pending_steps = [s for s in steps if s.status == ProductStatus.NEED_INFO]
+            data.state.question_routes = {
+                q.id: {"todo_id": q.todo_id, "label": q.label, "field": q.field}
+                for q in clarification.questions if q.todo_id is not None
+            }
         return OrchestratorOutput(
             status=ProductStatus(outcome),
             safety_level=safety,
@@ -260,6 +270,19 @@ async def _run(ctx: ExecutionContext, run: Run, state: OrchestratorState) -> Age
         context = handoff.initial_context(request.constraints, state.context)
         # Answers to a previous needs_input (contract path used by Steward / CLI).
         handoff.merge_profile(context, request.clarification_answers)
+        handoff.merge_budget_answers(context, request.clarification_answers)
+        run.question_routes = state.question_routes
+        run.prior_pending_steps = state.pending_steps
+        for qid, value in (request.clarification_answers.get("question_answers") or {}).items():
+            route = state.question_routes.get(qid)
+            if route is None:
+                continue
+            todo_id = route["todo_id"]
+            field = route.get("field") or ""
+            label = f"第 {field.rsplit('_', 1)[-1]} 题" if field.startswith("question_") else route["label"]
+            text = f"{label}={value}"
+            previous = run.answers_by_todo.get(todo_id)
+            run.answers_by_todo[todo_id] = f"{previous}；{text}" if previous else text
         run.emit("context_loaded", {"keys": sorted(context)}, "retrieve")
 
     final: GraphState = await build_graph(run).ainvoke(

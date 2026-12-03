@@ -425,7 +425,7 @@ async def test_need_info_then_resume(ctx_factory, request_factory):
     assert second.status == AgentStatus.SUCCESS
     assert f4.requests[1].goal == "月到手 1.4 万，买 100 万的房子，首付和月供怎么规划\n补充信息：存款 20 万，月支出 6000"
     assert f4.requests[1].constraints["planning_state"] == {"turn": 1}
-    assert f2.requests[0].goal == "看看买房后的财务健康\n补充信息：存款 20 万，月支出 6000"
+    assert f2.requests[0].goal == "看看买房后的财务健康"
     assert _todo_status(second) == ["done", "done"]
     resume_plan = next(r for r, k in zip(model.requests, model.calls, strict=True) if k == "orchestrator_plan" and r is not model.requests[0])
     assert json.loads(resume_plan.messages[1].content)["unfinished_todos"][0]["status"] == "blocked"
@@ -1362,7 +1362,8 @@ async def test_one_message_answers_everything(ctx_factory, request_factory, extr
 
     answer = "月收入 2 万，月支出 1 万；1B 2D 3D 4C 5C 6B 7C 8C"
     model = RoutingModel(
-        orchestrator_plan=[plan(mode="resume")],
+        orchestrator_plan=[{**plan(mode="resume"), "resume_answers": {
+            "1": "月收入2万，月支出1万", "2": "1B 2D 3D 4C 5C 6B 7C 8C"}}],
         f2_extract=[extract_json(intent="diagnose", set_values={"monthly_income": 20000, "monthly_expense": 10000})],
         f5_extract=[json.dumps({"intent": "assess", "answers": ALL_ANSWERS})],
         orchestrator_summary=["收支和测评都补齐了，按测评等级给出了配置比例。投资有风险。"],

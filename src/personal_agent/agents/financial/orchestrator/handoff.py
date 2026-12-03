@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from typing import Any
 
-from personal_agent.agents.financial.orchestrator.models import clean_profile
+from personal_agent.agents.financial.orchestrator.models import BudgetTaskInputs, clean_profile
 from personal_agent.agents.financial.orchestrator.registry import ATOMIC, AtomicCapability
 
 FINANCIAL_KEY = "financial_state"
@@ -43,6 +43,26 @@ def merge_profile(context: dict[str, Any], profile: Any) -> None:
     cleaned = clean_profile(profile)
     if cleaned:
         context[FINANCIAL_KEY] = {**(context.get(FINANCIAL_KEY) or {}), **cleaned}
+
+
+def merge_budget_inputs(context: dict[str, Any], values: dict[str, Any]) -> None:
+    fields = BudgetTaskInputs.model_validate(values).model_dump(exclude_none=True)
+    if not fields:
+        return
+    previous = dict(context.get("budget_user_inputs") or {})
+    if "savings_amount" in fields:
+        previous.pop("savings_percent", None)
+    elif "savings_percent" in fields:
+        previous.pop("savings_amount", None)
+    context["budget_user_inputs"] = previous | fields
+
+
+def merge_budget_answers(context: dict[str, Any], answers: dict[str, Any]) -> None:
+    mapping = {"budget_fixed_total": "fixed_total", "budget_savings_amount": "savings_amount",
+               "budget_savings_percent": "savings_percent"}
+    fields = {mapping[key]: value for key, value in answers.items() if key in mapping}
+    if fields:
+        merge_budget_inputs(context, fields)
 
 
 def build_constraints(context: dict[str, Any]) -> dict[str, Any]:
