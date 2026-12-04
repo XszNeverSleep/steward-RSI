@@ -2,6 +2,7 @@
 
 import asyncio
 import json
+import os
 import subprocess
 import time
 
@@ -79,6 +80,35 @@ def test_guard_blocks_secrets_and_model_params_and_flags_review():
     assert any("密钥" in h for h in report.hard) and any("推理参数" in h for h in report.hard)
     assert any("ConfirmationVault" in r for r in report.review)
     assert any("memory.py" in r for r in report.review)
+
+
+def test_run_process_kills_the_whole_group_on_cancel(tmp_path):
+    """tclaude is a wrapper: killing only the direct child leaves the CLI holding stdout."""
+    import signal
+
+    from personal_agent.optimization.backends.tclaude import run_process
+
+    script = tmp_path / "wrap.sh"
+    child = tmp_path / "child.pid"
+    script.write_text(f"#!/bin/sh\nsleep 300 &\necho $! > {child}\nwait\n", encoding="utf-8")
+    script.chmod(0o755)
+
+    async def main():
+        task = asyncio.create_task(run_process([str(script)], "", tmp_path, {}))
+        for _ in range(100):
+            await asyncio.sleep(0.05)
+            if child.exists() and child.read_text().strip():
+                break
+        pid = int(child.read_text().strip())
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await asyncio.wait_for(task, 5)
+        return pid
+
+    pid = asyncio.run(main())
+    time.sleep(0.2)
+    with pytest.raises(ProcessLookupError):
+        os.kill(pid, signal.SIG_DFL)  # the grandchild is gone, not orphaned
 
 
 def tclaude_result(payload: dict, *, model: str = HY4_MODEL) -> str:

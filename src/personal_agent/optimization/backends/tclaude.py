@@ -11,6 +11,7 @@ from __future__ import annotations
 import asyncio
 import json
 import os
+import signal
 import time
 from collections.abc import Awaitable, Callable
 from pathlib import Path
@@ -34,14 +35,20 @@ Runner = Callable[[list[str], str, Path, dict[str, str]], Awaitable[tuple[int, s
 
 
 async def run_process(cmd: list[str], stdin: str, cwd: Path, env: dict[str, str]) -> tuple[int, str, str]:
+    # Own process group: `tclaude` is a shell/node wrapper that spawns the real CLI, so killing
+    # only the direct child leaves the grandchild holding stdout and communicate() never returns.
     proc = await asyncio.create_subprocess_exec(
         *cmd, cwd=str(cwd), env=env, stdin=asyncio.subprocess.PIPE,
         stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE,
+        start_new_session=True,
     )
     try:
         out, err = await proc.communicate(stdin.encode())
     except BaseException:  # cancelled by the optimizer's timeout: never leave the agent running
-        proc.kill()
+        try:
+            os.killpg(proc.pid, signal.SIGKILL)
+        except (ProcessLookupError, PermissionError):
+            proc.kill()
         await proc.wait()
         raise
     return proc.returncode or 0, out.decode(errors="replace"), err.decode(errors="replace")
