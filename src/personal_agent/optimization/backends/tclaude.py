@@ -32,6 +32,7 @@ HIDDEN = ["benchmarks/**", "data/**", "artifacts/**", ".env", ".env.*"]
 SCRUBBED_PREFIXES = ("TOKENLINK", "HEALTH_", "PA_HELDOUT", "OPENAI")
 
 Runner = Callable[..., Awaitable[tuple[int, str, str]]]
+MAX_LINE_BYTES = 64 * 1024 * 1024
 
 
 async def run_process(cmd: list[str], stdin: str, cwd: Path, env: dict[str, str],
@@ -44,6 +45,9 @@ async def run_process(cmd: list[str], stdin: str, cwd: Path, env: dict[str, str]
         *cmd, cwd=str(cwd), env=env, stdin=asyncio.subprocess.PIPE,
         stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE,
         start_new_session=True,
+        # One stream-json event carries a whole tool result (a full file read); the default
+        # 64 KiB line limit aborts the read.
+        limit=MAX_LINE_BYTES,
     )
     lines: list[str] = []
 
