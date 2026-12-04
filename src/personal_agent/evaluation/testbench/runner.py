@@ -87,8 +87,8 @@ class RunConfig(BaseModel):
     case_types: list[str] = Field(default_factory=list, max_length=50)
     case_ids: list[str] = Field(default_factory=list, max_length=2000)
     limit: int | None = Field(default=None, ge=1, le=5000)
-    concurrency: int = Field(default=4, ge=1, le=16)
-    judge_concurrency: int = Field(default=2, ge=0, le=8)  # 0: share case slots with Agent
+    concurrency: int = Field(default=4, ge=1, le=64)  # 64: the RSI loop's one-batch size
+    judge_concurrency: int = Field(default=2, ge=0, le=16)  # 0: share case slots with Agent
     judge: bool = True
     thinking_enabled: StrictBool = True
     media_mode: Literal["simulated", "vision", "skip"] = "simulated"
@@ -195,6 +195,16 @@ def _usage(events: list[dict]) -> dict:
         bucket["input_tokens"] += usage.get("input_tokens", 0)
         bucket["output_tokens"] += usage.get("output_tokens", 0)
     return out
+
+
+def _model_failure(events: list[dict]) -> str | None:
+    """First failed model call in this case, if any (a retried case must be scored from scratch)."""
+    for event in events:
+        if event.get("type") == "model_call" and event.get("error"):
+            return str(event["error"])[:200]
+    if any(event.get("kind") == "infra" for event in events if event.get("type") == "error"):
+        return "基础设施错误"
+    return None
 
 
 def _interface_rounds(events: list[dict]) -> tuple[int, int]:
@@ -535,7 +545,15 @@ class RunManager:
                 outcome = AgentOutcome(error_kind="infra", error="用例超时")
                 recorder.add({"type": "error", "kind": "infra", "message": "用例超时"})
             agent_ms = round((time.perf_counter() - started) * 1000, 1)
-            if outcome.error_kind != "infra" or state.cancelled:
+            if outcome.error_kind != "infra" and not state.cancelled:
+                # A swallowed model failure (rate limit, 5xx) leaves an ordinary-looking answer that
+                # the Verifier would score as a wrong answer. Treat it as infra and replay the case.
+                failure = _model_failure(recorder.snapshot())
+                if failure is None:
+                    break
+                outcome = AgentOutcome(error_kind="infra", error=failure)
+                recorder.add({"type": "error", "kind": "infra", "message": failure})
+            if state.cancelled:
                 break
             retries.append({"attempt": attempt + 1, "error": outcome.error[:200]})
             if attempt + 1 < MAX_INFRA_ATTEMPTS:
@@ -779,6 +797,7 @@ class RunManager:
                                           and not any(cfg.get(k) for k in ("limit", "case_ids", "case_types", "abilities"))
                                           and not manifest.get("unsupported_skipped", 0))
         round_summary["run_state"] = manifest.get("state")
+        round_summary["thinking_enabled"] = cfg.get("thinking_enabled")
         round_summary["results_revision"] = revision
         diagnostic = round_summary if batch_id is None else next(
             (item for item in batch_summaries if item["batch_id"] == batch_id), None
@@ -816,7 +835,7 @@ class RunManager:
                 summary["narrative_error"] = "未配置可用的 Verifier 模型"
                 return
             system, user = narrative_request(summary)
-            raw = asyncio.run(self._narrative(judge, system, user))
+            raw = asyncio.run(self._narrative(judge, system, user, thinking_enabled=summary.get("thinking_enabled")))
             diagnosis = attach_narrative(summary, raw)["narrative"]
             if diagnosis["overall"].strip() or diagnosis["issues"] or diagnosis["uncertain"]:
                 summary["narrative_model"] = info
@@ -826,12 +845,15 @@ class RunManager:
         except Exception as exc:  # noqa: BLE001 - the deterministic summary is still available
             summary["narrative_error"] = f"模型调用失败（{type(exc).__name__}）"
 
-    async def _narrative(self, judge, system: str, user: str) -> str:
+    async def _narrative(self, judge, system: str, user: str, *, thinking_enabled: bool | None = None) -> str:
+        params: dict = {"temperature": 0, "max_tokens": 6000}
+        if thinking_enabled is not None:
+            params["reasoning_effort"] = "high" if thinking_enabled else "no_think"
         request = ModelRequest(
             role="verifier",
             messages=[Message(role="system", content=system), Message(role="user", content=user)],
             response_format={"type": "json_object"},
-            params={"temperature": 0, "max_tokens": 6000},
+            params=params,
         )
         response = await judge.complete(request)
         return response.content or ""

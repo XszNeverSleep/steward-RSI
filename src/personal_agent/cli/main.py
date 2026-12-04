@@ -5,6 +5,7 @@ from personal_agent.cli.commands.console import console_cmd
 from personal_agent.cli.commands.eval import eval_cmd
 from personal_agent.cli.commands.optimize import optimize_cmd
 from personal_agent.cli.commands.review import review_cmd
+from personal_agent.cli.commands.rsi import rsi_cmd
 from personal_agent.cli.commands.run import run_cmd
 from personal_agent.cli.commands.testbench import testbench_cmd
 from personal_agent.cli.commands.trace import trace_cmd
@@ -21,3 +22,4 @@ app.command("optimize")(optimize_cmd)
 app.command("compare")(compare_cmd)
 app.command("review")(review_cmd)
 app.command("testbench")(testbench_cmd)
+app.command("rsi")(rsi_cmd)
