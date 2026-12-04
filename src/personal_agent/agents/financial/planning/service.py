@@ -1289,6 +1289,33 @@ def _build_facts(
         required_phrases.append("未计入")
     if data.savings is not None:
         savings_block = _savings_block(data.savings)
+        # Feasibility inputs are facts too: without them the explainer is rejected for
+        # citing the surplus (or the profile income/expense) and falls back to bare numbers.
+        savings = data.savings
+        financial = data.financial_context
+        if financial is not None:
+            for key, label in (("monthly_income", "档案月收入"), ("monthly_expense", "档案月支出")):
+                value = getattr(financial, key, None)
+                if value is not None:
+                    savings_block.numbers.append(
+                        _number(key, label, value, "元", f"{value:.2f}", must=False)
+                    )
+        if savings.monthly_surplus is not None:
+            savings_block.numbers.append(
+                _number(
+                    "monthly_surplus",
+                    "每月结余",
+                    savings.monthly_surplus,
+                    "元",
+                    f"{savings.monthly_surplus:.2f}",
+                    must=False,
+                )
+            )
+        if savings.monthly_gap is not None and savings.monthly_gap > 0:
+            savings_block.lines.append(
+                "所需月存高于每月结余，可以考虑增加收入、减少支出或延长储蓄期限，"
+                "也可以按当前每月结余重新测算所需月数。"
+            )
         if data.home is not None and data.savings.mode == "solve_horizon":
             # Saving the whole surplus: the answer is the month count, not a feasibility verdict.
             savings_block.feasibility = None
