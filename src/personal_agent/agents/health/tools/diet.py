@@ -138,6 +138,54 @@ def estimate_meal_nutrition(items: list[FoodItem], allergies: list[str]) -> dict
     }
 
 
+COOKING_PREFIXES = ("清蒸", "水煮", "红烧", "清炒", "蒸", "煮", "烤", "炒", "煎")
+
+
+def food_key(name: str) -> str:
+    """Map a cooking variant onto its calorie-table entry (蒸红薯 -> 红薯)."""
+    if name in FOODS:
+        return name
+    for prefix in COOKING_PREFIXES:
+        base = name[len(prefix):] if name.startswith(prefix) else ""
+        if base in FOODS:
+            return base
+    return name
+
+
+def format_estimate(data: dict) -> str:
+    """Render the gram-based calculation; callers may only forward the explanation text."""
+    lines: list[str] = []
+    for row in data.get("items") or []:
+        name = str(row.get("name") or "食物")
+        try:
+            grams, kcal = float(row["grams"]), float(row["kcal"])
+        except (KeyError, TypeError, ValueError):
+            continue
+        rate = (row.get("per_100g") or {}).get("energy_kcal")
+        if rate is None:
+            food = FOODS.get(name)
+            rate = food[0] if food else None
+        try:
+            per_100g = float(rate) if rate is not None else None
+        except (TypeError, ValueError):
+            per_100g = None
+        if per_100g is not None:
+            origin = "营养成分表" if row.get("source") == "nutrition_label" else "热量表"
+            lines.append(
+                f"{name} {grams:g}g：每 100 克 {per_100g:g} kcal × {grams:g} ÷ 100 = {kcal:g} kcal"
+                f"（来源：{origin}，估算）"
+            )
+        else:
+            lines.append(f"{name} {grams:g}g：约 {kcal:g} kcal（模型估算，非热量表）")
+    try:
+        total = float(data.get("total_kcal") or 0)
+    except (TypeError, ValueError):
+        total = 0.0
+    if total:
+        lines.append(f"本餐合计约 {total:g} kcal（估算）。")
+    return "\n".join(lines)
+
+
 def generate_diet_plan(request: DietRequest, target: float) -> dict:
     base = [
         FoodItem(name=name, grams=grams, meal=meal)
@@ -279,7 +327,7 @@ async def manage_diet(ctx: HealthContext, request: DietRequest) -> HealthAbility
                 else "请核对食物和份量，尚未据图片生成正式热量结果。",
             )
         else:
-            items = request.items
+            items = [item.model_copy(update={"name": food_key(item.name)}) for item in request.items]
             if any(x.source != "user_text" for x in items):
                 raise HealthError("图片来源食物必须先核对，不能伪装成文本输入")
         if request.mode != "estimate" and (
@@ -292,6 +340,7 @@ async def manage_diet(ctx: HealthContext, request: DietRequest) -> HealthAbility
                 explanation="特殊人群不采用成人减重饮食目标，请遵医嘱。",
             )
         data = {}
+        estimate_lines = ""
         if request.mode != "plan":
             if not items:
                 return HealthAbilityResult(
@@ -317,13 +366,29 @@ async def manage_diet(ctx: HealthContext, request: DietRequest) -> HealthAbility
                 data["unknown_foods"] = []
                 data["total_kcal"] = round(sum(row["kcal"] for row in data["items"]), 2)
                 data["model_estimation_note"] = "估算，来源非热量表；配料与过敏安全尚未核实"
+            estimate_lines = format_estimate(data)
             if request.mode == "estimate":
                 if request.target_kcal is not None:
                     data["excess_kcal"] = round(data["total_kcal"] - request.target_kcal, 2)
+                lines = ["热量和价格为估算，份量可以修正；超标后恢复均衡饮食，不禁食补偿。"]
+                if estimate_lines:
+                    lines.append(estimate_lines)
+                if request.target_kcal is not None:
+                    remaining = request.target_kcal - data["total_kcal"]
+                    if remaining >= 0:
+                        lines.append(
+                            f"今日目标 {request.target_kcal:g} kcal，本餐约 {data['total_kcal']:g} kcal；"
+                            f"暂不计其他餐食，剩余额度约 {remaining:g} kcal（估算）。"
+                        )
+                    else:
+                        lines.append(
+                            f"今日目标 {request.target_kcal:g} kcal，本餐约 {data['total_kcal']:g} kcal，"
+                            f"已超出约 {-remaining:g} kcal；恢复正常均衡饮食即可。"
+                        )
                 return HealthAbilityResult(
                     sub_function="H5.2",
                     data=data,
-                    explanation="热量和价格为估算，份量可以修正；超标后恢复均衡饮食，不禁食补偿。",
+                    explanation="\n".join(lines),
                 )
         # Plan needs a daily calorie target. Never ask the user for an opaque kcal number:
         # if we don't yet know their goal, ask it (减脂/维持/增肌) plus optional allergies;
@@ -387,6 +452,16 @@ async def manage_diet(ctx: HealthContext, request: DietRequest) -> HealthAbility
         if request.allergies is None:
             allergy_note = "方案按常见食材搭配，如对某些食物过敏请告诉我，我会替换。"
         meals = format_plan(plan)
+        lines = [lead] if lead else []
+        if consumed > 0:
+            lines.append(f"已摄入约 {consumed:g} kcal，今日剩余额度约 {target:g} kcal。")
+        if estimate_lines:
+            lines.append(estimate_lines)
+        if meals:
+            lines.append(meals)
+        lines.append(
+            "方案仅供生活管理参考，慢病请遵医嘱；低嘌呤/控糖等个性化调整需专业审阅。" + allergy_note
+        )
         return HealthAbilityResult(
             sub_function=sub,
             safety_level="L1",
@@ -398,10 +473,7 @@ async def manage_diet(ctx: HealthContext, request: DietRequest) -> HealthAbility
                 if request.mode == "estimate_then_plan"
                 else ["H5.1"],
             },
-            explanation=lead
-            + (f"\n{meals}\n" if meals else "")
-            + "方案仅供生活管理参考，慢病请遵医嘱；低嘌呤/控糖等个性化调整需专业审阅。"
-            + allergy_note,
+            explanation="\n".join(lines),
         )
     except HealthError as exc:
         return HealthAbilityResult(
