@@ -1,21 +1,19 @@
-"""Optimizer guards, HY4 patch backend, change report, gate and version center (real git)."""
+"""Optimizer guards, tclaude (HY4) backend, change report, gate and version center (real git)."""
 
 import asyncio
 import json
 import subprocess
 import time
 
-import httpx
 import pytest
 import yaml
 
-from personal_agent.contracts.agent import Usage
 from personal_agent.evaluation import candidate_gate
 from personal_agent.evaluation.testbench.adapters import AgentOutcome
 from personal_agent.evaluation.testbench.dataset import Case
 from personal_agent.evaluation.testbench.runner import RunConfig, RunManager
 from personal_agent.evaluation.versions import VersionCenter, VersionError
-from personal_agent.optimization.backends.hy4_patch import HY4PatchBackend, apply_edits
+from personal_agent.optimization.backends.tclaude import HY4_MODEL, TClaudeBackend
 from personal_agent.optimization.guards import check_diff, scope_violations
 from personal_agent.optimization.optimizer import OptimizerService
 
@@ -45,7 +43,6 @@ from personal_agent.optimization.spec_builder import (
 )
 from personal_agent.optimization.triage import select_clusters
 from personal_agent.optimization.workspace import CandidateWorkspace
-from personal_agent.runtime.models.client import ModelResponse
 
 SCOPE = {
     "editable": ["src/personal_agent/agents/**"],
@@ -84,48 +81,72 @@ def test_guard_blocks_secrets_and_model_params_and_flags_review():
     assert any("memory.py" in r for r in report.review)
 
 
-def test_apply_edits_requires_unique_search_and_scope(tmp_path):
-    target = tmp_path / "src/personal_agent/agents/health/prompts"
-    target.mkdir(parents=True)
-    (target / "plan.md").write_text("健康规划器\n规则A\n规则A\n", encoding="utf-8")
-    (tmp_path / "configs").mkdir()
-    (tmp_path / "configs/models.yaml").write_text("x", encoding="utf-8")
-    spec = spec_from_clusters([], run_id="r", scope_config=SCOPE, baseline_version="abc", task_id="t-00000000")
-    applied, errors = apply_edits(tmp_path, [
-        {"path": "src/personal_agent/agents/health/prompts/plan.md", "search": "规则A", "replace": "规则B"},
-        {"path": "src/personal_agent/agents/health/prompts/plan.md", "search": "健康规划器\n", "replace": "健康规划器（改）\n"},
-        {"path": "configs/models.yaml", "search": "x", "replace": "y"},
-        "garbage",
-    ], spec)
-    assert len(applied) == 1 and len(errors) == 3
-    assert (tmp_path / "configs/models.yaml").read_text() == "x"
-    assert "健康规划器（改）" in (target / "plan.md").read_text()
+def tclaude_result(payload: dict, *, model: str = HY4_MODEL) -> str:
+    return json.dumps({"type": "result", "is_error": False, "result": json.dumps(payload, ensure_ascii=False),
+                       "num_turns": 3, "total_cost_usd": 0.01, "permission_denials": [],
+                       "modelUsage": {model: {"inputTokens": 1, "outputTokens": 1}}})
 
 
-class FakeOptimizerModel:
-    def __init__(self, payload):
-        self.payload = payload
-        self.requests = []
+class FakeTClaude:
+    """Stands in for the `tclaude -p` process: edits files in cwd, prints the result JSON."""
 
-    async def complete(self, request):
-        self.requests.append(request)
-        return ModelResponse(content=json.dumps(self.payload), model="hy4", usage=Usage(model_calls=1))
+    def __init__(self, act):
+        self.act = act
+        self.calls = []
+
+    async def __call__(self, cmd, stdin, cwd, env):
+        self.calls.append({"cmd": cmd, "brief": stdin, "cwd": cwd, "env": env})
+        data = json.loads(stdin.split("任务数据（JSON）：\n", 1)[1])
+        return 0, self.act(cwd, data), ""
 
 
-def test_hy4_backend_sends_only_spec_evidence_files(tmp_path):
-    path = tmp_path / "src/personal_agent/agents/steward/prompts"
-    path.mkdir(parents=True)
-    (path / "route.md").write_text("路由规则\n", encoding="utf-8")
-    model = FakeOptimizerModel({"hypothesis": "补充路由规则", "edits": [
-        {"path": "src/personal_agent/agents/steward/prompts/route.md", "search": "路由规则\n", "replace": "路由规则\n新增规则\n", "reason": "r"}]})
+def _init_git(root):
+    for args in (["init", "-q"], ["add", "-A"], ["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "init"]):
+        subprocess.run(["git", "-C", str(root), *args], check=True, capture_output=True)
+
+
+def test_tclaude_backend_runs_hy4_headless_with_scoped_permissions(tmp_path, monkeypatch):
+    route = "src/personal_agent/agents/steward/prompts/route.md"
+    (tmp_path / route).parent.mkdir(parents=True)
+    (tmp_path / route).write_text("路由规则\n", encoding="utf-8")
+    _init_git(tmp_path)
+    monkeypatch.setenv("TOKENLINK_API_KEY", "secret")
+
+    def act(cwd, data):
+        assert data["suggested_files"] == [route]
+        (cwd / route).write_text("路由规则\n新增规则\n", encoding="utf-8")
+        return tclaude_result({"hypothesis": "补充路由规则", "claimed_edits": [{"path": route}]})
+
+    runner = FakeTClaude(act)
     spec = spec_from_clusters([], run_id="r", scope_config=SCOPE, baseline_version="abc", task_id="t-00000001")
-    backend = HY4PatchBackend(model)
-    run = asyncio.run(backend.apply(spec, tmp_path, evidence={"clusters": []},
-                                    files=["src/personal_agent/agents/steward/prompts/route.md"]))
-    assert run.ok and backend.last["applied"]
-    assert model.requests[0].role == "optimizer"
-    sent = model.requests[0].messages[1].content
-    assert "路由规则" in sent and "reference_answer" not in sent
+    backend = TClaudeBackend(runner=runner)
+    run = asyncio.run(backend.apply(spec, tmp_path, evidence={"clusters": []}, files=[route]))
+    assert run.ok and backend.last["applied"] == [{"path": route}]
+    call = runner.calls[0]
+    cmd = call["cmd"]
+    assert cmd[cmd.index("--model") + 1] == HY4_MODEL
+    allowed = cmd[cmd.index("--allowedTools") + 1:cmd.index("--disallowedTools")]
+    assert "Bash" not in allowed and "Bash" in cmd[cmd.index("--disallowedTools"):]
+    deny = json.loads(cmd[cmd.index("--settings") + 1])["permissions"]["deny"]
+    assert "Read(./benchmarks/**)" in deny and "Edit(./configs/**)" in deny
+    assert "TOKENLINK_API_KEY" not in call["env"]
+    assert "reference_answer" not in call["brief"]
+
+
+def test_tclaude_backend_rejects_a_run_that_used_another_model(tmp_path):
+    rel = "src/personal_agent/agents/health/a.py"
+    (tmp_path / rel).parent.mkdir(parents=True)
+    (tmp_path / rel).write_text("X = 1\n", encoding="utf-8")
+    _init_git(tmp_path)
+
+    def act(cwd, data):
+        (cwd / rel).write_text("X = 2\n", encoding="utf-8")
+        return tclaude_result({"hypothesis": "h"}, model="claude-opus-5-5[1m]")
+
+    spec = spec_from_clusters([], run_id="r", scope_config=SCOPE, baseline_version="abc", task_id="t-00000002")
+    backend = TClaudeBackend(runner=FakeTClaude(act))
+    run = asyncio.run(backend.apply(spec, tmp_path, files=[]))
+    assert not run.ok and "HY4" in backend.last["errors"][0]
 
 
 def test_context_files_keep_ability_prompts_of_the_cluster(tmp_path):
@@ -270,27 +291,25 @@ def test_batch_to_candidate_and_review_via_real_worktrees(repo, monkeypatch, rec
         async def run_case(self, case, recorder):
             return AgentOutcome(status="success" if self.fixed or case.case_id != "H2-000" else "fail")
 
-    class Model(FakeOptimizerModel):
-        async def complete(self, request):
-            if not self.requests or not recover:
-                self.requests.append(request)
-                raise httpx.ReadTimeout("simulated")
-            if len(self.requests) == 1:
-                assert len(request.model_dump_json().encode()) < 32_001
-                self.requests.append(request)
-                return ModelResponse(content='{"edits":[]}', model="hy4", usage=Usage(model_calls=1))
-            assert "previous_rejection" in request.messages[-1].content
-            return await super().complete(request)
+    calls = []
 
-    model = Model({"hypothesis": "mock hypothesis", "edits": [
-        {"path": rel, "search": "X = 2  # uncommitted", "replace": "X = 3", "reason": "mock"},
-    ]})
+    async def tclaude(cmd, stdin, cwd, env):
+        calls.append(stdin)
+        if len(calls) == 1 or not recover:
+            (cwd / rel).write_text("half-written\n", encoding="utf-8")  # cancelled mid-edit
+            raise TimeoutError
+        if len(calls) == 2:
+            assert (cwd / rel).read_text(encoding="utf-8") == "X = 2  # uncommitted\n"  # reset before retry
+            return 0, tclaude_result({"hypothesis": "nothing to change"}), ""
+        assert "previous_rejection" in stdin
+        (cwd / rel).write_text("X = 3\n", encoding="utf-8")
+        return 0, tclaude_result({"hypothesis": "mock hypothesis", "claimed_edits": [{"path": rel}]}), ""
     manager = RunManager(repo, adapter_factory=Adapter, judge_factory=lambda: (None, {}))
     source_run = manager.run_blocking(RunConfig(dataset="demo", agent="health", split="train", version_id="v0"))
     summary = manager.verifier_summary(source_run)
     assert len(summary["batches"]) == 2 and summary["round"]["stats"]["verdicts"] == {"fail": 1, "pass": 50}
 
-    service = OptimizerService(repo, manager, versions, model_factory=lambda: model,
+    service = OptimizerService(repo, manager, versions, backend_factory=lambda: TClaudeBackend(runner=tclaude),
                                checks=lambda root: {"unit": {"ok": "X = 3" in (root / rel).read_text(encoding="utf-8")}})
     with pytest.raises(ValueError, match="问题簇"):
         service.start({"run_id": source_run, "clusters": ["invalid"]})
@@ -301,9 +320,8 @@ def test_batch_to_candidate_and_review_via_real_worktrees(repo, monkeypatch, rec
     assert service.running is None
     task = service.get(task_id)
     candidate = versions.candidate(task["candidate_id"])
-    first, retry = task["model_requests"][:2]
-    assert first["error"] == "ReadTimeout"
-    assert retry["request_bytes"] <= 32_000 < first["request_bytes"] <= 48_000
+    first = task["model_requests"][0]
+    assert first["error"] == "TimeoutError" and first["model_called"]
     assert versions.default_version() == "v0"
     assert (repo / rel).read_text(encoding="utf-8") == "X = 2  # uncommitted\n"
     assert not list((repo.parent / "wt" / "candidates").iterdir())
@@ -367,27 +385,22 @@ def test_full_plan_covers_every_cluster_in_one_task(repo, monkeypatch):
             broken = case.case_id in {"H2-000", "F1-000"} and not self.fixed
             return AgentOutcome(status="fail" if broken else "success")
 
-    class Model:
-        def __init__(self):
-            self.targets = []
+    targets = []
 
-        async def complete(self, request):
-            evidence = json.loads(request.messages[-1].content)["evidence"]
-            module = evidence["clusters"][0]["module_label"]
-            self.targets.append(module)
-            path, old, new = ((health, "X = 2  # uncommitted", "X = 3") if module == "Health Agent"
-                              else (financial, "Y = 2", "Y = 3"))
-            payload = {"hypothesis": f"fix {module}", "claimed_edits": [{"path": path}],
-                       "edits": [{"path": path, "search": old, "replace": new}]}
-            return ModelResponse(content=json.dumps(payload), model="hy4", usage=Usage(model_calls=1))
+    def act(cwd, data):
+        module = data["evidence"]["clusters"][0]["module_label"]
+        targets.append(module)
+        path, new = (health, "X = 3\n") if module == "Health Agent" else (financial, "Y = 3\n")
+        (cwd / path).write_text(new, encoding="utf-8")
+        return tclaude_result({"hypothesis": f"fix {module}", "claimed_edits": [{"path": path}]})
 
-    model = Model()
+    runner = FakeTClaude(act)
     manager = RunManager(repo, adapter_factory=Adapter, judge_factory=lambda: (None, {}))
     source_run = manager.run_blocking(RunConfig(dataset="demo", agent="health", split="train", version_id="v0"))
     summary = manager.get_run(source_run)["summary"]
     assert (summary["planned"], summary["done"], summary["verdicts"]) == (4, 4, {"fail": 2, "pass": 2})
 
-    service = OptimizerService(repo, manager, versions, model_factory=lambda: model,
+    service = OptimizerService(repo, manager, versions, backend_factory=lambda: TClaudeBackend(runner=runner),
                                checks=lambda root: {"unit": {"ok": True}})
     task_id = service.start({"run_id": source_run})["task_id"]
     deadline = time.monotonic() + 30
@@ -396,7 +409,7 @@ def test_full_plan_covers_every_cluster_in_one_task(repo, monkeypatch):
     task = service.get(task_id)
     assert task["full_plan"] is True and task["summary_title"].endswith("2 个问题簇")
     assert sorted(item["module_label"] for item in task["plan"]) == ["Financial Agent", "Health Agent"]
-    assert sorted(model.targets) == ["Financial Agent", "Health Agent"]
+    assert sorted(targets) == ["Financial Agent", "Health Agent"]
     assert {item["state"] for item in task["plan"]} == {"fixed"}
     assert sorted(item["fixed"] for item in task["plan"]) == [1, 1]
     diff = versions.diff(task["candidate_version"])

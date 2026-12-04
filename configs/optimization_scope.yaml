@@ -57,7 +57,7 @@ limits:
   max_patch_bytes: 200000
   max_model_calls: 12        # including transient retries
   max_model_input_bytes: 48000
-  model_call_timeout_s: 120
+  model_call_timeout_s: 1800   # one tclaude agent run (reads code, then edits)
   max_wall_s: 3600          # candidate generation phase for a selected scope
   full_plan_wall_s: 43200    # generation only; remaining clusters are reported as not attempted
   full_plan_max_changed_files: 40

@@ -1,4 +1,4 @@
-"""Optimizer loop (P3): Verifier summary → spec → isolated worktree → HY4 patch → guards →
+"""Optimizer loop (P3): Verifier summary → spec → isolated worktree → tclaude (HY4) edits → guards →
 automated tests → targeted + full training regression → gate → change report → user decision.
 
 Nothing here switches a version: the result is a *candidate* waiting in the testbench. Only
@@ -36,7 +36,8 @@ from personal_agent.evaluation.testbench.dataset import preferred_dataset
 from personal_agent.evaluation.testbench.models import TRANSIENT, ModelUnavailable
 from personal_agent.evaluation.testbench.runner import RunConfig, RunManager
 from personal_agent.evaluation.versions import VersionCenter
-from personal_agent.optimization.backends.hy4_patch import HY4PatchBackend
+from personal_agent.optimization.backends.base import CodingBackend
+from personal_agent.optimization.backends.tclaude import TClaudeBackend
 from personal_agent.optimization.guards import check_diff
 from personal_agent.optimization.report import consistency, file_changes, flowcharts, summary_text
 from personal_agent.optimization.spec_builder import (
@@ -113,7 +114,7 @@ class OptimizerService:
         manager: RunManager,
         versions: VersionCenter,
         *,
-        model_factory: Callable[[], object] | None,
+        backend_factory: Callable[[], CodingBackend] | None = TClaudeBackend,
         checks: Callable[[Path], dict] = run_checks,
         user_batch_loader: Callable[[str], dict] | None = None,
         default_dataset: str | None = None,
@@ -121,7 +122,7 @@ class OptimizerService:
         self.repo = repo
         self.manager = manager
         self.versions = versions
-        self.model_factory = model_factory
+        self.backend_factory = backend_factory
         self.checks = checks
         self.user_batch_loader = user_batch_loader
         self.default_dataset = default_dataset
@@ -164,8 +165,8 @@ class OptimizerService:
 
     # ------------------------------------------------------------------ start
     def start(self, body: dict) -> dict:
-        if self.model_factory is None:
-            raise ValueError("Optimizer 模型（HY4 optimizer 角色）不可用：请配置 TOKENLINK_API_KEY")
+        if self.backend_factory is None:
+            raise ValueError("Optimizer 不可用：找不到 tclaude（需要已登录的 tclaude，模型固定 HY4）")
         batch_id = str(body.get("user_batch") or "")
         if batch_id:
             if self.user_batch_loader is None:
@@ -280,29 +281,28 @@ class OptimizerService:
         for call in range(2):
             remaining = deadline - time.monotonic()
             if remaining <= 0 or task["model_calls"] >= int(limits.get("max_model_calls", 12)):
-                raise ProposalError("HY4 调用次数或生成时间预算已耗尽")
+                raise ProposalError("Optimizer 调用次数或生成时间预算已耗尽")
             if call:
-                self._stage(task, "patch", "HY4 请求出现瞬时故障，使用更小的上下文重试一次")
+                self._stage(task, "patch", "tclaude 出现瞬时故障，还原工作区后重试一次")
                 await asyncio.sleep(min(2, remaining / 2))
             error = None
             try:
                 timeout = min(float(limits.get("model_call_timeout_s", 120)), deadline - time.monotonic())
                 async with asyncio.timeout(timeout):
-                    return await backend.apply(spec, root, evidence=evidence, files=files,
-                                               max_input_bytes=cap if not call else cap * 2 // 3)
+                    return await backend.apply(spec, root, evidence=evidence, files=files, max_input_bytes=cap)
             except (TimeoutError, httpx.TransportError, ModelUnavailable) as exc:
                 error = type(exc).__name__
                 transient = not isinstance(exc, ModelUnavailable) or TRANSIENT.search(str(exc))
                 if call or not transient:
                     if isinstance(exc, (TimeoutError, httpx.TimeoutException)):
-                        raise ProposalError("HY4 生成修改超时；没有应用变更，可检查模型服务后重新提交") from None
-                    raise ProposalError(f"HY4 生成修改失败（{error}）；没有应用变更") from None
+                        raise ProposalError("tclaude（HY4）生成修改超时；没有应用变更，可检查模型服务后重新提交") from None
+                    raise ProposalError(f"tclaude（HY4）生成修改失败（{error}）；没有应用变更") from None
             finally:
                 meta = {k: backend.last.get(k) for k in ("request_bytes", "seconds", "model_called")}
                 task["model_calls"] += int(bool(meta["model_called"]))
                 task["model_requests"].append(meta | {"error": error})
                 self.save(task)
-        raise ProposalError("HY4 未返回补丁")
+        raise ProposalError("tclaude 未返回修改")
 
     def _generate(self, task, spec, clusters, evidence, scope, backend, checkpoint, deadline, *, index=None,
                   original=None, combined_scope=None):
@@ -320,7 +320,7 @@ class OptimizerService:
                 self._stage(task, "workspace", f"第 {attempt} 次尝试：创建隔离工作区")
                 root = workspace.create(detached=index is not None)
                 files = context_files(root, clusters)
-                self._stage(task, "patch", "HY4 根据证据生成修改" if not feedback else "HY4 根据上次拒绝原因修正修改")
+                self._stage(task, "patch", "tclaude（HY4）根据证据修改代码" if not feedback else "tclaude（HY4）根据上次拒绝原因修正修改")
                 run = asyncio.run(self._propose(task, backend, spec, root, evidence | feedback, files, limits, deadline))
                 proposal = dict(backend.last)
                 changed = workspace.changed_paths()
@@ -413,7 +413,7 @@ class OptimizerService:
     def _execute(self, task, spec: OptimizationSpec, clusters, evidence, scope) -> None:
         limits = scope.get("limits") or {}
         parent_commit = spec.baseline_version
-        backend = HY4PatchBackend(self.model_factory())
+        backend = self.backend_factory()
         candidate = self.versions.new_candidate(parent=task["parent_version"], task={
             "task_id": task["task_id"], "source_run": task["source_run"], "clusters": task["clusters"]})
         task.update(candidate_id=candidate["candidate_id"], model_calls=0, model_requests=[],

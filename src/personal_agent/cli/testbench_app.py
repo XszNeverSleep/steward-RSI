@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import asyncio
 import re
+import shutil
 from pathlib import Path
 
 from personal_agent.cli.testbench_state import StateInspector
@@ -15,14 +16,11 @@ from personal_agent.cli.testbench_wiring import steward_adapter
 from personal_agent.cli.wiring import REPO_ROOT, ensure_api_key, load_local_env
 from personal_agent.evaluation.gitops import GitError
 from personal_agent.evaluation.testbench.conversations import ConversationManager
-from personal_agent.evaluation.testbench.models import (
-    ModelUnavailable,
-    RoleModelClient,
-    load_env_file,
-)
+from personal_agent.evaluation.testbench.models import load_env_file
 from personal_agent.evaluation.testbench.runner import RunConfig, RunManager
 from personal_agent.evaluation.testbench.version_worker import WorkerPool
 from personal_agent.evaluation.versions import VersionCenter
+from personal_agent.optimization.backends.tclaude import TClaudeBackend
 from personal_agent.optimization.optimizer import OptimizerService
 
 FLOW = """flowchart LR
@@ -31,7 +29,7 @@ FLOW = """flowchart LR
     C -->|need_info| D["测试台弹窗补充信息"]
     D -->|多轮修订替代旧结论| C
     C --> E["batch / 全轮总结（无待定后完成）"]
-    E --> F["HY4 Optimizer：隔离工作区生成 diff"]
+    E --> F["Optimizer：tclaude（HY4）在隔离 worktree 里改代码"]
     F --> G["范围/密钥/参数守卫"]
     G --> H["自动测试 + 定向回归 + 完整训练回归"]
     H --> I["Gate 检查清单"]
@@ -54,7 +52,7 @@ class TestbenchExtension:
             judge_factory=self.manager.judge_factory,
         )
         self.optimizer = OptimizerService(
-            repo, self.manager, self.versions, model_factory=self._optimizer_model(),
+            repo, self.manager, self.versions, backend_factory=self._optimizer_backend(),
             user_batch_loader=self.conversations.load_batch,
         )
 
@@ -79,12 +77,9 @@ class TestbenchExtension:
         return self.pool.adapter(version_id, agent="steward",
                                  options={"thinking_enabled": True, "media_mode": "simulated"})
 
-    def _optimizer_model(self):
-        try:
-            client = RoleModelClient(self.manager.config_path, "optimizer")
-        except (KeyError, ModelUnavailable):
-            return None
-        return (lambda: client) if client.available else None
+    def _optimizer_backend(self):
+        command = shutil.which("tclaude")
+        return (lambda: TClaudeBackend(command=command)) if command else None
 
     # ------------------------------------------------------------------ server hooks
     def status(self) -> dict:
@@ -93,7 +88,7 @@ class TestbenchExtension:
                    if c.get("state") == "evaluated" and not c.get("decision")]
         return {
             "pointers": state["pointers"],
-            "optimizer_model": self._optimizer_model() is not None,
+            "optimizer_model": self.optimizer.backend_factory is not None,
             "optimizer_running": self.optimizer.running,
             "pending_candidates": [
                 {"candidate_id": c["candidate_id"], "version_id": c.get("version_id"),

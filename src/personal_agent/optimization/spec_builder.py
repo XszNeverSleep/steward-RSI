@@ -1,4 +1,4 @@
-"""Verifier summary → OptimizationSpec + an evidence pack the HY4 Optimizer may see.
+"""Verifier summary → OptimizationSpec + an evidence pack the Optimizer (tclaude on HY4) may see.
 
 The pack contains only optimizer-visible material (training / authorised user samples): the
 cluster evidence, the relevant source files of the targeted modules and the scope rules.

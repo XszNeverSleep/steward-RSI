@@ -459,7 +459,7 @@ const RSI = (() => {
       const runs = (state.runs || []).filter((r) => r.state === "done" && r.source !== "acceptance");
       const runSel = dropdown({ label: "来源运行（训练集）" }, runs.map((r) => [r.run_id, `${r.label || r.run_id}（${r.agent} · ${r.version?.version_id || "workspace"}）`]));
       openModal("Optimizer 迭代",
-        el("div", { class: "small muted" }, "HY4 Optimizer 只读取训练集/用户样本的 Verifier 总结；在隔离 git worktree 中生成 diff → 守卫 → 自动测试 → 定向与完整训练回归 → Gate → 弹窗等你确认。不训练、不改模型参数。"),
+        el("div", { class: "small muted" }, "Optimizer 用 tclaude（模型固定 HY4）只读取训练集/用户样本的 Verifier 总结；在隔离 git worktree 中直接改代码 → 守卫 → 自动测试 → 定向与完整训练回归 → Gate → 弹窗等你确认。不训练、不改模型参数。"),
         el("div", { class: "form" }, ...field("来源运行（训练集）", runSel)),
         el("div", { class: "form-actions" },
           el("button", { class: "btn", onclick: () => openSummary(runSel.value), disabled: !runs.length }, "先看 Verifier 总结"),
@@ -881,7 +881,7 @@ const RSI = (() => {
         const add = (text, cls) => { const c = chip(text, cls); c.classList.add("rsi-chip"); env.append(c); };
         add(`批准版 ${s.pointers.approved}`, "pass");
         if (s.pointers.experimental) add(`实验版 ${s.pointers.experimental}`, "warn");
-        add(s.optimizer_model ? "Optimizer HY4 ✓" : "Optimizer 不可用", s.optimizer_model ? "pass" : "warn");
+        add(s.optimizer_model ? "Optimizer tclaude(HY4) ✓" : "Optimizer 不可用（未找到 tclaude）", s.optimizer_model ? "pass" : "warn");
         if (s.optimizer_running) add(`优化中 ${s.optimizer_running}`, "warn");
         for (const c of s.pending_candidates) {
           if (!c.notified && !rsi.notified.has(c.candidate_id) && $("modal").classList.contains("hidden")) {

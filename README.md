@@ -135,7 +135,7 @@ nohup .venv/bin/agent console --port 8766 > artifacts/logs/console.log 2>&1 &
 
 启动：`uv run agent testbench --port 8765` → <http://127.0.0.1:8765/>
 
-RSI 自迭代闭环的操作界面。可以指定代码版本把 Steward 对评测数据集跑端到端（每个样本用隔离的档案和记忆），HY4 Verifier 逐样本判分（追问通过 / 回答通过 / 失败 / 待定 / 待补充，待补充时可补充信息再续跑），再把只含训练集和用户样本的总结交给 HY4 Optimizer，在隔离的 git worktree 里生成改动、经守卫与回归测试和 Gate 后，由弹窗选择实验更新 / 正式更新 / 保持 / 丢弃。顶部按钮还提供数据审计（缺图修复、同族标记、验收权限、审计清单与数据版本冻结）、闭环流程图、用户对话分组、版本中心与回滚、记忆与健康档案的查看和校准。
+RSI 自迭代闭环的操作界面。可以指定代码版本把 Steward 对评测数据集跑端到端（每个样本用隔离的档案和记忆），HY4 Verifier 逐样本判分（追问通过 / 回答通过 / 失败 / 待定 / 待补充，待补充时可补充信息再续跑），再把只含训练集和用户样本的总结交给 Optimizer（本机 tclaude，模型固定 HY4），在隔离的 git worktree 里直接改代码、经守卫与回归测试和 Gate 后，由弹窗选择实验更新 / 正式更新 / 保持 / 丢弃。顶部按钮还提供数据审计（缺图修复、同族标记、验收权限、审计清单与数据版本冻结）、闭环流程图、用户对话分组、版本中心与回滚、记忆与健康档案的查看和校准。
 
 352 条独立验收集按用例标 `acceptance_only`，不会进入 Verifier 证据、RSI 任务包或 Optimizer；验收运行只允许使用已冻结的数据版本（当前为 `cases_v4`）。真实 HY4 调用需在 `.env` 配好 `TOKENLINK_API_KEY` 后才可用。首次启动会把当前工作区存成基线版本 `v0`（写入 git ref `refs/rsi/versions/v0`），建议代码整理好后再第一次启动。详见 [`docs/plans/Verifier与Optimizer闭环实施计划.md`](docs/plans/Verifier与Optimizer闭环实施计划.md)。
 

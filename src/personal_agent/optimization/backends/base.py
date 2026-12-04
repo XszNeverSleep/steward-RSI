@@ -13,7 +13,7 @@ class BackendRun(BaseModel):
 
 
 class CodingBackend(Protocol):
-    """Swappable coding agent (Codex CLI first; Codex SDK / Claude Code later)."""
+    """Coding agent that edits a candidate worktree (tclaude on HY4; Codex CLI reserved)."""
 
     name: str
 

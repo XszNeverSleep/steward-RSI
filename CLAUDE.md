@@ -4,7 +4,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 ## 项目定位
 
-分层 Personal Agent 研究平台：Steward + Financial/Health 子 Agent + Verifier + RSI Optimizer（HY4 出补丁，`optimization/backends/codex_cli.py` 仍是预留后端）。当前是研究型原型，运行数据用 JSONL、配置/声明用 YAML，外部模型走 tokenlink 的 OpenAI 兼容接口。RSI 只迭代 Agent 系统（代码、prompt、协作、记忆机制），不训练或微调模型。
+分层 Personal Agent 研究平台：Steward + Financial/Health 子 Agent + Verifier + RSI Optimizer（tclaude 无人值守改代码，模型固定 `claude-hy4[1m]`；`optimization/backends/codex_cli.py` 是预留后端）。当前是研究型原型，运行数据用 JSONL、配置/声明用 YAML，外部模型走 tokenlink 的 OpenAI 兼容接口。RSI 只迭代 Agent 系统（代码、prompt、协作、记忆机制），不训练或微调模型。
 
 先读这些文档，不要凭记忆猜产品行为：
 
@@ -37,7 +37,7 @@ uv run python -m personal_agent.agents.financial.devtools.server --port 8767 --o
 
 - CI 目前只跑 `uv run lint-imports`；`pytest` / `ruff` 需要本地跑。确定性测试约 1240 条，跑完约 45s。
 - `live` 测试从 `.env` 的 `TOKENLINK_API_KEY` 读取凭证；`.env` 已被 gitignore。
-- tokenlink 与模型绑定在 `configs/models.yaml`：`sub_agent` → `hy4-flash`；`steward` / `judge` / `verifier` / `optimizer` → `hy4`。各 provider 的 key 由 `cli/wiring._load_provider_keys` 从 `.env` 补进进程，不会静默降级到别的 key。
+- tokenlink 与模型绑定在 `configs/models.yaml`：`sub_agent` → `hy4-flash`；`steward` / `judge` / `verifier` → `hy4`。Optimizer 不走 tokenlink，而是调用本机已登录的 `tclaude`，模型固定为 tclaude 网关的 `claude-hy4[1m]`（`configs/models.yaml` 里的 `optimizer` 角色已不再使用）。各 provider 的 key 由 `cli/wiring._load_provider_keys` 从 `.env` 补进进程，不会静默降级到别的 key。
 - 控制台和测试台都只绑 `127.0.0.1`；局域网入口（`cli/lan*.py`、`cli/console/account_server.py`）是另外启动的 HTTPS 服务，只放行私网段，凭证用 `STEWARD_LAN_PASSWORD` 和邀请码。
 - 如果 `uv` 不在 PATH，按 `README.md` 设置本机 conda 环境的 PATH。
 
@@ -76,7 +76,7 @@ src/personal_agent/
 ├── evaluation/       testbench/（批跑 runner、Steward 适配器、版本 worker、数据审计、用户对话、前端）
 │                     · versions（版本中心）· candidate_gate（候选门禁）· gitops
 ├── optimization/     optimizer（任务编排）· spec_builder · triage · guards · workspace · report
-│                     · backends/hy4_patch（HY4 出结构化补丁）· prompts/patch.md
+│                     · backends/tclaude（tclaude + HY4 在 worktree 里改代码）· prompts/tclaude.md
 └── cli/              wiring · console/（Steward 控制台 + 账号控制台）· testbench_app/state/wiring
                       · agent_worker（指定版本的子进程）· accounts / account_console / account_reviews
                       · lan / lan_viewer / lan_security（局域网 HTTPS 入口）
@@ -90,7 +90,7 @@ src/personal_agent/
 
 1. **批跑**：`evaluation/testbench/runner.RunManager` 用 `steward_adapter` 走生产 Steward → Health/Financial 链路，每个样本用隔离的档案和记忆（`cli/testbench_wiring.py`）。指定版本时由 `version_worker` 起子进程 `cli/agent_worker.py`，只把该版本的代码放进 `PYTHONPATH`；Verifier 和 Gate 不在 worker 里跑。
 2. **Verifier**：`verification/episode.py` 先做确定性检查，再用 `verifier` 角色（hy4）逐样本判分，结果分为追问通过 / 回答通过 / 失败 / 待定 / 待补充；待补充的样本补完信息后可以续跑。`summary.py` 先按 batch 诊断，再汇总全轮（以不足为主，保留少量成功对照）。用户真实对话由 `conversations.py` + `grouping.py` 切成问题级 episode，经 `user_episode.py` 判分。
-3. **Optimizer**：`optimization/optimizer.OptimizerService.start()` 只接受训练集或获准留存的用户样本的总结。全轮优化要求未筛选、完整执行的训练运行。流程是 `triage` 选失败簇 → `spec_builder` 生成规格和证据包 → `workspace` 在 `PA_WORKTREE_DIR`（默认 `<repo>/../.steward-rsi-worktrees`）下按已批准版本开 worktree → `backends/hy4_patch` 让 `optimizer` 角色（hy4）输出结构化 search/replace（模型不执行代码）→ `guards.check_diff` 按 `configs/optimization_scope.yaml` 检查路径范围、密钥、模型参数和受保护符号 → 跑 unit / regression / integration → 定向回归 + 完整训练回归 → `evaluation/candidate_gate` → `report` 生成修改清单和流程图。
+3. **Optimizer**：`optimization/optimizer.OptimizerService.start()` 只接受训练集或获准留存的用户样本的总结。全轮优化要求未筛选、完整执行的训练运行。流程是 `triage` 选失败簇 → `spec_builder` 生成规格和证据包 → `workspace` 在 `PA_WORKTREE_DIR`（默认 `<repo>/../.steward-rsi-worktrees`）下按已批准版本开 worktree → `backends/tclaude` 在 worktree 里跑 `tclaude -p --model claude-hy4[1m]`：只开 Read/Grep/Glob/Edit/Write，禁 Bash/网络/MCP/子 Agent；用 `--settings` 的 deny 规则禁止编辑 forbidden 路径、禁止读取 `benchmarks/` `data/` `artifacts/` `.env`；子进程环境去掉 `TOKENLINK*` / `HEALTH_*` 等密钥；运行结果里出现非 HY4 的模型直接判失败；每次运行前 `git reset --hard` 还原到基线 → `guards.check_diff` 按 `configs/optimization_scope.yaml` 检查路径范围、密钥、模型参数和受保护符号 → 跑 unit / regression / integration → 定向回归 + 完整训练回归 → `evaluation/candidate_gate` → `report` 生成修改清单和流程图。
 4. **决定**：候选停在测试台，由人在弹窗里选择实验更新 / 正式更新 / 保持 / 丢弃。`evaluation/versions.VersionCenter` 维护版本：首次启动把当前工作区存成 `v0`（git ref `refs/rsi/versions/v0`），之后可以回滚到任意已批准版本。
 
 不可破的规则：
@@ -152,7 +152,7 @@ artifacts/logs/                     testbench.log / console.log（按 README 的
 | 大内总管（Steward） | ✅ 已实现 | `agents/steward/`；测试 `tests/regression/steward/`、`tests/integration/test_steward_real_agents.py`；多域并行 + 一层依赖；金融记忆 + 健康档案统一在 `artifacts/health/health.sqlite3`（加密）；测试台 `uv run agent console --port 8766 --open` |
 | RSI 测试台 | ✅ 已实现（`steward/fenhe`） | `cli/testbench_app.py` + `evaluation/testbench/`；`uv run agent testbench --port 8765`；测试 `tests/regression/testbench/`、`tests/integration/test_testbench_steward_loop.py` |
 | Verifier | ✅ 测试台内可用 | `verification/episode.py`、`summary.py`、`grouping.py`、`user_episode.py`、`account_episode.py`；hy4 `verifier` 角色；测试 `test_verifier_loop.py`、`test_account_episode.py` |
-| Optimizer | ✅ 测试台内可用 | `optimization/`（hy4 结构化补丁 + 守卫 + worktree + 回归 + Gate）；人工确认才切版本；测试 `test_optimizer_loop.py` |
+| Optimizer | ✅ 测试台内可用 | `optimization/`（tclaude(HY4) 改代码 + 守卫 + worktree + 回归 + Gate）；人工确认才切版本；测试 `test_optimizer_loop.py` |
 | 版本中心 / 候选门禁 | ✅ 已实现 | `evaluation/versions.py`、`candidate_gate.py`、`gitops.py`；版本存为 `refs/rsi/versions/*` |
 | 数据审计 | ✅ 已实现 | `evaluation/testbench/audit.py`；冻结版本 `benchmarks/datasets/cases_v4`（1458 训练 / 352 验收）；测试 `test_data_audit.py` |
 | 账号控制台 / 局域网入口 | ✅ 已实现 | `cli/accounts.py`、`cli/console/account_*`、`cli/lan*.py`；测试 `test_account_console.py`、`test_lan*.py`、`tests/unit/cli/test_accounts.py` |
