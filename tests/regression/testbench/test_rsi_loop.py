@@ -103,7 +103,7 @@ class FakeBackend:
         self.write_fix = write_fix
         self.last = {}
 
-    async def apply(self, spec, workdir, *, evidence=None, files=None, max_input_bytes=0):
+    async def apply(self, spec, workdir, *, evidence=None, files=None, max_input_bytes=0, log=None):
         if self.write_fix:
             (workdir / REL).write_text("X = 2\n\n", encoding="utf-8")
         self.last = {"hypothesis": "修复", "usage": {"cost_usd": 0.01}, "errors": [],

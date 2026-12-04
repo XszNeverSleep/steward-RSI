@@ -239,8 +239,9 @@ class RSILoop:
                 backend = self.backend_factory()
                 progress(f"第 {attempt} 次尝试：tclaude（HY4）在 {root.name} 里改代码")
                 timeout = float(limits.get("model_call_timeout_s", 1800))
+                log = self.root / f"{loop_id}-r{round_no}-a{attempt}.tclaude.log"
                 coro = backend.apply(spec, root, evidence=evidence | feedback,
-                                     files=context_files(root, clusters))
+                                     files=context_files(root, clusters), log=log)
 
                 async def bounded(call=coro, limit=timeout):
                     async with asyncio.timeout(limit):

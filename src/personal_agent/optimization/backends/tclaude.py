@@ -31,19 +31,46 @@ DISALLOWED_TOOLS = ["Bash", "WebFetch", "WebSearch", "Task", "NotebookEdit"]
 HIDDEN = ["benchmarks/**", "data/**", "artifacts/**", ".env", ".env.*"]
 SCRUBBED_PREFIXES = ("TOKENLINK", "HEALTH_", "PA_HELDOUT", "OPENAI")
 
-Runner = Callable[[list[str], str, Path, dict[str, str]], Awaitable[tuple[int, str, str]]]
+Runner = Callable[..., Awaitable[tuple[int, str, str]]]
 
 
-async def run_process(cmd: list[str], stdin: str, cwd: Path, env: dict[str, str]) -> tuple[int, str, str]:
-    # Own process group: `tclaude` is a shell/node wrapper that spawns the real CLI, so killing
-    # only the direct child leaves the grandchild holding stdout and communicate() never returns.
+async def run_process(cmd: list[str], stdin: str, cwd: Path, env: dict[str, str],
+                      log: Path | None = None) -> tuple[int, str, str]:
+    """Run to completion, optionally streaming every stdout line into ``log`` as it arrives.
+
+    Own process group: `tclaude` is a shell/node wrapper that spawns the real CLI, so killing
+    only the direct child leaves the grandchild holding stdout and the read never returns."""
     proc = await asyncio.create_subprocess_exec(
         *cmd, cwd=str(cwd), env=env, stdin=asyncio.subprocess.PIPE,
         stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE,
         start_new_session=True,
     )
+    lines: list[str] = []
+
+    async def drain() -> bytes:
+        err = await proc.stderr.read()
+        return err
+
+    async def capture() -> None:
+        assert proc.stdout is not None
+        handle = log.open("w", encoding="utf-8") if log else None
+        try:
+            async for raw in proc.stdout:
+                text = raw.decode(errors="replace")
+                lines.append(text)
+                if handle:
+                    handle.write(text)
+                    handle.flush()
+        finally:
+            if handle:
+                handle.close()
+
     try:
-        out, err = await proc.communicate(stdin.encode())
+        proc.stdin.write(stdin.encode())
+        await proc.stdin.drain()
+        proc.stdin.close()
+        err_bytes, _ = await asyncio.gather(capture(), drain())
+        await proc.wait()
     except BaseException:  # cancelled by the optimizer's timeout: never leave the agent running
         try:
             os.killpg(proc.pid, signal.SIGKILL)
@@ -51,7 +78,32 @@ async def run_process(cmd: list[str], stdin: str, cwd: Path, env: dict[str, str]
             proc.kill()
         await proc.wait()
         raise
-    return proc.returncode or 0, out.decode(errors="replace"), err.decode(errors="replace")
+    return proc.returncode or 0, "".join(lines), err_bytes.decode(errors="replace")
+
+
+def _events(raw: str) -> list[dict]:
+    """stream-json stdout, or one plain JSON object from an older ``--output-format json`` run."""
+    events = []
+    for line in (raw or "").splitlines():
+        try:
+            item = json.loads(line)
+        except json.JSONDecodeError:
+            continue
+        if isinstance(item, dict):
+            events.append(item)
+    return events
+
+
+def last_result(raw: str) -> dict | None:
+    for event in reversed(_events(raw)):
+        if event.get("type") == "result":
+            return event
+    return None
+
+
+def tool_calls(raw: str) -> int:
+    return sum(1 for event in _events(raw) if event.get("type") == "assistant"
+               and any(part.get("type") == "tool_use" for part in (event.get("message") or {}).get("content") or []))
 
 
 def parse_json(raw: str) -> dict:
@@ -89,7 +141,7 @@ class TClaudeBackend:
 
     def command_line(self, spec: OptimizationSpec) -> list[str]:
         return [
-            self.command, "-p", "--model", self.model, "--output-format", "json",
+            self.command, "-p", "--model", self.model, "--output-format", "stream-json", "--verbose",
             "--permission-mode", "acceptEdits",
             "--allowedTools", *ALLOWED_TOOLS, "--disallowedTools", *DISALLOWED_TOOLS,
             "--settings", permission_settings(spec),
@@ -103,7 +155,7 @@ class TClaudeBackend:
 
     async def apply(
         self, spec: OptimizationSpec, workdir: Path, *, evidence: dict | None = None,
-        files: list[str] | None = None, max_input_bytes: int = 48_000,
+        files: list[str] | None = None, max_input_bytes: int = 48_000, log: Path | None = None,
     ) -> BackendRun:
         brief = self.brief(spec, evidence or {}, list(files or []))
         self.last = {"request_bytes": len(brief.encode()), "model_called": False, "files": list(files or [])}
@@ -116,16 +168,17 @@ class TClaudeBackend:
         started = time.perf_counter()
         self.last["model_called"] = True
         try:
-            code, out, err = await self.runner(self.command_line(spec), brief, workdir, agent_env())
+            kwargs = {"log": log} if self.runner is run_process else {}
+            code, out, err = await self.runner(self.command_line(spec), brief, workdir, agent_env(), **kwargs)
         finally:
             self.last["seconds"] = round(time.perf_counter() - started, 2)
-        try:
-            result = json.loads(out)
-        except json.JSONDecodeError:
-            raise ModelUnavailable(f"tclaude 退出码 {code}：{(err or out)[-300:]}") from None
+        result = last_result(out)
+        if result is None:
+            raise ModelUnavailable(f"tclaude 退出码 {code}：{(err or out)[-300:]}")
         models = sorted(result.get("modelUsage") or {})
         self.last["usage"] = {"cost_usd": result.get("total_cost_usd"), "turns": result.get("num_turns"),
-                              "models": models, "denials": len(result.get("permission_denials") or [])}
+                              "models": models, "denials": len(result.get("permission_denials") or []),
+                              "tool_calls": tool_calls(out), "log": str(log) if log else None}
         if code or result.get("is_error"):
             raise ModelUnavailable(f"tclaude 失败：{str(result.get('result') or err)[-300:]}")
         changed = [p for p in git(workdir, "status", "--porcelain", "--untracked-files=all").splitlines() if p]
