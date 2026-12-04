@@ -48,8 +48,8 @@ async def run_process(cmd: list[str], stdin: str, cwd: Path, env: dict[str, str]
     lines: list[str] = []
 
     async def drain() -> bytes:
-        err = await proc.stderr.read()
-        return err
+        assert proc.stderr is not None
+        return await proc.stderr.read()
 
     async def capture() -> None:
         assert proc.stdout is not None
@@ -66,10 +66,11 @@ async def run_process(cmd: list[str], stdin: str, cwd: Path, env: dict[str, str]
                 handle.close()
 
     try:
+        assert proc.stdin is not None
         proc.stdin.write(stdin.encode())
         await proc.stdin.drain()
         proc.stdin.close()
-        err_bytes, _ = await asyncio.gather(capture(), drain())
+        _, err_bytes = await asyncio.gather(capture(), drain())
         await proc.wait()
     except BaseException:  # cancelled by the optimizer's timeout: never leave the agent running
         try:

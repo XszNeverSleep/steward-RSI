@@ -82,6 +82,26 @@ def test_guard_blocks_secrets_and_model_params_and_flags_review():
     assert any("memory.py" in r for r in report.review)
 
 
+def test_run_process_streams_stdout_to_the_log(tmp_path):
+    """A prior version unpacked gather() in the wrong order and crashed on every real run."""
+    import sys
+
+    from personal_agent.optimization.backends.tclaude import last_result, run_process
+
+    script = tmp_path / "emit.py"
+    script.write_text(
+        "import json, sys\nsys.stdin.read()\n"
+        "print(json.dumps({'type': 'assistant', 'message': {'content': []}}))\n"
+        "print(json.dumps({'type': 'result', 'is_error': False, 'result': '{}'}))\n"
+        "print('warn', file=sys.stderr)\n", encoding="utf-8")
+    log = tmp_path / "run.log"
+    code, out, err = asyncio.run(run_process([sys.executable, str(script)], "brief", tmp_path, {}, log=log))
+
+    assert code == 0 and err.strip() == "warn"
+    assert last_result(out) == {"type": "result", "is_error": False, "result": "{}"}
+    assert len(log.read_text(encoding="utf-8").splitlines()) == 2
+
+
 def test_run_process_kills_the_whole_group_on_cancel(tmp_path):
     """tclaude is a wrapper: killing only the direct child leaves the CLI holding stdout."""
     import signal
