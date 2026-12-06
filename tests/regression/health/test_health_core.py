@@ -380,6 +380,10 @@ async def test_exercise_constraints_and_redirection(context):
     assert all(
         sum(x["minutes"] for x in session["blocks"]) == 40 for session in result.data["sessions"]
     )
+    # The tool gives constraints and principles, not hand-picked exercises.
+    assert any("膝伤" in line for line in result.data["guidelines"])
+    assert "周一" in result.explanation and "40 分钟" in result.explanation
+    assert "墙壁俯卧撑" not in result.explanation
     result = await generate_exercise_plan(context, ExercisePlanRequest(symptoms="胸口疼"))
     assert result.safety_level == "L3" and result.data["redirected_from"] == "H6"
     assert (await generate_exercise_plan(context, ExercisePlanRequest())).status == "need_info"

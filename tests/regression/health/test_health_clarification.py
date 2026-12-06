@@ -142,6 +142,48 @@ async def test_h6_partial_answers_and_rotation(setup):
     assert (await agent.run(runtime)).status == AgentStatus.BLOCKED
 
 
+async def test_h6_success_is_expanded_into_a_week_by_the_reply_stage(tmp_path):
+    store = SQLiteHealthStore(tmp_path / "exercise.db", os.urandom(32))
+    agent = HealthAgent(owner="synthetic-owner", store=store, allow_model_data=True)
+    prompts = []
+
+    class Writer:
+        async def complete(self, request):
+            prompts.append(str(request.messages[0].content))
+            return ModelResponse(
+                content="周一：快走热身 5 分钟，快走 20 分钟，拉伸 5 分钟。\n周三：同样安排。",
+                model="synthetic-model",
+                usage=Usage(model_calls=1, input_tokens=20, output_tokens=20),
+            )
+
+    charges = []
+    runtime = ExecutionContext(
+        request=AgentRequest(
+            task_id="task",
+            trace_id="trace",
+            invocation_id="inv",
+            goal="给我个运动计划",
+            capability_id="H6",
+            constraints={"arguments": {
+                "goal": "fat_loss", "sessions_per_week": 2, "minutes_per_session": 30,
+                "venue": "outdoor", "limitations": [],
+            }},
+        ),
+        models=Writer(),
+        tools=None,
+        tracer=Tracer(),
+        budget=SimpleNamespace(charge=lambda usage: charges.append(usage)),
+        media=None,
+        profiles=None,
+        policy=None,
+    )
+    done = await agent.run(runtime)
+    assert done.status == AgentStatus.SUCCESS
+    assert done.summary.startswith("周一")
+    assert len(done.structured_output["data"]["sessions"]) == 2
+    assert prompts and "一周安排" in prompts[0]
+
+
 @pytest.mark.parametrize(
     "values",
     [

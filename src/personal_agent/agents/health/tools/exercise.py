@@ -6,6 +6,21 @@ from personal_agent.agents.health.schemas import (
 )
 from personal_agent.agents.health.tools.triage import triage_symptoms
 
+WEEKDAYS = {1: "周一", 2: "周二", 3: "周三", 4: "周四", 5: "周五", 6: "周六", 7: "周日"}
+REQUEST_VENUE = {"home": "居家", "gym": "健身房", "outdoor": "户外"}
+
+
+def format_sessions(sessions: list[dict], stop_rule: str) -> str:
+    """Deterministic fallback: the week's skeleton, without picking concrete exercises."""
+    lines = [f"每周 {len(sessions)} 次，每次 {sessions[0]['minutes']} 分钟："]
+    for session in sessions:
+        parts = " + ".join(f"{b['activity']} {b['minutes']} 分钟" for b in session["blocks"])
+        label = WEEKDAYS.get(session["day"], f"第 {session['day']} 天")
+        lines.append(f"- {label}：{parts}")
+    lines.append("强度以能说话但微喘为准，循序渐进；力量每周至少 2 次。")
+    lines.append(stop_rule)
+    return "\n".join(lines)
+
 
 async def generate_exercise_plan(
     ctx: HealthContext, request: ExercisePlanRequest
@@ -44,31 +59,41 @@ async def generate_exercise_plan(
     )
     knee = "膝" in limits or "不能跑跳" in limits
     hypertension = "高血压" in limits
-    aerobic = "低阻力单车（需合适器械）" if knee and request.venue == "gym" else "舒适步行"
-    strength = (
-        "轻阻力上肢训练，不憋气"
-        if knee or hypertension
-        else (
-            "轻重量器械力量训练"
-            if request.venue == "gym"
-            else "墙壁俯卧撑、坐站训练和低强度核心训练"
-        )
-    )
     warmup = min(5, request.minutes_per_session // 4)
     cooldown = warmup
     main = request.minutes_per_session - warmup - cooldown
     blocks = [
-        {"activity": "轻柔热身", "minutes": warmup},
-        {"activity": aerobic, "minutes": main // 2},
-        {"activity": strength, "minutes": main - main // 2},
-        {"activity": "整理放松", "minutes": cooldown},
+        {"activity": "热身", "minutes": warmup},
+        {"activity": "有氧", "minutes": main // 2},
+        {"activity": "力量", "minutes": main - main // 2},
+        {"activity": "放松", "minutes": cooldown},
     ]
     days = [1 + i * 7 // request.sessions_per_week for i in range(request.sessions_per_week)]
     sessions = [
         {"day": day, "minutes": request.minutes_per_session, "blocks": blocks} for day in days
     ]
+    # Scientific principles only: the reply stage picks concrete exercises inside these limits.
+    guidelines = [
+        (f"每周 {request.sessions_per_week} 次、每次 {request.minutes_per_session} 分钟是硬约束，"
+         "不要增加次数或时长"),
+        f"训练场地：{REQUEST_VENUE[request.venue]}；只安排该场地能完成的动作",
+        ("每周中等强度有氧累计不少于 150 分钟，可分次累计；力量训练每周至少 2 次，"
+         "覆盖上下肢和核心，避免连续两天练同一肌群"),
+        "强度用“能说话但微喘”控制；每 1–2 周把时长或次数增加 5–10%，循序渐进",
+        "每次训练都包含热身和放松；减脂需要全身运动和饮食配合，局部减脂是误区",
+        "出现胸痛、头晕、眼前发黑或明显气短，立即停止并就医",
+    ]
+    if knee:
+        guidelines.append("有膝伤：避免跳跃、深蹲过深和长距离跑步，以低冲击有氧为主")
+    if hypertension:
+        guidelines.append("有高血压：不做憋气和大重量动作，强度以低到中等为宜")
     age = request.age or profile.get("age")
-    data = {"sessions": sessions, "intensity": "中低强度", "rule_version": "product-cases-v5"}
+    data = {
+        "sessions": sessions,
+        "intensity": "中低强度",
+        "guidelines": guidelines,
+        "rule_version": "product-cases-v5",
+    }
     if age and age >= 18 and not knee and not hypertension:
         maximum = 220 - age
         data["heart_rate_range"] = [round(maximum * 0.6), round(maximum * 0.7)]
@@ -76,5 +101,5 @@ async def generate_exercise_plan(
         sub_function="H6",
         safety_level="L1",
         data=data,
-        explanation="循序渐进，强度以可舒适交谈为参考。局部减脂是误区，应结合全身运动。出现胸痛等立即停止并就医；伤病动作须医生许可。",
+        explanation=format_sessions(sessions, guidelines[-1]),
     )

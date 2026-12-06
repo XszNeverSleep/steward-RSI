@@ -937,10 +937,13 @@ class HealthService:
                                     result.sub_function == "HEALTH_DATA"
                                     and result.safety_level in {"L0", "L1"}
                                 ) else "reply.md"
-                            ) + (health_prompt("reply_synthetic.md") if ctx.synthetic_data else "")),
+                            )
+                            + (health_prompt("reply_exercise.md") if result.sub_function == "H6" else "")
+                            + (health_prompt("reply_synthetic.md") if ctx.synthetic_data else "")),
                             Message(role="user", content=payload[:40000]),
                         ],
-                        params={"temperature": 0.2, "max_tokens": 6000 if allowed else 12000},
+                        params={"temperature": 0.2, "max_tokens": 6000 if allowed else 12000}
+                        | ({"reasoning_effort": "no_think"} if result.sub_function == "H6" else {}),
                     )
                 )
                 reply = (response.content or "").strip()

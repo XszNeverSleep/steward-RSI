@@ -12,9 +12,11 @@ from personal_agent.agents.health.context import (
 from personal_agent.agents.health.schemas import HealthAbilityResult, HealthAction
 from personal_agent.agents.health.service import ABILITIES, HealthService
 from personal_agent.agents.health.tools.triage import red_flag
-from personal_agent.contracts.agent import AgentResult, AgentStatus, ClarificationRequest
+from personal_agent.contracts.agent import AgentResult, AgentStatus, ClarificationRequest, Usage
 from personal_agent.contracts.capability import CapabilitySpec, StageSpec
 from personal_agent.runtime.context.execution_context import ExecutionContext
+
+REPLY_TIMEOUT_S = 45
 
 
 class HealthAgent:
@@ -208,6 +210,31 @@ class HealthAgent:
                     options=["确认", "拒绝"] if token else [],
                     resume_token=token or result.data.get("resume_token", ""),
                 )
+            elif status == AgentStatus.SUCCESS and result.sub_function == "H6":
+                # The plan is computed deterministically; the finalize stage puts concrete
+                # exercises into the week inside those constraints (prompt: reply_exercise.md).
+                before = health.usage.model_copy()
+                try:
+                    async with asyncio.timeout(REPLY_TIMEOUT_S):
+                        text = await service.compose_reply(health, request.goal, result)
+                    if text:
+                        result = result.model_copy(update={"explanation": text})
+                except (HealthError, TimeoutError):
+                    pass  # the deterministic week skeleton stays as the reply
+                spent = Usage(
+                    input_tokens=health.usage.input_tokens - before.input_tokens,
+                    output_tokens=health.usage.output_tokens - before.output_tokens,
+                    cost_usd=health.usage.cost_usd - before.cost_usd,
+                    model_calls=health.usage.model_calls - before.model_calls,
+                )
+                if spent.model_calls:
+                    ctx.budget.charge(spent)
+                    usage = usage.model_copy(update={
+                        "input_tokens": usage.input_tokens + spent.input_tokens,
+                        "output_tokens": usage.output_tokens + spent.output_tokens,
+                        "cost_usd": usage.cost_usd + spent.cost_usd,
+                        "model_calls": usage.model_calls + spent.model_calls,
+                    })
             return AgentResult(
                 status=status,
                 trace_id=request.trace_id,
