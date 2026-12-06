@@ -41,6 +41,9 @@ CONCURRENCY = 8  # tokenlink returned HTTP 429 for 16-22 of 64 samples at 16; 8 
 JUDGE_CONCURRENCY = 2
 RUN_TIMEOUT_S = 6 * 3600
 MAX_CLUSTERS = 6
+# Abilities the product does not implement, so no code change can pass their cases. Sampling them
+# wastes a batch slot and teaches the Optimizer nothing (R1 = 定时触发/提醒).
+EXCLUDED_ABILITIES = frozenset({"R1"})
 
 
 def top_clusters(clusters: list[dict], limit: int = MAX_CLUSTERS) -> list[dict]:
@@ -76,10 +79,14 @@ def now_iso() -> str:
 
 
 def sample_cases(repo: Path, dataset: str, batch: int, seed: int) -> list[str]:
-    """Random training samples, reproducible per seed; acceptance cases are never included."""
+    """Random training samples, reproducible per seed.
+
+    Acceptance cases are never included, and neither are abilities the product does not
+    implement (``EXCLUDED_ABILITIES``): those cases cannot pass and cannot be fixed by code."""
     pool = sorted(
         case.case_id for case in load_cases(resolve_dataset(repo, dataset))
         if case.split == "train" and case.access != "acceptance_only"
+        and case.ability not in EXCLUDED_ABILITIES
     )
     if len(pool) < batch:
         raise ValueError(f"训练集只有 {len(pool)} 条，不够抽 {batch} 条")
@@ -130,7 +137,7 @@ class RSILoop:
         return f"l-{datetime.now(UTC):%Y%m%d}-{secrets.token_hex(2)}"
 
     def iterate(self, loop_id: str, *, round_no: int, seed: int, batch: int = BATCH,
-                dataset: str = "cases_v4", progress: Callable[[str], None] = print) -> dict:
+                dataset: str = "cases_v5", progress: Callable[[str], None] = print) -> dict:
         if self.backend_factory is None:
             raise ValueError("Optimizer 不可用：找不到 tclaude（需要已登录的 tclaude，模型固定 HY4）")
         branch = f"rsi/auto-{loop_id}"

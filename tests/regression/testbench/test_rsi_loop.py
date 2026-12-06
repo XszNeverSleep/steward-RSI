@@ -42,6 +42,19 @@ def test_sampling_is_reproducible_and_never_takes_acceptance_cases(tmp_path):
     assert len(first) == 5 and all(int(cid[3:]) < 20 for cid in first)
 
 
+def test_sampling_never_takes_unimplemented_abilities(tmp_path):
+    rows = [Case(case_id=f"R1-{i:03d}", ability="R1", family_id=f"r{i}", user_input="m",
+                 split="train").model_dump_json() for i in range(20)]
+    rows += [Case(case_id=f"H2-{i:03d}", ability="H2", family_id=f"h{i}", user_input="m",
+                  split="train").model_dump_json() for i in range(20)]
+    datasets = tmp_path / "benchmarks" / "datasets"
+    datasets.mkdir(parents=True)
+    (datasets / "demo.jsonl").write_text("\n".join(rows), encoding="utf-8")
+
+    picked = sample_cases(tmp_path, "demo", 5, seed=1)
+    assert len(picked) == 5 and not any(cid.startswith("R1") for cid in picked)
+
+
 def test_pass_counts_reads_verdicts_and_ignores_infra_errors():
     rows = [{"case_id": "a", "verdict": "pass"}, {"case_id": "b", "verdict": "fail"},
             {"case_id": "c", "verdict": "pass"}, {"case_id": "d", "verdict": "error"}]

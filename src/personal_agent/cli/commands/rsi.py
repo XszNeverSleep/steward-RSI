@@ -5,7 +5,7 @@ def rsi_cmd(
     iterations: int = typer.Option(1, "--iterations", "-n", min=1, max=50, help="连续迭代的轮数。"),
     batch: int = typer.Option(64, "--batch", "-b", min=1, max=64, help="每轮随机抽取的训练样本数。"),
     seed: int | None = typer.Option(None, "--seed", help="抽样种子；默认随机并打印出来，便于复现。"),
-    dataset: str = typer.Option("cases_v4", "--dataset", help="训练数据集名称（验收样本不会被抽到）。"),
+    dataset: str = typer.Option("cases_v5", "--dataset", help="训练数据集名称（验收样本不会被抽到）。"),
 ) -> None:
     """RSI 自动迭代：随机抽样跑 Verifier → tclaude(HY4) 改代码 → 提升才提交到 rsi/auto-<日期> 分支。"""
     import secrets

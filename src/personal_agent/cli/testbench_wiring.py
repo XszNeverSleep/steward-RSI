@@ -35,7 +35,7 @@ def context_factory(request, *, models, tracer):
     return build_context(request, models=models, tracer=tracer)
 
 
-def family_goals(dataset: str = "cases_v4") -> dict[str, str]:
+def family_goals(dataset: str = "cases_v5") -> dict[str, str]:
     """family_id -> the family's base question (the member without a derivation suffix)."""
     try:
         cases = load_cases(resolve_dataset(REPO_ROOT, dataset))
@@ -49,7 +49,7 @@ def family_goals(dataset: str = "cases_v4") -> dict[str, str]:
 
 
 def steward_adapter(*, thinking_enabled: bool = True, media_mode: str = "simulated",
-                    dataset: str = "cases_v4") -> StewardAdapter:
+                    dataset: str = "cases_v5") -> StewardAdapter:
     return StewardAdapter(
         registry_factory=registry_factory,
         models_factory=models_factory(thinking_enabled),

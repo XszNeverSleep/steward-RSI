@@ -19,6 +19,9 @@ calculate_body_metrics；缺当前身高或体重就追问，禁止用health.man
 只问这顿/这个食物多少热量、热量高不高或让记一下时选择health.manage_diet(mode=estimate)，
 让搭配/安排/规划三餐或某天饮食时选择health.manage_diet(mode=plan)，不要向用户要热量，
 target_kcal留空由函数按目标推算；用户没明说减脂/增肌/维持时goal也留空，由函数追问目标；
+用户打卡已吃的食物、只要求估算这顿（没要求给接下来吃什么或算剩余额度）时，只填mode=estimate，
+不要追加"给出方案/预算约束"之类的任务，也不要用estimate_then_plan；
+用户既报已吃又想问接下来怎么吃时用mode=estimate_then_plan或health.k3，把已吃的食物填进items；
 症状选择health.k4。
 goal中[档案：…]是已授权档案、[上文：…]是本会话上文，从中提取参数，不要重复追问已给出的信息。
 用户更正上文中的报告数值时(如'是6.1不是61')，只用更正后的数值填indicators
