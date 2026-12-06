@@ -6,6 +6,7 @@ the two handoff conventions documented in each agent's README.
 
 from __future__ import annotations
 
+import copy
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -25,6 +26,10 @@ from personal_agent.agents.steward.models import (
 
 FINANCIAL = "financial"
 HEALTH = "health"
+
+# Caller-owned financial state that travels with every financial handoff (the caller seeds and
+# round-trips it, same contract as constraints["profile"]).
+SEED_KEYS = ("ledger", "risk_assessment", "valuation_label")
 
 CONSENT_OPTIONS = ("确认", "拒绝")
 
@@ -158,6 +163,7 @@ def build_handoff(
     profile: dict[str, float],
     financial_state: dict[str, Any] | None,
     today: str | None = None,
+    seed: dict[str, Any] | None = None,
 ) -> Handoff:
     """A sub-task request body for one plan step."""
     if step.domain == FINANCIAL:
@@ -168,6 +174,11 @@ def build_handoff(
             constraints["orchestrator_state"] = financial_state
         if today:
             constraints["today"] = today
+        # Caller-owned seed state (ledger / risk assessment). The caller round-trips these keys,
+        # exactly like `profile`; without this the ledger can never reach F1/F3.
+        for key in SEED_KEYS:
+            if (seed or {}).get(key) is not None:
+                constraints[key] = copy.deepcopy(seed[key])
         return Handoff(goal=step.goal, constraints=constraints)
     return Handoff(goal=step.goal)
 

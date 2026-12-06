@@ -29,6 +29,7 @@ from personal_agent.agents.health.service import (
 )
 from personal_agent.contracts.media import MediaRef
 from personal_agent.evaluation.testbench.dataset import Case, media_path
+from personal_agent.evaluation.testbench.fixtures import parse_fixture
 from personal_agent.evaluation.testbench.models import (
     TRANSIENT,
     ModelUnavailable,
@@ -471,6 +472,10 @@ class HealthAdapter:
     async def run_case(self, case: Case, recorder: Recorder) -> AgentOutcome:
         if case.image_descriptions and self.media_mode == "skip":
             return AgentOutcome(skipped=True, error_kind="skipped", error="图片用例已按配置跳过")
+        fixture = parse_fixture(case.goal_text)
+        goal = fixture.goal
+        if fixture.notes:
+            recorder.add({"type": "fixture", "notes": fixture.notes})
         model = RecordingModelClient(self.model_factory(), recorder.add, purpose="agent")
         media = self._media(case)
         parser = (
@@ -482,22 +487,26 @@ class HealthAdapter:
             if media
             else None
         )
+        store = MemoryHealthStore()
+        if fixture.profile:
+            store.profile = copy.deepcopy(fixture.profile)
         ctx = HealthContext(
             owner="testbench-user",
             task_id=case.case_id,
-            store=MemoryHealthStore(),
+            store=store,
             model=model,
             allow_model_data=True,
             media_parser=parser,
             media=media,
             media_scope=frozenset(media),
             max_steps=self.max_steps,
+            conversation_history="\n".join(fixture.history),
         )
         service = HealthService(observer=lambda e: recorder.add({"source": "agent"} | e))
         recorder.add(
             {
                 "type": "input",
-                "goal": case.goal_text,
+                "goal": goal,
                 "media": [
                     {"media_id": k, "description": v.meta["description"], "file": v.meta["file"]}
                     for k, v in media.items()
@@ -507,7 +516,7 @@ class HealthAdapter:
         outcome = AgentOutcome()
         first_turn: HealthAbilityResult | None = None
         try:
-            result = await service.run_goal(ctx, case.goal_text)
+            result = await service.run_goal(ctx, goal)
             if self._should_confirm(case, recorder):
                 confirmed = await self._simulated_confirm(service, ctx, result, recorder)
                 if confirmed is not result:
@@ -539,11 +548,11 @@ class HealthAdapter:
         if outcome.error_kind != "infra":
             try:
                 candidates = (
-                    await service.compose_reply(ctx, case.goal_text, first_turn)
+                    await service.compose_reply(ctx, goal, first_turn)
                     if first_turn is not None
                     else ""
                 )
-                reply = await service.compose_reply(ctx, case.goal_text, result)
+                reply = await service.compose_reply(ctx, goal, result)
                 if candidates:
                     reply = f"{candidates}\n\n【用户核对并确认识别读数】\n\n{reply}"
             except (HealthError, ModelUnavailable, TimeoutError) as exc:

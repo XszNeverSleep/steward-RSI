@@ -69,7 +69,8 @@ class TestbenchExtension:
     def _adapter_for_run(self, config: RunConfig):
         """workspace code in-process; any named version runs in that version's worker."""
         if not config.version_id or config.version_id == "workspace":
-            return steward_adapter(thinking_enabled=config.thinking_enabled, media_mode=config.media_mode)
+            return steward_adapter(thinking_enabled=config.thinking_enabled,
+                                   media_mode=config.media_mode, dataset=config.dataset)
         self.versions.version(config.version_id)
         return self.pool.adapter(config.version_id, agent=config.agent, options=self._options(config))
 

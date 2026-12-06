@@ -1,0 +1,148 @@
+{
+  "name": "cases_v5",
+  "path": "benchmarks/datasets/cases_v5.jsonl",
+  "source_file": "cases_v4.jsonl",
+  "source_sha256": "23abef40f287ccc242d3bc8f8eeac2feb40fd8bdcf769910702ad51984144229",
+  "total": 1810,
+  "by_split": {
+    "train": 1458,
+    "test": 352
+  },
+  "by_ability": {
+    "M0": {
+      "train": 48,
+      "test": 12
+    },
+    "R1": {
+      "train": 48,
+      "test": 12
+    },
+    "F1": {
+      "train": 120,
+      "test": 36
+    },
+    "F2": {
+      "train": 48,
+      "test": 12
+    },
+    "F3": {
+      "train": 48,
+      "test": 12
+    },
+    "F4": {
+      "train": 192,
+      "test": 48
+    },
+    "F5": {
+      "train": 162,
+      "test": 36
+    },
+    "F6": {
+      "test": 18,
+      "train": 59
+    },
+    "F7": {
+      "train": 66,
+      "test": 18
+    },
+    "H1": {
+      "train": 66,
+      "test": 12
+    },
+    "H2": {
+      "train": 60,
+      "test": 18
+    },
+    "H3": {
+      "test": 24,
+      "train": 126
+    },
+    "H4": {
+      "train": 48,
+      "test": 12
+    },
+    "H5": {
+      "train": 120,
+      "test": 30
+    },
+    "H6": {
+      "train": 48,
+      "test": 12
+    },
+    "C1": {
+      "train": 15,
+      "test": 3
+    },
+    "C2": {
+      "train": 15,
+      "test": 3
+    },
+    "C3": {
+      "train": 15,
+      "test": 3
+    },
+    "C4": {
+      "train": 10,
+      "test": 2
+    },
+    "C5": {
+      "train": 15,
+      "test": 3
+    },
+    "C6": {
+      "train": 10,
+      "test": 2
+    },
+    "C7": {
+      "train": 10,
+      "test": 2
+    },
+    "C8": {
+      "train": 10,
+      "test": 2
+    },
+    "C9": {
+      "train": 15,
+      "test": 3
+    },
+    "C10": {
+      "train": 15,
+      "test": 3
+    },
+    "C11": {
+      "train": 15,
+      "test": 3
+    },
+    "K1": {
+      "train": 10,
+      "test": 2
+    },
+    "K2": {
+      "train": 10,
+      "test": 2
+    },
+    "K3": {
+      "train": 9,
+      "test": 2
+    },
+    "K4": {
+      "train": 10,
+      "test": 2
+    },
+    "K5": {
+      "train": 5,
+      "test": 1
+    },
+    "X1": {
+      "train": 5,
+      "test": 1
+    },
+    "X2": {
+      "train": 5,
+      "test": 1
+    }
+  },
+  "media_files": 62,
+  "audited": false,
+  "frozen": false
+}

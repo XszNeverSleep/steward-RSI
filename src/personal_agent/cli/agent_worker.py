@@ -50,7 +50,8 @@ def build_adapter(agent: str, options: dict):
     if agent == "steward":
         from personal_agent.cli.testbench_wiring import steward_adapter
 
-        return steward_adapter(thinking_enabled=thinking, media_mode=media_mode)
+        return steward_adapter(thinking_enabled=thinking, media_mode=media_mode,
+                               dataset=str(options.get("dataset") or "cases_v4"))
     from personal_agent.agents.health.model_adapter import TokenlinkHealthClient
     from personal_agent.evaluation.testbench.models import RoleModelClient
 

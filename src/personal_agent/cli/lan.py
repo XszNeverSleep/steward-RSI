@@ -290,6 +290,7 @@ def serve(address: ipaddress.IPv4Address, network, bench_port: int, console_port
     os.environ["PA_MARKET_CACHE_DIR"] = str(root / "market_cache")
     manager = RunManager(REPO_ROOT, runs_root=root / "runs", steward_factory=lambda config: steward_adapter(
         thinking_enabled=config.thinking_enabled, media_mode=config.media_mode,
+        dataset=config.dataset,
     ))
     bench = bench_handler(manager)
     with ExitStack() as stack:

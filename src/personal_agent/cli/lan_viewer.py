@@ -418,6 +418,7 @@ def main(argv=None):
             os.environ["PA_MARKET_CACHE_DIR"] = str(root / "market_cache")
             manager = RunManager(ROOT, runs_root=root / "runs", steward_factory=lambda config: steward_adapter(
                 thinking_enabled=config.thinking_enabled, media_mode=config.media_mode,
+                dataset=config.dataset,
             ))
         cert_path = root / "certificate.pem"
         context, fingerprint = tls_context(address, cert_path)

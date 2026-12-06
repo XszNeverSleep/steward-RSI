@@ -29,6 +29,7 @@ from personal_agent.evaluation.testbench.adapters import (
     path_steps,
 )
 from personal_agent.evaluation.testbench.dataset import Case
+from personal_agent.evaluation.testbench.fixtures import parse_fixture
 from personal_agent.evaluation.testbench.models import TRANSIENT, RecordingModelClient
 from personal_agent.runtime.models.recording import activate, deactivate
 from personal_agent.runtime.tracing.tracer import EventTracer
@@ -99,10 +100,10 @@ class _AgentProbe:
 
 
 def case_goal(case: Case) -> tuple[str, str]:
-    """(goal, media_mode). Pictures become their textual description in the Steward path."""
+    """(goal, media_mode). The leading state block becomes seed state; pictures stay descriptions."""
+    goal = parse_fixture(case.goal_text).goal
     if not case.image_descriptions:
-        return case.goal_text, case.media_mode or ""
-    goal = case.goal_text
+        return goal, case.media_mode or ""
     for description in case.image_descriptions:
         goal = goal.replace(IMAGE_PLACEHOLDER, f"（图片内容的文字描述：{description}）", 1)
     return goal, "description_text"
@@ -111,14 +112,16 @@ def case_goal(case: Case) -> tuple[str, str]:
 class StewardHarness:
     """One isolated Steward conversation (stores + session state) for one sample."""
 
-    def __init__(self, registry_factory, context_factory, *, memory=None, profile=None):
+    def __init__(self, registry_factory, context_factory, *, memory=None, profile=None,
+                 seed: dict | None = None, history: list[dict] | None = None):
         self.health = MemoryHealthStore()
         if profile:
             self.health.profile = copy.deepcopy(profile)
         self.memory = EphemeralMemoryStore(doc=memory)
         self.registry = registry_factory(self.health, self.memory)
         self.context_factory = context_factory
-        self.session: dict[str, Any] = {}
+        self.seed: dict = copy.deepcopy(seed or {})  # constraints forwarded to sub-agents
+        self.session: dict[str, Any] = {"messages": list(history or [])}
         self.turns: list[dict[str, Any]] = []
         self.last_ask: dict | None = None
 
@@ -145,7 +148,7 @@ class StewardHarness:
             trace_id=trace_id,
             invocation_id=uuid.uuid4().hex,
             goal=text,
-            constraints={"steward_session": self.session, "owner": OWNER},
+            constraints={"steward_session": self.session, "owner": OWNER} | self.seed,
             clarification_answers={"ask_id": ask_id, "answers": answers} if ask_id else {},
             budget=TURN_BUDGET,
         )
@@ -190,11 +193,15 @@ class StewardAdapter:
         models_factory: Callable[[], Any],
         context_factory: Callable,
         media_mode: str = "simulated",
+        family_goals: dict[str, str] | None = None,
     ) -> None:
         self.registry_factory = registry_factory
         self.models_factory = models_factory
         self.context_factory = context_factory
         self.media_mode = media_mode
+        # family_id -> that family's base question, so "[上文：助手已追问…]" can be replayed as
+        # two real turns instead of a history line the agent has no pending question for.
+        self.family_goals = family_goals or {}
         self.live: OrderedDict[str, StewardHarness] = OrderedDict()
         self.chats: OrderedDict[str, StewardHarness] = OrderedDict()
 
@@ -272,6 +279,9 @@ class StewardAdapter:
 
     def _first_steps(self, case: Case, recorder: Recorder) -> tuple[list[dict], str]:
         goal, media_mode = case_goal(case)
+        fixture = parse_fixture(case.goal_text)
+        if fixture.notes:
+            recorder.add({"type": "fixture", "notes": fixture.notes})
         if media_mode == "description_text":
             recorder.add(
                 {"type": "media_extract", "mode": "description_text", "kind": "described",
@@ -283,9 +293,29 @@ class StewardAdapter:
     async def run_case(self, case: Case, recorder: Recorder) -> AgentOutcome:
         if case.image_descriptions and self.media_mode == "skip":
             return AgentOutcome(skipped=True, error_kind="skipped", error="图片用例已按配置跳过")
-        harness = StewardHarness(self.registry_factory, self.context_factory)
+        fixture = parse_fixture(case.goal_text)
+        harness = StewardHarness(
+            self.registry_factory, self.context_factory,
+            memory={"facts": fixture.memory()} if fixture.facts else None,
+            profile=fixture.profile or None,
+            seed=fixture.constraints(),
+            history=fixture.history_messages(),
+        )
         first, media_mode = self._first_steps(case, recorder)
         steps = first + [dict(f) for f in case.followups]
+        base = self.family_goals.get(case.family_id or case.case_id)
+        outcome = AgentOutcome()
+        if fixture.after_clarification() and base:
+            # The annotation says the previous turn was a question. Ask it for real (the family's
+            # base prompt), then submit this case's text as the answer to what was just asked.
+            recorder.add({"type": "clarification_replay", "base": parse_fixture(base).goal[:100]})
+            models = RecordingModelClient(self.models_factory(), recorder.add, purpose="agent")
+            await harness.turn(models, recorder, text=parse_fixture(base).goal)
+            questions = list((harness.last_ask or {}).get("questions") or [])
+            if questions:
+                steps = [{"text": steps[0]["text"],
+                          "answers": {str(q.get("id")): steps[0]["text"] for q in questions}},
+                         *steps[1:]]
         outcome = await self._drive(harness, case, recorder, steps)
         outcome.media_mode = media_mode
         if outcome.status == "need_info" and not outcome.error_kind:

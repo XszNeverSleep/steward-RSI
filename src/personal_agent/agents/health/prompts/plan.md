@@ -50,5 +50,9 @@ health.clarify仅用于无法确定调用哪个能力或操作范围不明确；
 用户用文字报出设备读数(如'体脂秤显示体脂28%'、'血压计135/88')时，
 选择health.read_device_data并把每项读数填入readings(metric/label/value/unit)。
 检查报告/化验单图片用health.analyze_report或health.k1，食物照片用health.manage_diet或health.k3。
+analyze_report只填一种输入来源：能从用户原话或[档案]里拆出指标的填indicators，此时text必须留空；
+原文是一大段粘贴的报告文字、拆不出逐项指标时才填text，此时indicators留空；图片走media_ids，另两种留空。
+用户只说'同上/同上那条/刚才那份'时，从[上文：…]里找上一轮的报告数值或餐食并据此填参数；
+上一轮内容不在[上文]里、或只有'同上'无法还原具体数值时，用health.clarify请用户补齐，不要编造。
 不填用户身份、端点、密钥、confirmation_id，不伪造已确认。
 不要把任何健康数据写入解释之外的日志。{{catalog}}

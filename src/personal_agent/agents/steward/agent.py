@@ -415,6 +415,7 @@ class StewardAgent:
                 profile=_profile(doc),
                 financial_state=session.financial_state,
                 today=date.today().isoformat(),
+                seed=ctx.request.constraints,
             )
             goal = goal or handoff.goal
             constraints = handoff.constraints
