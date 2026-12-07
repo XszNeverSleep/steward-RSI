@@ -171,7 +171,7 @@ artifacts/traces/<trace_id>.calls.jsonl  每次模型调用的完整 prompt 与�
 
 分支关系：`main` 已合并 `fin/sub-agent` 与 `health/sub-agent`；RSI 闭环、账号控制台和局域网入口原先在 `steward/fenhe`（尚未合回 `main`）。**本分支领先 `main` 16 个提交，且只存在于本机，没有推送、没有开 MR。** 金融后续开发仍走 `fin/sub-agent`，健康走 `health/sub-agent`。新 session 先读这张表 + `git status`，再决定从哪个能力继续。
 
-版本中心（`refs/rsi/versions/*`）里的 `approved` 仍是 `v0`，`experimental` 指向 `v2`。**`v2` 不含 12 月 6 日之后的改动**（预置状态、`cases_v5`、模型审核）。要让 RSI 或测试台按版本跑时用到当前代码，需要先把现在的 HEAD 登记成新版本并移动 `experimental` 指针。
+版本中心（`refs/rsi/versions/*`）里：`approved` 仍是 `v0`；`experimental` 指向 **`v3`**，即基线提交 `cc3b4ae`（候选 `c-4191a989`，父版本 `v2`）。`v3` 是**人工登记**的：登记时没有跑自动回归评测，它的门禁记录为“未评测”，不代表通过了非退化检查。RSI 和测试台按版本运行时，现在用到的就是这份代码。`v3` 之后的改动同样需要重新登记才会被按版本运行用到。
 
 | 能力 | 状态 | 位置 / 备注 |
 |---|---|---|
@@ -343,7 +343,7 @@ artifacts/traces/<trace_id>.calls.jsonl  每次模型调用的完整 prompt 与�
 - `runtime/tools` 的共享 `ToolExecutor`、`UserProfileStore`、`runtime.models.replay` 仍是 stub；金融用自带 `RetryingToolExecutor`。
 - CLI 里 `run` / `console` / `testbench` / `rsi` 可用，`trace` / `verify` / `eval` / `optimize` / `compare` / `review` 仍是 `NotImplementedError`；这些仍需从测试台操作。`verification/verifier.py` 的通用 `Verifier` 协议也还没有实现，测试台用的是 `episode.py` 那一套。
 - **基线分支尚未合回 `main`，也未推送**：`steward/tclaude-optimizer` 领先 `main` 16 个提交，只在本机。合并前需要先确认下面这条 held-out 约定。
-- **版本中心落后于工作区**：`experimental` 指向的 `v2` 不含样本预置状态、`cases_v5` 和模型审核。按版本运行（RSI、测试台里选版本）用的是登记时的代码，要先把当前 HEAD 登记成新版本。
+- **版本登记不会自动跟随工作区**：按版本运行（RSI、测试台里选版本）用的是版本中心里登记的那个提交，工作区里新改的代码不会自动生效。改完 Agent 或评测装置后，要把当前提交重新登记成新版本并移动 `experimental` 指针，否则下一轮跑的还是旧代码。当前 `v3` 是人工登记的，未经过自动回归评测。
 - **RSI 的通过率噪音较大**：同一批 64 条多次运行的通过数波动约 ±3，而目前每轮提升通常只有 1–2 条。单轮结果不足以说明改进，需要重复运行或换用更稳的判分方式；判定也没有防单条退化的门槛。
 - **多模态样本在 Steward 端到端路径下只拿到图片的一句话描述**，拿不到图片里的具体数字。`cases_v5` 已把 5 条这类样本的期望改成按描述可判断的内容；其余多模态样本在这条路径上仍可能失败，接真实读图通道前不要把它们当作 Agent 的缺陷。
 - **数据集里仍有依赖不存在能力的样本**：除 R1 外，还有“同上 / 接上一条”这类依赖前序问题的写法，评测装置只对带 `[上文：…]` 标注的样本做了处理。
