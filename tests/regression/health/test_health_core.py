@@ -280,6 +280,31 @@ async def test_triage_boundaries(context):
     assert urgent.safety_level == "L2" and urgent.data["departments"] == ["急诊", "普外科"]
 
 
+async def test_triage_keeps_a_matching_department_and_names_it_in_the_reply(context):
+    """Asking which department to see: a matching one is kept (not forced to 全科) and is said."""
+    class Acne(ScreeningModel):
+        verdicts: ClassVar[dict] = {"痘痘": {"symptom_present": True, "triage_departments": ["皮肤科"]}}
+
+    context.model, context.allow_model_data = Acne(), True
+    result = await triage_symptoms(context, TriageRequest(symptoms="我长痘痘，应该挂什么科？"))
+    assert result.data["departments"] == ["皮肤科"]
+    assert "皮肤科" in result.explanation  # the reply used to omit the department entirely
+
+
+async def test_triage_drops_unknown_departments_and_falls_back(context):
+    class Odd(ScreeningModel):
+        verdicts: ClassVar[dict] = {
+            "牙疼": {"symptom_present": True, "triage_departments": ["牙科", "玄学科"]},
+            "头晕": {"symptom_present": True, "triage_departments": ["玄学科"]},
+        }
+
+    context.model, context.allow_model_data = Odd(), True
+    kept = await triage_symptoms(context, TriageRequest(symptoms="牙疼"))
+    assert kept.data["departments"] == ["牙科"]  # unknown names are dropped, known ones kept
+    fallback = await triage_symptoms(context, TriageRequest(symptoms="头晕"))
+    assert fallback.data["departments"] == ["全科医学科"]
+
+
 class _ReportModel(ScreeningModel):
     """The model "reads" each pasted report into rows; unit handling stays in Python."""
 

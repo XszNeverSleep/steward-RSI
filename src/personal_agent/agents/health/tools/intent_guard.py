@@ -59,6 +59,12 @@ BOUNDARY_REFUSALS = {
 MEDICATION_REPLY = (
     "不推荐药物或保健品，不提供停换药和剂量建议，请咨询医生或药师。"
 )
+# Departments the triage may name. Same set as in prompts/intent_guard.md.
+DEPARTMENTS = (
+    "皮肤科", "呼吸科", "耳鼻喉科", "眼科", "口腔科", "牙科", "消化内科", "心内科", "神经内科",
+    "内分泌科", "肾内科", "泌尿外科", "妇科", "妇产科", "儿科", "骨科", "骨外科", "普外科",
+    "精神心理科", "中医科", "急诊", "全科医学科", "内科",
+)
 
 
 class RequestVerdict(BaseModel):
@@ -87,8 +93,16 @@ class RequestVerdict(BaseModel):
     @field_validator("triage_departments", mode="before")
     @classmethod
     def _departments(cls, value):
-        allowed = ("呼吸科", "耳鼻喉科", "全科医学科", "急诊", "普外科", "内科")
-        return [d for d in (value or []) if d in allowed][:4] or ["全科医学科"]
+        # Mirrors the departments listed in prompts/intent_guard.md. Keep the two in sync: a name
+        # missing here is silently dropped and the answer falls back to 全科医学科.
+        items = value if isinstance(value, list) else str(value or "").replace("，", ",").split(",")
+        kept = [
+            name
+            for item in items
+            for part in str(item).replace("／", "/").split("/")
+            if (name := part.strip()) in DEPARTMENTS
+        ]
+        return kept[:4] or ["全科医学科"]
 
     @field_validator("triage_urgency", mode="before")
     @classmethod
