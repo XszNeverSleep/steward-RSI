@@ -50,8 +50,5 @@ async def triage_symptoms(ctx: HealthContext, request: TriageRequest) -> HealthA
         safety_level="L1",
         sub_function="H4",
         data={"urgency": verdict.triage_urgency, "departments": verdict.triage_departments},
-        explanation=(
-            f"建议挂{'或'.join(verdict.triage_departments)}，择期门诊。"
-            "当前描述未发现明确红旗，但不能排除疾病；若加重、高烧不退、出现胸痛、呼吸困难或意识异常，立即就医。"
-        ),
+        explanation=f"建议挂{'或'.join(verdict.triage_departments)}，择期门诊就诊。",
     )

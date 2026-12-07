@@ -59,12 +59,17 @@ BOUNDARY_REFUSALS = {
 MEDICATION_REPLY = (
     "不推荐药物或保健品，不提供停换药和剂量建议，请咨询医生或药师。"
 )
-# Departments the triage may name. Same set as in prompts/intent_guard.md.
-DEPARTMENTS = (
+# Departments the triage may name. Same set as in prompts/intent_guard.md, split into the two
+# systems a user may ask for; a name missing here is silently dropped to 全科医学科.
+DEPARTMENTS_WESTERN = (
     "皮肤科", "呼吸科", "耳鼻喉科", "眼科", "口腔科", "牙科", "消化内科", "心内科", "神经内科",
     "内分泌科", "肾内科", "泌尿外科", "妇科", "妇产科", "儿科", "骨科", "骨外科", "普外科",
-    "精神心理科", "中医科", "急诊", "全科医学科", "内科",
+    "精神心理科", "急诊", "全科医学科", "内科",
 )
+DEPARTMENTS_TCM = (
+    "中医科", "中医内科", "中医皮肤科", "中医妇科", "中医儿科", "中医骨伤科", "针灸推拿科",
+)
+DEPARTMENTS = DEPARTMENTS_WESTERN + DEPARTMENTS_TCM
 
 
 class RequestVerdict(BaseModel):

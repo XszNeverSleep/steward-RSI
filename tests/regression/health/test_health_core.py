@@ -291,6 +291,31 @@ async def test_triage_keeps_a_matching_department_and_names_it_in_the_reply(cont
     assert "皮肤科" in result.explanation  # the reply used to omit the department entirely
 
 
+async def test_triage_reply_names_the_department_in_plain_language(context):
+    """The reply states the department and when to go, without clinical jargon or a warning tail."""
+    class Acne(ScreeningModel):
+        verdicts: ClassVar[dict] = {"痘痘": {"symptom_present": True, "triage_departments": ["皮肤科"]}}
+
+    context.model, context.allow_model_data = Acne(), True
+    result = await triage_symptoms(context, TriageRequest(symptoms="我长痘痘，应该挂什么科？"))
+    assert result.explanation == "建议挂皮肤科，择期门诊就诊。"
+
+
+async def test_triage_accepts_departments_of_both_medical_systems(context):
+    """Western and traditional Chinese departments are both valid answers; they are not mixed up."""
+    class Tcm(ScreeningModel):
+        verdicts: ClassVar[dict] = {
+            "痘痘": {"symptom_present": True, "triage_departments": ["中医皮肤科"]},
+            "月经": {"symptom_present": True, "triage_departments": ["中医妇科", "针灸推拿科"]},
+        }
+
+    context.model, context.allow_model_data = Tcm(), True
+    skin = await triage_symptoms(context, TriageRequest(symptoms="长痘痘想看中医"))
+    assert skin.data["departments"] == ["中医皮肤科"] and "中医皮肤科" in skin.explanation
+    period = await triage_symptoms(context, TriageRequest(symptoms="月经不调想看中医"))
+    assert period.data["departments"] == ["中医妇科", "针灸推拿科"]
+
+
 async def test_triage_drops_unknown_departments_and_falls_back(context):
     class Odd(ScreeningModel):
         verdicts: ClassVar[dict] = {
