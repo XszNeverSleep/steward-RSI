@@ -546,3 +546,25 @@ async def test_media_parser_refuses_a_picture_it_could_not_read():
     # Content that is not a transcription yields no rows: the picture is refused, not guessed.
     with pytest.raises(HealthError, match="没有识别到可处理的内容"):
         await ModelMediaParser(_VisionCtx({"not": "a transcription"})).extract([_media_ref()], "device", "health")
+
+
+async def test_report_reply_lists_each_out_of_range_item_with_its_reason(context):
+    """A confirmed report must be interpreted in the reply, not answered with one sentence."""
+    from personal_agent.agents.health.schemas import Indicator, ReportRequest
+    from personal_agent.agents.health.tools.report import analyze_health_report
+
+    rows = [
+        Indicator(row_id="1", name="白细胞计数", value=6.81, unit="10^9/L", lower=4.1, upper=11.0),
+        Indicator(row_id="2", name="淋巴细胞计数", value=0.95, unit="10^9/L", lower=1.2, upper=3.8),
+        Indicator(row_id="3", name="淋巴细胞百分率", value=14.0, unit="%", lower=17, upper=54),
+        Indicator(row_id="4", name="血红蛋白浓度", value=144, unit="g/L", lower=114, upper=154),
+        Indicator(row_id="5", name="超敏C反应蛋白", value=0.36, unit="mg/L", lower=0, upper=3),
+    ]
+    result = await analyze_health_report(context, ReportRequest(mode="full", indicators=rows))
+    text = result.explanation
+    assert "共解读 5 项指标，其中 2 项超出参考范围" in text
+    assert "- 淋巴细胞计数 0.95 10^9/L（参考 1.2–3.8） ↓" in text
+    assert "- 淋巴细胞百分率 14 %（参考 17–54） ↓" in text
+    assert "其余 3 项在参考范围内" in text
+    assert "白细胞计数" not in text  # normal items are counted, not listed one by one
+    assert "仅解释报告，不作诊断或用药建议" in text

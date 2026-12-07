@@ -10,7 +10,7 @@ from personal_agent.agents.health.schemas import (
     Indicator,
     ReportRequest,
 )
-from personal_agent.agents.health.tools.media import describe_rows
+from personal_agent.agents.health.tools.media import describe_rows, reference_range
 from personal_agent.runtime.models.client import Message, ModelRequest
 
 RULES = {
@@ -249,6 +249,32 @@ def marked(row: dict) -> bool:
     )
 
 
+def _abnormal_lines(abnormal: list[dict], limit: int = 12) -> str:
+    """One line per out-of-range indicator: value, reference, direction, why it matters."""
+    lines: list[str] = []
+    for row in abnormal[:limit]:
+        value = row.get("value")
+        shown = (
+            f"{value:g} {row.get('unit') or ''}".strip()
+            if isinstance(value, (int, float))
+            else str(row.get("result_text") or "")
+        )
+        line = f"- {row.get('name', '')} {shown}".strip()
+        reference = reference_range(row)
+        if reference:
+            line += f"（参考 {reference}）"
+        if row.get("flag"):
+            line += f" {row['flag']}"
+        if row.get("meaning"):
+            line += f"：{row['meaning']}"
+        if row.get("departments"):
+            line += f"（{"、".join(row["departments"])}）"
+        lines.append(line)
+    if len(abnormal) > limit:
+        lines.append(f"- 另有 {len(abnormal) - limit} 项异常未逐项列出")
+    return "\n".join(lines)
+
+
 def check_critical_values(row: dict) -> bool:
     return (
         row.get("value") is not None
@@ -403,17 +429,26 @@ async def analyze_health_report(ctx: HealthContext, request: ReportRequest) -> H
         serious = request.mode != "extract" and (
             len(abnormal) >= L2_ABNORMAL_COUNT or len(clearly) >= L2_MARKED_COUNT
         )
-        notes = (
-            "仅解释报告，不作诊断或用药建议。"
-            if abnormal
-            else "本报告提供的范围内未见异常，不能据此排除所有疾病。"
-        )
+        if abnormal and request.mode != "extract":
+            # The per-item reading is already computed (flag, reason, department); write it out.
+            # Asking the user to "see the report interpretation" without the lines themselves
+            # left the reply as one sentence with nothing in it.
+            notes = (
+                f"共解读 {len(results)} 项指标，其中 {len(abnormal)} 项超出参考范围：\n"
+                + _abnormal_lines(abnormal)
+                + f"\n其余 {len(results) - len(abnormal)} 项在参考范围内。"
+                + "\n仅解释报告，不作诊断或用药建议。"
+            )
+        elif abnormal:
+            notes = "仅解释报告，不作诊断或用药建议。"
+        else:
+            notes = "本报告提供的范围内未见异常，不能据此排除所有疾病。"
         if serious:
             data["multiple_abnormal"] = True
             notes = (
                 f"本报告有 {len(abnormal)} 项异常"
                 + (f"，其中 {len(clearly)} 项明显偏离参考范围" if clearly else "")
-                + "，多项同时异常需要重视，建议近期到相应专科就诊并复查。"
+                + "，多项同时异常需要重视，建议近期到相应专科就诊并复查。\n"
                 + notes
             )
         if unrated:

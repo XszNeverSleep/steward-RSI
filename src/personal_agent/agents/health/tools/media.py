@@ -141,7 +141,7 @@ def describe_rows(kind: str, rows: list[dict]) -> str:
             )
             # The model sometimes leaves the report's ↑/↓ inside the range text; it is shown
             # separately, so it is removed here rather than printed twice.
-            reference = str(row.get("reference_text") or _range(row)).strip().strip("↑↓").strip()
+            reference = str(row.get("reference_text") or reference_range(row)).strip().strip("↑↓").strip()
             text = f"- {row.get('name', '')} {value}".strip()
             if reference:
                 text += f"（参考 {reference}）"
@@ -158,7 +158,7 @@ def describe_rows(kind: str, rows: list[dict]) -> str:
     return "\n".join(lines)
 
 
-def _range(row: dict) -> str:
+def reference_range(row: dict) -> str:
     lower, upper = row.get("lower"), row.get("upper")
     if lower is None and upper is None:
         return ""
