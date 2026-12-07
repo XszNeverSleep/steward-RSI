@@ -48,6 +48,9 @@ class AdminReview:
         self._active_lock = threading.Lock()
 
     # ------------------------------------------------------------ conversations
+    def count(self) -> dict:
+        return {"units": self.log.count_units(), "reviews": len(self.log.list_ids(KIND))}
+
     @staticmethod
     def brief(unit: dict) -> dict:
         users = [t for t in unit["turns"] if t["role"] == "user"]

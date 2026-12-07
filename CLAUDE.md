@@ -122,7 +122,7 @@ src/personal_agent/
 
 ### 人工审定闭环（真实对话 → Verify → 迭代目标 → Optimizer → 决定）
 
-自动迭代 `agent rsi` 全程无人；人工审定走另一条路，入口是测试台顶栏的「对话审定」（`static/admin.js`，全屏三栏面板，地址带 `#admin` 可直达）。三个人工关口：审定 Verify 结论、审定迭代目标、看 diff 决定。
+自动迭代 `agent rsi` 全程无人；人工审定走另一条路，入口是测试台左栏带计数的「用户对话审定」和顶栏的「对话审定」（`static/admin.js`，全屏三栏面板，地址带 `#admin` 可直达）。三个人工关口：审定 Verify 结论、审定迭代目标、看 diff 决定。
 
 - **对话记录**（`cli/conversation_log.py`）：控制台（8766）和局域网账号控制台的每一轮都写进加密库 `artifacts/conversation-log/log.sqlite3`（密钥复用 `HEALTH_ENCRYPTION_KEY`，没配就不记录并在启动时打印）。钩子在 `ConsoleRuntime.run_turn`，账号控制台的 `AccountRuntime` 继承它，两边都覆盖到。**不提示用户**（用户决定）。
 - **问题单元**：一条用户消息加它的回复为一个单元；本轮带 `ask_id`，或 Steward 判定意图是 `answer` / `cancel`，就并入当前单元，换题才开新单元。确定性规则，不调模型分组。

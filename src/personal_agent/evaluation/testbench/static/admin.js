@@ -45,6 +45,22 @@ const ADMIN = (() => {
   function updateCount() {
     const total = st.people.reduce((n, p) => n + p.sessions.reduce((m, s) => m + s.units.length, 0), 0);
     $("admin-count").textContent = `共 ${total} 个问题 · 已选 ${st.picked.size}`;
+    const badge = $("admin-badge");
+    if (badge && st.people.length) badge.textContent = total;
+  }
+
+  async function refreshBadge() {
+    try {
+      let units;
+      try {
+        units = (await api("/api/admin/count")).units;
+      } catch (_) {  // older server: derive the count from the full list
+        const d = await api("/api/admin/conversations");
+        units = (d.people || []).reduce((n, p) => n + p.sessions.reduce((m, s) => m + s.units.length, 0), 0);
+      }
+      const badge = $("admin-badge");
+      if (badge) badge.textContent = units;
+    } catch (_) { /* the panel reports the error when opened */ }
   }
 
   // ---------------------------------------------------------------- 左栏：对话
@@ -341,8 +357,11 @@ const ADMIN = (() => {
   }
 
   $("btn-admin")?.addEventListener("click", show);
+  $("btn-admin-side")?.addEventListener("click", show);
   $("admin-close")?.addEventListener("click", hide);
   $("admin-refresh")?.addEventListener("click", load);
+  setTimeout(refreshBadge, 0);
+  setInterval(refreshBadge, 15000);
   if (location.hash === "#admin") setTimeout(show, 0);
 
   return { show, hide };

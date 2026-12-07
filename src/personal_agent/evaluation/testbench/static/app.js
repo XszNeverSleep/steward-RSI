@@ -204,16 +204,16 @@ async function loadStatus() {
   try {
     const s = await api("/api/status");
     const env = $("env");
-    env.replaceChildren(
-      // The sub-agent key legitimately falls back to the steward key; only warn when neither exists.
-      s.agent_key || !s.steward_key
-        ? chip(s.agent_key ? "Agent 密钥 ✓" : "Agent 密钥缺失", s.agent_key ? "pass" : "fail")
-        : null,
-      chip(
-        s.judge.role ? `裁判：${s.judge.role}/${s.judge.model}${s.judge.fallback ? "（回退）" : ""}` : "裁判不可用",
-        s.judge.role ? (s.judge.fallback ? "warn" : "pass") : "warn",
-      ),
-    );
+    const chips = [];
+    // The sub-agent key legitimately falls back to the steward key; only warn when neither exists.
+    if (s.agent_key || !s.steward_key) {
+      chips.push(chip(s.agent_key ? "Agent 密钥 ✓" : "Agent 密钥缺失", s.agent_key ? "pass" : "fail"));
+    }
+    chips.push(chip(
+      s.judge.role ? `裁判：${s.judge.role}/${s.judge.model}${s.judge.fallback ? "（回退）" : ""}` : "裁判不可用",
+      s.judge.role ? (s.judge.fallback ? "warn" : "pass") : "warn",
+    ));
+    env.replaceChildren(...chips);
     if (s.judge.note) env.lastChild.title = s.judge.note;
   } catch (e) { toast(e.message, true); }
 }
@@ -871,7 +871,7 @@ function openLogin() {
 
 // ------------------------------------------------------------------ boot
 if (LAN_SHARED) {
-  const hidden = ["btn-chat", "btn-import", "btn-audit", "btn-compare", "btn-flow", "btn-conv", "btn-admin", "btn-more", "btn-optimizer", "btn-versions", "btn-state"];
+  const hidden = ["btn-chat", "btn-import", "btn-audit", "btn-compare", "btn-flow", "btn-conv", "btn-admin", "btn-admin-side", "btn-more", "btn-optimizer", "btn-versions", "btn-state"];
   if (LAN_VIEWER && !LAN_OPERATIONS) hidden.push("btn-thinking", "btn-new");
   for (const id of hidden) $(id).style.display = "none";
   const readOnly = LAN_VIEWER && !LAN_OPERATIONS;

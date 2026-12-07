@@ -168,6 +168,8 @@ class TestbenchExtension:
             return {"people": self._admin().conversations(),
                     "reviews": self._admin().list(),
                     "pointers": self.versions.state()["pointers"]}
+        if route == "/api/admin/count":
+            return self._admin().count()
         if m := re.fullmatch(r"/api/admin/units/(q-[a-f0-9]+)", route):
             return self._admin().unit(m.group(1))
         if route == "/api/admin/reviews":

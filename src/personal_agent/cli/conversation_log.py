@@ -53,6 +53,10 @@ class ConversationLog(EncryptedJsonStore):
                 "SELECT owner, id FROM records WHERE kind = ? ORDER BY id", (kind,)
             ).fetchall()]
 
+    def count_units(self) -> int:
+        """Row count without decrypting: the sidebar badge asks for this every few seconds."""
+        return len(self.list_ids(UNIT))
+
     def units(self) -> list[dict]:
         out = []
         for owner, unit_id in self.list_ids(UNIT):

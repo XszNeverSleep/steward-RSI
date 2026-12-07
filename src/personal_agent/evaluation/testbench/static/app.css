@@ -71,6 +71,14 @@ input, select, textarea { font: inherit; }
 .sidebar { border-right: 1px solid var(--line); background: var(--panel); display: flex; flex-direction: column; min-height: 0; }
 .side-head { display: flex; justify-content: space-between; align-items: center; padding: 14px 16px 8px; font-weight: 600; color: var(--muted); font-size: 12px; text-transform: uppercase; letter-spacing: .04em; }
 .run-list { overflow: auto; padding: 0 10px 16px; }
+.side-link {
+  display: flex; justify-content: space-between; align-items: center; margin: 0 10px 10px;
+  padding: 9px 12px; border: 1px solid #c7d2fe; border-radius: 9px;
+  background: var(--brand-soft); color: var(--brand); font-weight: 600;
+}
+.side-link:hover { background: #e0e7ff; }
+.badge { min-width: 22px; text-align: center; background: var(--brand); color: #fff;
+  border-radius: 999px; font-size: 11px; padding: 1px 7px; }
 .run-item { padding: 10px 12px; border-radius: 8px; cursor: pointer; border: 1px solid transparent; margin-bottom: 4px; }
 .run-group { margin: 14px 0 6px; padding-top: 10px; border-top: 1px solid #eef0f3; font-size: 11px; font-weight: 600; letter-spacing: .06em; color: var(--muted); text-transform: uppercase; }
 .run-list > .run-group:first-child { margin-top: 4px; padding-top: 0; border-top: none; }
