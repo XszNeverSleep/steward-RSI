@@ -9,16 +9,19 @@ const ADMIN = (() => {
     ["infra", "基础设施"], ["data", "数据集"], ["unknown", "未能定位"],
   ];
   const VERDICT = { pass: ["通过", "pass"], fail: ["未通过", "fail"], inconclusive: ["待定", "warn"] };
-  const st = { people: [], reviews: [], pointers: {}, picked: new Set(), review: null, clusters: [], poll: null, taskId: null };
+  const st = { people: [], reviews: [], pointers: {}, picked: new Set(), review: null, clusters: [], poll: null, taskId: null, auto: null, sig: "", reviewSig: "" };
 
   function show() {
     $("admin-panel").classList.remove("hidden");
     $("btn-admin").setAttribute("aria-expanded", "true");
     load();
+    clearInterval(st.auto);
+    st.auto = setInterval(load, 6000);  // chats land here while the panel is open
   }
 
   function hide() {
     clearTimeout(st.poll); st.poll = null;
+    clearInterval(st.auto); st.auto = null;
     $("admin-panel").classList.add("hidden");
     $("btn-admin").setAttribute("aria-expanded", "false");
   }
@@ -27,22 +30,33 @@ const ADMIN = (() => {
     try {
       const d = await api("/api/admin/conversations");
       st.people = d.people || []; st.reviews = d.reviews || []; st.pointers = d.pointers || {};
+      const sig = JSON.stringify(st.people);
+      if (sig !== st.sig) { st.sig = sig; renderLeft(); }
+      const reviewSig = JSON.stringify(st.reviews);
+      if (reviewSig !== st.reviewSig) { st.reviewSig = reviewSig; renderReviewList(); }
+      updateCount();
+      if (!st.review) renderWelcome();
     } catch (e) {
       $("admin-left").replaceChildren(el("div", { class: "empty-note" }, e.message));
-      return;
+      $("admin-count").textContent = "读取失败";
     }
-    renderLeft(); renderReviewList();
+  }
+
+  function updateCount() {
+    const total = st.people.reduce((n, p) => n + p.sessions.reduce((m, s) => m + s.units.length, 0), 0);
+    $("admin-count").textContent = `共 ${total} 个问题 · 已选 ${st.picked.size}`;
   }
 
   // ---------------------------------------------------------------- 左栏：对话
   function renderLeft() {
     const nodes = [el("div", { class: "admin-actions" },
+      el("button", { class: "btn primary mini", onclick: startReview }, "Verify 选中"),
       el("button", { class: "btn mini", onclick: () => pickAll(true) }, "全选"),
-      el("button", { class: "btn mini", onclick: () => pickAll(false) }, "清空"),
-      el("button", { class: "btn primary mini", onclick: startReview }, "Verify 选中"))];
+      el("button", { class: "btn mini", onclick: () => pickAll(false) }, "清空"))];
     if (!st.people.length) {
       nodes.push(el("div", { class: "empty-note" },
-        "还没有记录到对话。控制台（8766）和局域网账号的每次提问都会写进加密对话日志，重启服务后生效。"));
+        "还没有记录到对话。控制台（8766）和局域网账号的每次提问都会写进加密对话日志；"
+        + "聊天后这里每 6 秒自动刷新，也可以点右上角「刷新」。"));
     }
     for (const person of st.people) {
       nodes.push(el("div", { class: "admin-person" },
@@ -50,16 +64,22 @@ const ADMIN = (() => {
         chip(person.source === "account" ? "局域网账号" : "本机控制台", "muted"),
         el("button", { class: "btn mini", onclick: () => pickPerson(person) }, "选此人")));
       for (const session of person.sessions) {
+        const when = (session.units[0] || {}).updated_at || "";
+        nodes.push(el("div", { class: "admin-session" },
+          `${when.slice(5, 16).replace("T", " ")} · ${session.units.length} 个问题`));
         for (const unit of session.units) {
           const box = el("input", { type: "checkbox" });
           box.checked = st.picked.has(unit.unit_id);
-          box.addEventListener("change", () => {
-            if (box.checked) st.picked.add(unit.unit_id); else st.picked.delete(unit.unit_id);
-          });
-          nodes.push(el("label", { class: "admin-unit" }, box,
+          const row = el("label", { class: `admin-unit${box.checked ? " picked" : ""}` }, box,
             el("span", { class: "admin-unit-text" }, unit.first || "（空）"),
             el("span", { class: "small muted" },
-              `${unit.turns} 轮 · ${unit.status || "—"} · ${(unit.updated_at || "").slice(5, 16).replace("T", " ")}`)));
+              `${unit.turns} 轮 · ${unit.status || "—"} · ${(unit.updated_at || "").slice(11, 16)}`));
+          box.addEventListener("change", () => {
+            if (box.checked) st.picked.add(unit.unit_id); else st.picked.delete(unit.unit_id);
+            row.classList.toggle("picked", box.checked);
+            updateCount();
+          });
+          nodes.push(row);
         }
       }
     }
@@ -70,11 +90,13 @@ const ADMIN = (() => {
     st.picked.clear();
     if (on) for (const p of st.people) for (const s of p.sessions) for (const u of s.units) st.picked.add(u.unit_id);
     renderLeft();
+    updateCount();
   }
 
   function pickPerson(person) {
     for (const s of person.sessions) for (const u of s.units) st.picked.add(u.unit_id);
     renderLeft();
+    updateCount();
   }
 
   async function startReview() {
@@ -105,6 +127,20 @@ const ADMIN = (() => {
     if (st.review.state === "judging") setTimeout(() => openReview(reviewId), 3000);
   }
 
+  function renderWelcome() {
+    $("admin-mid").replaceChildren(el("div", { class: "admin-card" },
+      el("div", { class: "section-title" }, "人工审定怎么走"),
+      el("ol", { class: "admin-steps" },
+        el("li", {}, "左栏勾选真实对话。一个问题的追问补答已经合并在一起，换题才会分开。"),
+        el("li", {}, "点「Verify 选中」，逐条看机器结论和理由；可以改判、改责任模块、写备注、决定是否纳入。"),
+        el("li", {}, "生成问题簇，写清楚希望怎么改，先「预览发给 Optimizer 的内容」。"),
+        el("li", {}, "Optimizer 改完会跑自动测试，并把选中的对话在父版本与候选版本上各重放一遍；"
+          + "退化会拦住实验版，切版本仍要你看过 diff 再确认。")),
+      el("div", { class: "small muted" },
+        "页面每 6 秒自动刷新，刚聊完的内容会自动出现在左栏；也可以点右上角「刷新」。")));
+    renderRight();
+  }
+
   function renderReview() {
     const r = st.review;
     const counts = r.verdict_counts || {};
@@ -123,8 +159,11 @@ const ADMIN = (() => {
     const human = unit.human || {};
     const note = el("input", { type: "text", maxlength: 300, placeholder: "改判或备注的理由（会随证据交给 Optimizer）" });
     note.value = human.note || "";
+    const machineModule = (unit.machine || {}).primary_attribution || "";
+    const machineLabel = (MODULES.find(([key]) => key === machineModule) || [])[1] || machineModule;
     const module = el("select", {});
-    module.append(el("option", { value: "" }, "责任模块（沿用判分结论）"));
+    module.append(el("option", { value: "" },
+      machineLabel ? `沿用判分结论（${machineLabel}）` : "责任模块（沿用判分结论）"));
     for (const [key, label] of MODULES) {
       const option = el("option", { value: key }, label);
       option.selected = human.module === key;
@@ -148,7 +187,7 @@ const ADMIN = (() => {
       el("span", { class: "small muted" }, i.reason || "")));
     const chain = ((unit.outcomes || []).slice(-1)[0] || {}).call_chain || [];
     const overruled = unit.machine_verdict && human.verdict && human.verdict !== unit.machine_verdict;
-    return el("div", { class: "admin-card" },
+    return el("div", { class: `admin-card verdict-${unit.verdict}` },
       el("div", { class: "admin-card-head" }, chip(text, tone), el("strong", {}, unit.headline || ""),
         overruled ? chip(`判分原为${(VERDICT[unit.machine_verdict] || ["待定"])[0]}`, "muted") : null,
         el("span", { class: "small muted mono" }, unit.unit_id)),
@@ -303,6 +342,7 @@ const ADMIN = (() => {
 
   $("btn-admin")?.addEventListener("click", show);
   $("admin-close")?.addEventListener("click", hide);
+  $("admin-refresh")?.addEventListener("click", load);
   if (location.hash === "#admin") setTimeout(show, 0);
 
   return { show, hide };

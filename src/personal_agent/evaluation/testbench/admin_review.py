@@ -28,6 +28,7 @@ KIND = "review"
 UNIT_ID = re.compile(r"^q-[a-f0-9]{12}$")
 REVIEW_ID = re.compile(r"^r-[a-f0-9]{10}$")
 MAX_UNITS = 60
+JUDGE_TIMEOUT_S = 180
 
 
 def _now() -> str:
@@ -43,6 +44,8 @@ class AdminReview:
         self.judge_factory = judge_factory
         # version_id -> adapter with chat_turn / chat_close; used to replay questions on a version.
         self.adapter_for = adapter_for
+        self._active: set[str] = set()
+        self._active_lock = threading.Lock()
 
     # ------------------------------------------------------------ conversations
     @staticmethod
@@ -120,9 +123,30 @@ class AdminReview:
             "target": {}, "task_ids": [],
         }
         self.log.write(OWNER, KIND, record, expected_version=0, record_id=review_id)
-        threading.Thread(target=lambda: asyncio.run(self._judge_all(review_id)),
-                         name=f"review-{review_id}", daemon=True).start()
+        self._start_judging(review_id)
         return {"review_id": review_id}
+
+    def _start_judging(self, review_id: str) -> None:
+        """One judging thread per review; a restart leaves no thread, so recover() restarts it."""
+        with self._active_lock:
+            if review_id in self._active:
+                return
+            self._active.add(review_id)
+
+        def run() -> None:
+            try:
+                asyncio.run(self._judge_all(review_id))
+            finally:
+                with self._active_lock:
+                    self._active.discard(review_id)
+
+        threading.Thread(target=run, name=f"review-{review_id}", daemon=True).start()
+
+    def recover(self) -> None:
+        """Resume reviews a restart interrupted: judging again any unit still lacking a result."""
+        for item in self.list():
+            if item.get("state") == "judging":
+                self._start_judging(item["review_id"])
 
     def _judge(self):
         client, _info = self.judge_factory()
@@ -134,7 +158,8 @@ class AdminReview:
                 role="verifier",
                 messages=[Message(role="system", content=system), Message(role="user", content=user)],
                 response_format={"type": "json_object"},
-                params={"temperature": 0, "max_tokens": 3000},
+                # hy4 spends the output budget on reasoning otherwise and returns empty JSON.
+                params={"temperature": 0, "max_tokens": 3000, "reasoning_effort": "no_think"},
             ))
             return response.content or ""
 
@@ -142,15 +167,27 @@ class AdminReview:
 
     async def _judge_all(self, review_id: str) -> None:
         judge = self._judge()
-        for unit_id in self.get(review_id)["unit_ids"]:
-            unit = self.unit(unit_id)
-            episode = {"episode_id": unit_id, "turns": unit["turns"], "outcomes": unit["outcomes"], "feedback": None}
-            try:
-                machine: Any = await verify_user_episode(episode, judge)
-            except Exception as exc:  # noqa: BLE001 - one bad unit must not stop the rest
-                machine = {"verdict": "inconclusive", "checks": [], "attribution": ["verifier"],
-                           "primary_attribution": "verifier", "cause": f"判分失败：{type(exc).__name__}"}
-            self._update(review_id, lambda r, u=unit_id, m=machine: r["units"][u].update(machine=m))
+        try:
+            for unit_id in self.get(review_id)["unit_ids"]:
+                if (self.get(review_id)["units"].get(unit_id) or {}).get("machine") is not None:
+                    continue  # already judged before a restart
+                unit = self.unit(unit_id)
+                episode = {"episode_id": unit_id, "turns": unit["turns"], "outcomes": unit["outcomes"],
+                           "feedback": None}
+                try:
+                    async with asyncio.timeout(JUDGE_TIMEOUT_S):
+                        machine: Any = await verify_user_episode(episode, judge)
+                except TimeoutError:
+                    machine = {"verdict": "inconclusive", "checks": [], "attribution": ["verifier"],
+                               "primary_attribution": "verifier", "cause": "判分超时"}
+                except Exception as exc:  # noqa: BLE001 - one bad unit must not stop the rest
+                    machine = {"verdict": "inconclusive", "checks": [], "attribution": ["verifier"],
+                               "primary_attribution": "verifier", "cause": f"判分失败：{type(exc).__name__}"}
+                self._update(review_id, lambda r, u=unit_id, m=machine: r["units"][u].update(machine=m))
+        except Exception as exc:  # noqa: BLE001 - surface instead of staying "judging" forever
+            message = f"{type(exc).__name__}: {str(exc)[:200]}"
+            self._update(review_id, lambda r, m=message: r.update(state="error", error=m))
+            return
         self._update(review_id, lambda r: r.update(state="reviewing"))
 
     # ------------------------------------------------------------ gate 1: human verdict
@@ -340,6 +377,8 @@ VERDICT_LABELS = {"pass": "通过", "fail": "未通过", "inconclusive": "待定
 def _headline(verification: dict) -> str:
     verdict = VERDICT_LABELS.get(verification.get("verdict"), "待定")
     if verification.get("verdict") != "fail":
+        if (verification.get("judge") or {}).get("error"):
+            return f"{verdict} · 判分模型未返回有效结论"
         return verdict
     module = MODULE_LABELS.get(verification.get("primary_attribution") or "", "")
     return f"{verdict} · 问题出在{module}" if module else verdict

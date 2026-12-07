@@ -57,6 +57,8 @@ class TestbenchExtension:
         self.admin = AdminReview(
             repo, self.transcript, self.manager.judge_factory, self._chat_adapter,
         ) if self.transcript is not None else None
+        if self.admin is not None:
+            self.admin.recover()  # a restart must not leave a review stuck at "judging"
         self.optimizer = OptimizerService(
             repo, self.manager, self.versions, backend_factory=self._optimizer_backend(),
             user_batch_loader=self.conversations.load_batch,

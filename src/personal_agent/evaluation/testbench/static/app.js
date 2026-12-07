@@ -13,7 +13,7 @@ const state = {
 
 function syncThinkingButtons() {
   for (const button of document.querySelectorAll("[data-thinking-toggle]")) {
-    button.textContent = state.thinkingEnabled ? "思考：开启" : "思考：关闭";
+    button.textContent = state.thinkingEnabled ? "思考 开" : "思考 关";
     button.setAttribute("aria-pressed", String(state.thinkingEnabled));
   }
 }
@@ -205,7 +205,10 @@ async function loadStatus() {
     const s = await api("/api/status");
     const env = $("env");
     env.replaceChildren(
-      chip(s.agent_key ? "Agent 模型密钥 ✓" : "Agent 模型密钥缺失", s.agent_key ? "pass" : "fail"),
+      // The sub-agent key legitimately falls back to the steward key; only warn when neither exists.
+      s.agent_key || !s.steward_key
+        ? chip(s.agent_key ? "Agent 密钥 ✓" : "Agent 密钥缺失", s.agent_key ? "pass" : "fail")
+        : null,
       chip(
         s.judge.role ? `裁判：${s.judge.role}/${s.judge.model}${s.judge.fallback ? "（回退）" : ""}` : "裁判不可用",
         s.judge.role ? (s.judge.fallback ? "warn" : "pass") : "warn",
@@ -868,7 +871,7 @@ function openLogin() {
 
 // ------------------------------------------------------------------ boot
 if (LAN_SHARED) {
-  const hidden = ["btn-chat", "btn-import", "btn-audit", "btn-compare", "btn-flow", "btn-conv", "btn-admin", "btn-optimizer", "btn-versions", "btn-state"];
+  const hidden = ["btn-chat", "btn-import", "btn-audit", "btn-compare", "btn-flow", "btn-conv", "btn-admin", "btn-more", "btn-optimizer", "btn-versions", "btn-state"];
   if (LAN_VIEWER && !LAN_OPERATIONS) hidden.push("btn-thinking", "btn-new");
   for (const id of hidden) $(id).style.display = "none";
   const readOnly = LAN_VIEWER && !LAN_OPERATIONS;
@@ -890,3 +893,21 @@ for (const btn of $("drawer-tabs").querySelectorAll(".tab")) {
 if (LAN_VIEWER) renderLanIdentity();
 else loadStatus();
 loadRuns().then(() => { if (state.runs[0]) selectRun(state.runs[0].run_id); });
+
+// ------------------------------------------------------------------ overflow menu
+function closeMore() {
+  $("more-menu")?.classList.add("hidden");
+  $("btn-more")?.setAttribute("aria-expanded", "false");
+}
+$("btn-more")?.addEventListener("click", (event) => {
+  event.stopPropagation();
+  const hidden = $("more-menu").classList.toggle("hidden");
+  $("btn-more").setAttribute("aria-expanded", String(!hidden));
+});
+$("more-menu")?.addEventListener("click", (event) => {
+  if (event.target.closest(".menu-item")) closeMore();
+});
+document.addEventListener("click", (event) => {
+  const menu = $("more-menu");
+  if (menu && !menu.classList.contains("hidden") && !event.target.closest(".more-wrap")) closeMore();
+});

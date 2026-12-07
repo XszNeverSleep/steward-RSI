@@ -157,7 +157,7 @@ class ConversationManager:
                 role="verifier",
                 messages=[Message(role="system", content=system), Message(role="user", content=user)],
                 response_format={"type": "json_object"},
-                params={"temperature": 0, "max_tokens": 3000},
+                params={"temperature": 0, "max_tokens": 3000, "reasoning_effort": "no_think"},
             ))
             return response.content or ""
 

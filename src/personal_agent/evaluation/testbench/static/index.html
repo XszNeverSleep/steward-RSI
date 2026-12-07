@@ -19,20 +19,25 @@
       </div>
     </div>
     <div id="env" class="env"></div>
-    <div class="top-actions">
-      <button class="btn ghost" id="btn-thinking" type="button" data-thinking-toggle aria-pressed="true" title="用于聊天下一轮和新建测试；不影响已在执行的请求">思考：开启</button>
+    <nav class="top-actions">
+      <button class="btn ghost compact" id="btn-thinking" type="button" data-thinking-toggle aria-pressed="true" title="用于聊天下一轮和新建测试；不影响已在执行的请求">思考</button>
       <button class="btn primary" id="btn-chat" aria-controls="chat-panel" aria-expanded="false">健康顾问</button>
-      <button class="btn ghost" id="btn-import">导入数据集</button>
-      <button class="btn ghost" id="btn-audit">数据审计</button>
-      <button class="btn ghost" id="btn-compare">门禁对比</button>
-      <button class="btn ghost" id="btn-flow">闭环流程</button>
-      <button class="btn ghost" id="btn-conv">用户对话</button>
       <button class="btn ghost" id="btn-admin" aria-controls="admin-panel" aria-expanded="false">对话审定</button>
-      <button class="btn ghost" id="btn-optimizer">Optimizer 迭代</button>
-      <button class="btn ghost" id="btn-versions">版本 / 回滚</button>
-      <button class="btn ghost" id="btn-state">记忆与健康档案</button>
       <button class="btn primary" id="btn-new">＋ 新建测试</button>
-    </div>
+      <div class="more-wrap">
+        <button class="btn ghost" id="btn-more" aria-haspopup="menu" aria-expanded="false">更多 <span class="caret">▾</span></button>
+        <div id="more-menu" class="more-menu hidden" role="menu">
+          <button class="menu-item" id="btn-optimizer" role="menuitem"><strong>Optimizer 迭代</strong><span>查看问题簇、补丁、测试与候选</span></button>
+          <button class="menu-item" id="btn-versions" role="menuitem"><strong>版本 / 回滚</strong><span>迭代树、批准版、实验版与回滚</span></button>
+          <button class="menu-item" id="btn-conv" role="menuitem"><strong>用户对话</strong><span>测试台内的问题分组与批次</span></button>
+          <button class="menu-item" id="btn-flow" role="menuitem"><strong>闭环流程</strong><span>Verifier → Optimizer → 版本 全景</span></button>
+          <button class="menu-item" id="btn-compare" role="menuitem"><strong>门禁对比</strong><span>两次运行的通过率与归因差异</span></button>
+          <button class="menu-item" id="btn-audit" role="menuitem"><strong>数据审计</strong><span>检查数据集与预期是否需要修复</span></button>
+          <button class="menu-item" id="btn-import" role="menuitem"><strong>导入数据集</strong><span>导入新的评测用例</span></button>
+          <button class="menu-item" id="btn-state" role="menuitem"><strong>记忆与健康档案</strong><span>查看与校准真实存储</span></button>
+        </div>
+      </div>
+    </nav>
   </header>
 
   <div class="layout">
@@ -136,9 +141,13 @@
   </section>
   <section id="admin-panel" class="admin-panel hidden" aria-labelledby="admin-title">
     <header class="admin-head-bar">
-      <h2 id="admin-title">用户对话审定</h2>
-      <span class="small muted">真实对话 → Verify → 人工改判 → 迭代目标 → Optimizer → 看 diff 决定</span>
+      <div class="admin-title-wrap">
+        <h2 id="admin-title">用户对话审定</h2>
+        <span id="admin-count" class="small muted">正在读取…</span>
+      </div>
+      <span class="admin-sub">真实对话 → Verify → 人工改判 → 迭代目标 → Optimizer → 看 diff 决定</span>
       <div id="admin-reviews" class="admin-actions"></div>
+      <button id="admin-refresh" class="btn ghost compact" type="button">刷新</button>
       <button id="admin-close" class="icon-btn" type="button" aria-label="关闭审定页">×</button>
     </header>
     <div class="admin-cols">
