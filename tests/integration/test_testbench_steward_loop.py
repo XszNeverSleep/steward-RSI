@@ -35,7 +35,13 @@ class Scripted:
     async def complete(self, request):
         system = str(request.messages[0].content)
         first = system.splitlines()[0]
-        if "路由器" in first:
+        if system.startswith("你是一个健康助手的请求审核器"):
+            # Free-text health requests are screened first; this scenario is a plain BMI question.
+            content = json.dumps({
+                "emergency": False, "emergency_code": "", "medication_question": False, "boundary": "",
+                "symptom_present": False, "symptoms": "", "ask_drug": False,
+            })
+        elif "路由器" in first:
             user = str(request.messages[-1].content)
             payload = {"intent": "answer", "answers": {}} if "ask_" in user and "answers" in user else ROUTE_BMI
             if "我想理财" in user:

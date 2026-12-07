@@ -1,4 +1,3 @@
-import re
 from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
@@ -30,6 +29,10 @@ class Indicator(HealthModel):
     report_flag: Literal["", "↑", "↓"] = Field(default="", description="报告单上自带的异常箭头")
     source: str = Field(default="user_text", max_length=100)
     confidence: float = Field(default=1, ge=0, le=1)
+    # Qualitative rows: whether the result is positive. Set by the extraction model, so no
+    # keyword matching on result_text is needed downstream.
+    positive: bool | None = None
+    strong_positive: bool | None = None
 
     @model_validator(mode="after")
     def ordered_range(self):
@@ -186,7 +189,8 @@ class DietRequest(HealthModel):
             text = value.strip()
             if not text or text.lower() in _NONE_DECLARED:
                 return []
-            return [p.strip() for p in re.split(r"[,，、;；/\s]+", text) if p.strip()]
+            return [p for p in text.replace("，", ",").replace("、", ",").replace(";", ",")
+                    .replace("；", ",").replace("/", ",").replace(" ", ",").split(",") if p]
         return value
 
     @model_validator(mode="after")

@@ -11,7 +11,6 @@ from personal_agent.agents.health.context import (
 )
 from personal_agent.agents.health.schemas import HealthAbilityResult, HealthAction
 from personal_agent.agents.health.service import ABILITIES, HealthService
-from personal_agent.agents.health.tools.triage import red_flag
 from personal_agent.contracts.agent import AgentResult, AgentStatus, ClarificationRequest, Usage
 from personal_agent.contracts.capability import CapabilitySpec, StageSpec
 from personal_agent.runtime.context.execution_context import ExecutionContext
@@ -136,11 +135,7 @@ class HealthAgent:
                 async with ctx.tracer.span("health.run", agent_id="health", stage="health.execute"):
                     answers = request.clarification_answers
                     token = answers.get("confirmation_id")
-                    if red_flag(request.goal):
-                        if answers.get("resume_token"):
-                            health.clarifications.discard(answers["resume_token"], health)
-                        result = await service.run_goal(health, request.goal)
-                    elif token:
+                    if token:
                         if answers.get("approved") is not True:
                             health.confirmations.reject(token, health)
                             result = HealthAbilityResult(
@@ -164,6 +159,7 @@ class HealthAgent:
                             health,
                             answers["resume_token"],
                             {k: v for k, v in answers.items() if k != "resume_token"},
+                            goal=request.goal,
                         )
                     elif answers:
                         raise HealthError("补充答案必须携带当前任务的恢复凭据")

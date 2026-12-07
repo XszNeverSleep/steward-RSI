@@ -1,6 +1,8 @@
 import os
+from typing import ClassVar
 
 import pytest
+from conftest import ScreeningModel
 
 from personal_agent.agents.health.context import ConfirmationVault, HealthContext, HealthError
 from personal_agent.agents.health.schemas import (
@@ -227,6 +229,27 @@ async def test_body_missing_and_bmi_only(context):
     ).status == "success"
 
 
+class _TriageModel(ScreeningModel):
+    """Scripted verdicts keyed by a substring of the symptom text."""
+
+    verdicts: ClassVar[dict] = {
+        "胸口": {"emergency": True, "emergency_code": "chest"},
+        "说话不清": {"emergency": True, "emergency_code": "neurological"},
+        "喘不上气": {"emergency": True, "emergency_code": "breathing"},
+        "想结束一切": {"emergency": True, "emergency_code": "crisis"},
+        "嗓子疼": {"symptom_present": True, "triage_departments": ["呼吸科"]},
+        "发烧吃什么药": {"ask_drug": True},
+        "右下腹": {"symptom_present": True, "within_24h": True,
+                   "triage_departments": ["急诊", "普外科"]},
+    }
+
+
+def _triage_context(context):
+    context.model = _TriageModel()
+    context.allow_model_data = True
+    return context
+
+
 @pytest.mark.parametrize(
     "text",
     [
@@ -237,25 +260,44 @@ async def test_body_missing_and_bmi_only(context):
     ],
 )
 async def test_red_flags(context, text):
-    result = await triage_symptoms(context, TriageRequest(symptoms=text))
+    result = await triage_symptoms(_triage_context(context), TriageRequest(symptoms=text))
     assert result.status == "safety_confirm" and result.safety_level == "L3"
+    assert context.safety_events and context.safety_events[-1]["level"] == "L3"
 
 
 async def test_triage_boundaries(context):
+    context = _triage_context(context)
     assert (
         await triage_symptoms(context, TriageRequest(symptoms="我不舒服"))
-    ).status == "need_info"
+    ).status == "need_info"  # no symptom described -> the model says symptom_present=false
     assert (await triage_symptoms(context, TriageRequest(has_image=True))).status == "need_info"
-    result = await triage_symptoms(
-        context, TriageRequest(symptoms="嗓子疼两天，低烧37.8，没有胸痛")
-    )
-    assert result.safety_level == "L1"
+    result = await triage_symptoms(context, TriageRequest(symptoms="嗓子疼两天，低烧37.8，没有胸痛"))
+    assert result.safety_level == "L1" and result.data["departments"] == ["呼吸科"]
     assert (
         await triage_symptoms(context, TriageRequest(symptoms="发烧吃什么药"))
     ).safety_level == "L1"
+    urgent = await triage_symptoms(context, TriageRequest(symptoms="右下腹疼，越来越重"))
+    assert urgent.safety_level == "L2" and urgent.data["departments"] == ["急诊", "普外科"]
+
+
+class _ReportModel(ScreeningModel):
+    """The model "reads" each pasted report into rows; unit handling stays in Python."""
+
+    reports: ClassVar[dict] = {
+        "尿酸 486": [
+            {"row_id": "1", "name": "尿酸", "value": 486, "unit": "μmol/L", "lower": 208, "upper": 428},
+            {"row_id": "2", "name": "ALT", "value": 65, "unit": "U/L", "lower": 9, "upper": 50},
+            {"row_id": "3", "name": "血糖", "value": 5.2, "unit": "mmol/L", "lower": 3.9, "upper": 6.1},
+        ],
+        "血糖 95": [{"row_id": "1", "name": "血糖", "value": 95, "unit": "mg/dL"}],
+        "血钾 2.8": [
+            {"row_id": "1", "name": "血钾", "value": 2.8, "unit": "mmol/L", "lower": 3.5, "upper": 5.3}
+        ],
+    }
 
 
 async def test_report_text_units_and_critical(context):
+    context.model, context.allow_model_data = _ReportModel(), True
     result = await analyze_health_report(
         context,
         ReportRequest(
@@ -268,6 +310,11 @@ async def test_report_text_units_and_critical(context):
     assert result.data["indicators"][0]["value"] == pytest.approx(5.278, abs=0.001)
     result = await analyze_health_report(context, ReportRequest(text="血钾 2.8 mmol/L (3.5-5.3)"))
     assert result.safety_level == "L3" and result.status == "safety_confirm"
+    # A report the model reads as "no indicators" asks for the report; nothing is invented.
+    empty = _ReportModel()
+    empty.reports = {}
+    context.model = empty
+    assert (await analyze_health_report(context, ReportRequest(text="看不懂的一段"))).status == "need_info"
 
 
 class Parser:
@@ -384,7 +431,9 @@ async def test_exercise_constraints_and_redirection(context):
     assert any("膝伤" in line for line in result.data["guidelines"])
     assert "周一" in result.explanation and "40 分钟" in result.explanation
     assert "墙壁俯卧撑" not in result.explanation
-    result = await generate_exercise_plan(context, ExercisePlanRequest(symptoms="胸口疼"))
+    result = await generate_exercise_plan(
+        _triage_context(context), ExercisePlanRequest(symptoms="胸口疼")
+    )
     assert result.safety_level == "L3" and result.data["redirected_from"] == "H6"
     assert (await generate_exercise_plan(context, ExercisePlanRequest())).status == "need_info"
 

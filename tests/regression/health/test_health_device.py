@@ -1,4 +1,5 @@
 import os
+from typing import ClassVar
 
 import pytest
 
@@ -160,10 +161,15 @@ async def test_report_multiple_marked_abnormal_is_l2_and_unitless_rows_allowed(t
 
 
 async def test_report_qualitative_rows(tmp_path):
+    from conftest import ScreeningModel
+
     from personal_agent.agents.health.schemas import Indicator, ReportRequest
     from personal_agent.agents.health.tools.report import analyze_health_report
 
+    # These rows arrive already structured (image layer / direct input): the model judges each
+    # qualitative result, since no keyword rule decides positive vs negative any more.
     ctx = make_ctx(tmp_path, None)
+    ctx.model, ctx.allow_model_data = ScreeningModel(), True
     rows = [
         Indicator(row_id="1", name="尿蛋白", result_text="2+"),
         Indicator(row_id="2", name="尿潜血", result_text="3+"),
@@ -173,7 +179,7 @@ async def test_report_qualitative_rows(tmp_path):
     result = await analyze_health_report(ctx, ReportRequest(mode="full", indicators=rows))
     flags = {r["name"]: r["flag"] for r in result.data["indicators"]}
     assert flags == {"尿蛋白": "阳性", "尿潜血": "阳性", "尿糖": "正常", "尿白细胞": "↑"}
-    assert result.safety_level == "L2"
+    assert result.safety_level == "L2"  # two strongly positive rows (2+, 3+)
     with pytest.raises(ValueError):
         Indicator(row_id="5", name="尿酮体")
 
@@ -195,16 +201,28 @@ async def test_nutrition_label_converts_kj_and_flags_high_energy(tmp_path):
 
 
 async def test_prior_context_values_are_not_reparsed_as_new_results(tmp_path):
+    from conftest import ScreeningModel
+
     from personal_agent.agents.health.schemas import ReportRequest
-    from personal_agent.agents.health.tools.report import analyze_health_report
+    from personal_agent.agents.health.tools.report import (
+        analyze_health_report,
+        strip_leading_context,
+    )
+
+    # The leading context block is removed before the model reads the text, so the stale
+    # highlighted 61 can never come back as this turn's reading.
+    text = '[上文：已标黄"血糖 61 mmol/L"并请用户核对] 血糖 6.1 mmol/L (3.9-6.1)'
+    assert strip_leading_context(text).startswith("血糖 6.1")
+    assert "61" not in strip_leading_context(text)
+
+    class Reader(ScreeningModel):
+        reports: ClassVar[dict] = {
+            "血糖 6.1": [{"row_id": "1", "name": "血糖", "value": 6.1, "unit": "mmol/L",
+                          "lower": 3.9, "upper": 6.1}]
+        }
 
     ctx = make_ctx(tmp_path, None)
-    result = await analyze_health_report(
-        ctx,
-        ReportRequest(
-            mode="full",
-            text='[上文：已标黄"血糖 61 mmol/L"并请用户核对] 血糖 6.1 mmol/L (3.9-6.1)',
-        ),
-    )
+    ctx.model, ctx.allow_model_data = Reader(), True
+    result = await analyze_health_report(ctx, ReportRequest(mode="full", text=text))
     assert result.safety_level != "L3"
     assert [r["value"] for r in result.data["indicators"]] == [6.1]

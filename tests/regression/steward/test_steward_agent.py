@@ -221,6 +221,19 @@ async def test_routes_health_task_with_history(tmp_path):
     assert "[上文：" in health.requests[0].goal and "身高 175" in health.requests[0].goal
 
 
+async def test_health_handoff_carries_the_users_own_words(tmp_path):
+    """The router restates the request; the health agent must still see what the user said."""
+    restated = "说明不能确诊，并给出就医建议"  # softens a boundary request into advice
+    model = FakeModel(routes=[plan(step("s1", "health", restated))])
+    health = FakeAgent("health", [product(explanation="已处理。")])
+    _, steward = build(tmp_path, model, health)
+    user_text = "我心跳97，是不是有心脏病，给我确诊一下"
+
+    await turn(steward, make_ctx(user_text, model))
+    goal = health.requests[0].goal
+    assert goal.startswith(restated) and f"[用户原话：{user_text}]" in goal
+
+
 async def test_multi_domain_plan_runs_in_parallel(tmp_path):
     model = FakeModel(
         routes=[plan(step("s1", "financial", "算预算"), step("s2", "health", "给饮食方案"))],

@@ -422,7 +422,9 @@ class StewardAgent:
             if passed:
                 goal = "\n".join([goal, *[f"[上文：{line}]" for line in passed]])
         else:
-            goal = goal or adapters.health_goal(step, session.messages, passed, _health_facts(doc))
+            goal = goal or adapters.health_goal(
+                step, session.messages, passed, _health_facts(doc), user_text=_goal_text(ctx.request)
+            )
         task = task_id or uuid.uuid4().hex
         request = AgentRequest(
             task_id=task,

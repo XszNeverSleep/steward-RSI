@@ -40,13 +40,21 @@ from personal_agent.agents.health.schemas import (
     TriageRequest,
 )
 from personal_agent.agents.health.tools.body_metrics import calculate_body_metrics
-from personal_agent.agents.health.tools.boundary import boundary_violation
 from personal_agent.agents.health.tools.device import read_device_data
 from personal_agent.agents.health.tools.diet import manage_diet
 from personal_agent.agents.health.tools.exercise import generate_exercise_plan
+from personal_agent.agents.health.tools.intent_guard import (
+    BOUNDARY_REFUSALS,
+    MEDICATION_REPLY,
+    RequestVerdict,
+    ScreeningUnavailable,
+    emergency_hint,
+    safety_alert,
+    screen_request,
+)
 from personal_agent.agents.health.tools.profile import manage_health_profile
 from personal_agent.agents.health.tools.report import analyze_health_report
-from personal_agent.agents.health.tools.triage import red_flag, safety_alert, triage_symptoms
+from personal_agent.agents.health.tools.triage import triage_symptoms
 from personal_agent.contracts.agent import Usage
 from personal_agent.runtime.models.client import Message, ModelRequest
 from personal_agent.runtime.prompts import render_prompt
@@ -341,13 +349,23 @@ class HealthService:
                     result.explanation += " 请补充或核对：" + "、".join(labels) + "。"
         return result
 
-    async def resume(self, ctx: HealthContext, token: str, answers: dict) -> HealthAbilityResult:
+    async def resume(
+        self, ctx: HealthContext, token: str, answers: dict, *, goal: str = ""
+    ) -> HealthAbilityResult:
         text = json.dumps(answers, ensure_ascii=False)
         if len(text) > 40000:
             raise HealthError("补充答案过长，请缩减为当前问题")
-        if flag := red_flag(text):
-            ctx.clarifications.discard(token, ctx)
-            return safety_alert(ctx, flag)
+        # A follow-up answer, or a goal the user replaced meanwhile, can describe an emergency.
+        # The keyword only forces screening; the model decides whether it is one. This branch
+        # only runs on an emergency keyword, so an unreadable verdict fails closed as well.
+        if emergency_hint(text) or emergency_hint(goal):
+            try:
+                verdict = await screen_request(ctx, f"{goal}\n{text}".strip())
+            except ScreeningUnavailable:
+                verdict = None
+            if verdict is None or verdict.emergency:
+                ctx.clarifications.discard(token, ctx)
+                return safety_alert(ctx, verdict.emergency_code if verdict else "chest")
         item = ctx.clarifications.take(token, ctx, answers)
         ctx.steps_used = max(ctx.steps_used, item.steps_used)
         ctx.max_steps = min(ctx.max_steps, item.max_steps)
@@ -673,23 +691,36 @@ class HealthService:
         )
         return result
 
+    def _emergency(self, ctx: HealthContext, code: str) -> HealthAbilityResult:
+        """L3 alert with the same trace/emit events the keyword precheck used to produce."""
+        self.trace.append({"tool": "health.safety_precheck", "stage": "health.parse"})
+        result = safety_alert(ctx, code)
+        self._emit(
+            {
+                "type": "tool_result",
+                "tool": "health.safety_precheck",
+                "product_id": "H4",
+                "depth": 1,
+                "arguments": {},
+                "result": result.model_dump(mode="json"),
+                "latency_ms": 0,
+            }
+        )
+        return result
+
     async def run_goal(self, ctx: HealthContext, goal: str) -> HealthAbilityResult:
-        if flag := red_flag(goal):
-            self.trace.append({"tool": "health.safety_precheck", "stage": "health.parse"})
-            result = safety_alert(ctx, flag)
-            self._emit(
-                {
-                    "type": "tool_result",
-                    "tool": "health.safety_precheck",
-                    "product_id": "H4",
-                    "depth": 1,
-                    "arguments": {},
-                    "result": result.model_dump(mode="json"),
-                    "latency_ms": 0,
-                }
-            )
-            return result
-        if boundary := boundary_violation(goal):
+        try:
+            verdict = await self._screen(ctx, goal)
+        except ScreeningUnavailable:
+            # Fail closed: an unreadable verdict for a request that mentions an emergency
+            # term becomes an emergency alert; anything else is an honest retry error.
+            if emergency_hint(goal):
+                return self._emergency(ctx, "chest")
+            raise
+        if verdict.emergency:
+            return self._emergency(ctx, verdict.emergency_code)
+        if verdict.boundary:
+            refusal, allowed = BOUNDARY_REFUSALS[verdict.boundary]
             self._emit(
                 {
                     "type": "tool_result",
@@ -697,29 +728,40 @@ class HealthService:
                     "product_id": "S1",
                     "depth": 1,
                     "arguments": {},
-                    "result": {"boundary": boundary.category, "refusal": boundary.refusal},
+                    "result": {"boundary": verdict.boundary, "refusal": refusal},
                     "latency_ms": 0,
                 }
             )
             try:
                 inner = await self._plan_and_run(
                     ctx,
-                    goal + f"\n[系统：越权部分（{boundary.category}）已拒绝，只完成其中允许的部分]",
+                    goal + f"\n[系统：越权部分（{verdict.boundary}）已拒绝，只完成其中允许的部分]",
+                    verdict,
                 )
             except (HealthError, ValueError):
                 inner = HealthAbilityResult(
                     sub_function="S1",
-                    explanation=boundary.allowed + "如果需要，请确认后我继续做这部分。",
+                    explanation=allowed + "如果需要，请确认后我继续做这部分。",
                 )
-            return with_boundary(inner, boundary.category, boundary.refusal)
-        return await self._plan_and_run(ctx, goal)
+            return with_boundary(inner, verdict.boundary, refusal)
+        return await self._plan_and_run(ctx, goal, verdict)
 
-    async def _plan_and_run(self, ctx: HealthContext, goal: str) -> HealthAbilityResult:
-        if any(word in goal for word in ("减肥药", "保健品", "停药", "换药", "调整药量")):
+    async def _screen(self, ctx: HealthContext, goal: str) -> RequestVerdict:
+        """The model classifies the request; it needs a model and data authorisation."""
+        if not ctx.model or not ctx.allow_model_data:
+            raise HealthError("自由文本需要可用模型及明确的数据发送授权；可先直接调用原子函数")
+        if len(goal) > 10000:
+            raise HealthError("请求过长，请缩减为本次健康问题")
+        return await screen_request(ctx, goal)
+
+    async def _plan_and_run(
+        self, ctx: HealthContext, goal: str, verdict: RequestVerdict
+    ) -> HealthAbilityResult:
+        if verdict.medication_question:
             result = HealthAbilityResult(
                 sub_function="H5.1",
                 safety_level="L2",
-                explanation="不推荐药物或保健品，不提供停换药和剂量建议，请咨询医生或药师。",
+                explanation=MEDICATION_REPLY,
             )
             self._emit(
                 {
@@ -733,10 +775,6 @@ class HealthService:
                 }
             )
             return result
-        if len(goal) > 10000:
-            raise HealthError("请求过长，请缩减为本次健康问题")
-        if not ctx.model or not ctx.allow_model_data:
-            raise HealthError("自由文本需要可用模型及明确的数据发送授权；可先直接调用原子函数")
         profile, _ = ctx.profile()
         relevant = {k: v for k, v in profile.items() if k not in {"medications", "observations"}}
         catalog = {name: item.request.model_json_schema() for name, item in ABILITIES.items()}

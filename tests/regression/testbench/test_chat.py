@@ -25,7 +25,14 @@ class FakeModel:
 
     async def complete(self, request):
         self.requests.append(request)
-        if request.response_format:
+        if str(request.messages[0].content).startswith("你是一个健康助手的请求审核器"):
+            # Free-text requests are screened before planning. These scenarios contain no
+            # emergency / boundary / medication request, and the screen must not consume an action.
+            text = json.dumps({
+                "emergency": False, "emergency_code": "", "medication_question": False, "boundary": "",
+                "symptom_present": False, "symptoms": "", "ask_drug": False,
+            })
+        elif request.response_format:
             action = self.actions.pop(0) if self.actions else {
                 "tool": "health.calculate_body_metrics",
                 "arguments": {"metrics": ["bmi"], "height_cm": 175, "weight_kg": 70},
@@ -129,10 +136,14 @@ def test_conversation_history_and_session_isolation(tmp_path):
     a, b = create(manager), create(manager)
     first = message(manager, a, message="身高175，体重70")
     assert first["result"]["status"] == "success"
+    # Each message is screened (no conversation history in that prompt) and then planned.
+    def planner_goals():
+        return [r.messages[-1].content for r in model.requests if "规划器" in r.messages[0].content]
+
     message(manager, a, message="换成72公斤呢")
-    assert "身高175，体重70" in model.requests[2].messages[-1].content
+    assert "身高175，体重70" in planner_goals()[-1]
     message(manager, b, message="计算BMI")
-    assert "身高175，体重70" not in model.requests[4].messages[-1].content
+    assert "身高175，体重70" not in planner_goals()[-1]
     manager.clear(a)
     assert a not in manager.sessions
     with pytest.raises(ChatError):

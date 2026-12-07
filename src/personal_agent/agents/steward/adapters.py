@@ -188,9 +188,16 @@ def health_goal(
     history: list[dict[str, Any]],
     passed: list[str],
     facts: dict[str, Any] | None = None,
+    user_text: str = "",
 ) -> str:
-    """Health reads profile only through this marker; the Steward never copies its store."""
+    """Health reads profile only through this marker; the Steward never copies its store.
+
+    ``[用户原话：…]`` carries what the user actually said. The router's ``step.goal`` is a
+    restatement and may soften a boundary request ("给我确诊一下" becomes "说明不能确诊"),
+    so the health agent screens the user's words, not the restatement."""
     parts = [step.goal]
+    if user_text:
+        parts.append(f"[用户原话：{user_text.strip()[:500]}]")
     if facts:
         parts.append("[用户提供：" + "、".join(
             f"{HEALTH_MEMORY_FIELDS[key][0]} {_show(value)}{HEALTH_MEMORY_FIELDS[key][1] or ''}"

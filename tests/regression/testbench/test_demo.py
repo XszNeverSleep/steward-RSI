@@ -247,7 +247,9 @@ def test_demo_phone_values_remain_opt_in_and_replies_label_identity(configured):
     assert result["reply"].startswith("【模拟数据")
     assert not result["result"]["data"].get("phone_measurements_authorized")
     assert "measurements" not in json.dumps(result["result"])
-    assert "合成数据" in model.requests[0].messages[0].content
+    # The synthetic-data rule belongs to the planner prompt, not the request screening call.
+    planner = [r for r in model.requests if "规划器" in r.messages[0].content]
+    assert "合成数据" in planner[0].messages[0].content
     model.actions.append({"tool": "health.query_phone_data", "arguments": {"metrics": ["steps"]}})
     allowed = demo_session(manager, allow_health_values_to_model=True, health_value_metrics=["steps"])
     result = message(manager, allowed, message="看我的步数", allow_health_values_to_model=True)

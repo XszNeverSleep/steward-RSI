@@ -6,9 +6,11 @@ import sys
 from contextlib import asynccontextmanager
 from pathlib import Path
 from types import SimpleNamespace
+from typing import ClassVar
 
 import httpx
 import pytest
+from conftest import ScreeningModel
 
 from personal_agent.agents.health.agent import HealthAgent
 from personal_agent.agents.health.context import HealthContext, HealthError
@@ -22,12 +24,13 @@ from personal_agent.runtime.context.execution_context import ExecutionContext
 from personal_agent.runtime.models.client import ModelResponse
 
 
-class Model:
-    def __init__(self, action):
+class Model(ScreeningModel):
+    def __init__(self, action, *, emergency=False):
         self.action = action
+        self.emergency = emergency
         self.calls = 0
 
-    async def complete(self, request):
+    async def complete_inner(self, request):
         self.calls += 1
         assert request.role == "sub_agent"
         return ModelResponse(
@@ -35,6 +38,18 @@ class Model:
             model="synthetic-hy4-flash",
             usage=Usage(model_calls=1, input_tokens=10, output_tokens=10),
         )
+
+    async def complete(self, request):
+        if self.emergency and request.messages[0].content.startswith("你是一个健康助手的请求审核器"):
+            self.emergency_seen = True
+            from personal_agent.contracts.agent import Usage as U
+
+            return ModelResponse(
+                content=json.dumps({"emergency": True, "emergency_code": "chest"}),
+                model="synthetic",
+                usage=U(model_calls=1, input_tokens=10, output_tokens=10),
+            )
+        return await super().complete(request)
 
 
 class Tracer:
@@ -112,15 +127,22 @@ async def test_invalid_multi_plans_do_not_execute_any_actions(context, actions):
     with pytest.raises(HealthError):
         await service.run_goal(context, "处理多个健康问题")
     assert context.profile()[0] == {}
-    assert context.steps_used == 1
+    assert context.steps_used == 2  # request screening + the rejected plan
 
 
 async def test_model_data_consent_and_safety_shortcut(context):
     context.model = Model({})
     with pytest.raises(HealthError):
         await HealthService().run_goal(context, "算热量")
+    # Screening is a model call: without data authorisation nothing is judged, not even an
+    # emergency, so the user gets an error instead of an unverified verdict.
+    with pytest.raises(HealthError):
+        await HealthService().run_goal(context, "胸口疼，冷汗，半小时了")
+    context.allow_model_data = True
+    context.model = Model({}, emergency=True)
     result = await HealthService().run_goal(context, "胸口疼，冷汗，半小时了")
-    assert result.safety_level == "L3" and context.model.calls == 0
+    assert result.safety_level == "L3" and result.data["red_flag"] == "chest"
+    assert context.model.calls == 0  # an emergency verdict never reaches the planner
 
 
 async def test_k2_pipeline(context):
@@ -166,6 +188,7 @@ async def test_k2_child_stops(context):
 
 
 async def test_k1_text_does_not_write_without_consent(context):
+    context.model, context.allow_model_data = _ReaderModel(), True
     result = await HealthService().execute(
         context, HealthAction(tool="health.k1", arguments={"text": "尿酸 486 μmol/L (208-428)"})
     )
@@ -174,7 +197,19 @@ async def test_k1_text_does_not_write_without_consent(context):
     assert context.store.read_profile(context.owner) == ({}, 0)
 
 
+class _ReaderModel(ScreeningModel):
+    """Reads the one pasted report these tests use; clears every other screening request."""
+
+    reports: ClassVar[dict] = {
+        "尿酸 486": [
+            {"row_id": "1", "name": "尿酸", "value": 486, "unit": "μmol/L", "lower": 208, "upper": 428}
+        ],
+    }
+    verdicts: ClassVar[dict] = {"喘不上气": {"emergency": True, "emergency_code": "breathing"}}
+
+
 async def test_k3_and_k4(context):
+    context.model, context.allow_model_data = _ReaderModel(), True
     result = await HealthService().execute(
         context,
         HealthAction(
@@ -200,8 +235,12 @@ async def test_scope_and_step_budget(context):
     context.tool_scope = frozenset({"health.triage_symptoms"})
     with pytest.raises(HealthError):
         await HealthService().execute(context, HealthAction(tool="health.manage_profile"))
-    context = HealthContext(context.owner, "budget-task", store=context.store, max_steps=1)
+    context = HealthContext(
+        context.owner, "budget-task", store=context.store, max_steps=2,
+        model=ScreeningModel(), allow_model_data=True,
+    )
     service = HealthService()
+    # One triage call spends one step on screening; the second call exhausts the budget.
     await service.execute(context, HealthAction(tool="health.triage_symptoms"))
     with pytest.raises(HealthError):
         await service.execute(context, HealthAction(tool="health.triage_symptoms"))
