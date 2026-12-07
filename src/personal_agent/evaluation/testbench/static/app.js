@@ -587,7 +587,11 @@ function renderTrace(d) {
         return evCard("", e.type, [], t, [json(e)], true);
     }
   });
-  return el("div", { class: "timeline" }, ...items);
+  const models = events.filter((e) => e.type === "model_call").length;
+  const tools = events.filter((e) => e.type === "tool_call").length;
+  const summary = el("div", { class: "small muted", style: "margin-bottom:10px" },
+    `共 ${events.length} 个事件 · 模型调用 ${models} 次 · 工具调用 ${tools} 次`);
+  return el("div", {}, summary, el("div", { class: "timeline" }, ...items));
 }
 
 function renderVerify(d) {

@@ -337,6 +337,27 @@ def test_tool_live_fetch_writes_cache(tmp_path):
     assert json.loads((tmp_path / "history_csi300.json").read_text())["rows"] == rows
 
 
+def test_tool_drops_zero_close_from_live_rows(tmp_path):
+    """Sina returns 0.0 for the latest day on some indices; that would read as -100%."""
+    rows = series(date(2026, 1, 2), TODAY) + [[TODAY.isoformat(), 0.0, 5500.0, 5200.0]]
+    out = market_history("kospi", fetch=lambda inst: rows, cache_dir=tmp_path)
+    assert out["source"] == "live"
+    assert all(row[1] > 0 for row in out["rows"])
+    assert out["as_of"] == TODAY.isoformat()
+
+
+def test_tool_drops_zero_close_from_cache(tmp_path):
+    today = TODAY.isoformat()
+    payload = {"instrument_id": "kospi", "as_of": today, "rows": [
+        ["2026-12-04", 5241.55, 5682.55, 5226.87],
+        [today, 0.0, 5341.44, 5128.12],
+    ]}
+    (tmp_path / "history_kospi.json").write_text(json.dumps(payload), encoding="utf-8")
+    out = market_history("kospi", fetch=_boom, cache_dir=tmp_path)
+    assert out["source"] == "cache"
+    assert out["as_of"] == "2026-12-04" and out["rows"] == payload["rows"][:1]
+
+
 def _boom(inst):
     raise TimeoutError("upstream timeout")
 

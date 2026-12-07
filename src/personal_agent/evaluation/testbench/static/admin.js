@@ -213,8 +213,10 @@ const ADMIN = (() => {
       el("details", {}, el("summary", { class: "small" }, "对话原文"),
         ...(unit.turns || []).map((t) => el("div", { class: "small" },
           `${t.role === "user" ? "用户" : "总管"}：${t.text || ""}`))),
-      el("details", {}, el("summary", { class: "small" }, `调用链（${chain.length} 步，判分看到的就是这份）`),
-        ...chain.map((s) => el("div", { class: "small mono" }, chainLine(s)))),
+      el("details", { class: "chain-box" },
+        el("summary", { class: "small" }, `调用链（${chain.length} 步，判分看到的就是这份）`),
+        el("div", { class: "chain-summary" }, chainSummary(chain)),
+        el("div", { class: "chain" }, ...chain.map(chainRow))),
       el("div", { class: "admin-controls" },
         el("button", { class: "btn mini", onclick: () => save("pass") }, "判为通过"),
         el("button", { class: "btn mini", onclick: () => save("fail") }, "判为未通过"),
@@ -223,12 +225,105 @@ const ADMIN = (() => {
         el("button", { class: "btn primary mini", onclick: () => save(undefined) }, "保存")));
   }
 
-  function chainLine(step) {
-    if (step.kind === "span") return `⏱ ${step.name || ""} ${step.agent || ""} ${step.ms ? step.ms + "ms" : ""}`;
-    if (step.kind === "section") return `【${step.domain}】${step.status || ""} ${step.safety_level || ""} ${step.text || ""}`;
-    if (step.kind === "memory") return `记忆：${JSON.stringify(step.view)}`;
-    if (step.kind === "truncated") return `…省略 ${step.dropped} 步`;
-    return `${step.agent || ""} ${step.event || ""} ${JSON.stringify(step.detail || {})}`;
+  const EVENT_TEXT = {
+    intent_parsed: "路由意图", agent_handoff: "交给子 Agent", agent_started: "Agent 开始",
+    agent_finished: "Agent 结束", plan_created: "生成计划", todo_updated: "更新清单",
+    step_finished: "步骤完成", task_finished: "任务完成", model_request: "模型请求",
+    model_response: "模型返回", reflection_summary: "反思", market_data_loaded: "行情加载",
+    market_computed: "行情计算", memory_rejected: "记忆被拒绝", memory_write_failed: "记忆写入失败",
+    memory_unavailable: "记忆不可用", turn_error: "执行错误", route_fallback: "路由回退",
+    steward_redo: "重新执行", chat_fallback: "闲聊回退", context_loaded: "载入上下文",
+    market_stock_loaded: "个股行情加载", market_stock_ambiguous: "股票简称有歧义",
+  };
+
+  function eventDetail(step) {
+    const d = step.detail || {};
+    switch (step.event) {
+      case "intent_parsed":
+        return d.intent !== undefined
+          ? `意图 ${d.intent || "—"} · 步骤 ${(d.steps || []).join("、") || "—"}`
+          : `截图 ${d.screenshots ?? 0} · 可续跑 ${d.resumable ?? 0}`;
+      case "agent_handoff":
+        return d.goal !== undefined
+          ? `交给 ${d.to || "—"}：${d.goal || ""}`
+          : `步骤 ${d.step ?? "—"} · 能力 ${d.capability || "（未指定）"}`;
+      case "agent_started": return `能力 ${d.capability_id || "（未指定）"}`;
+      case "agent_finished": return [d.status, d.safety_level].filter(Boolean).join(" · ");
+      case "plan_created":
+        return d.mode !== undefined
+          ? [d.mode, ...(d.todos || [])].filter(Boolean).join(" · ")
+          : [d.status, ...(d.metrics || [])].filter(Boolean).join(" · ");
+      case "todo_updated": return `${d.reason || ""} · ${(d.todos || []).length} 项`;
+      case "step_finished": return [d.capability, d.status, d.safety_level].filter(Boolean).join(" · ");
+      case "task_finished": return [d.status, d.safety_level].filter(Boolean).join(" · ");
+      case "model_request": return `${d.purpose || ""} · ${(d.response_format || {}).type || "文本"}`;
+      case "model_response":
+        return [
+          d.purpose, d.model,
+          d.input_tokens !== undefined ? `输入 ${d.input_tokens}` : "",
+          d.output_tokens !== undefined ? `输出 ${d.output_tokens}` : "",
+          d.latency_s !== undefined ? `${Number(d.latency_s).toFixed(2)}s` : "",
+        ].filter(Boolean).join(" · ");
+      case "reflection_summary": return [d.status, d.safety_level, d.required !== undefined ? `${d.required} 项要点` : ""]
+        .filter(Boolean).join(" · ");
+      case "market_data_loaded":
+        return `请求 ${d.requested} · 实时 ${d.live} · 缓存 ${d.cache} · 缺失 ${d.missing}`;
+      case "market_computed":
+        return `收益 ${d.returns} · 回撤 ${d.drawdowns} · 估值 ${d.valuations} · 图表 ${(d.charts || []).join("、") || "无"}`;
+      case "context_loaded": return `状态键：${(d.keys || []).join("、") || "无"}`;
+      case "memory_rejected": return `键：${(d.keys || []).join("、")}`;
+      case "turn_error": return `${d.type || ""}${d.message ? "：" + d.message : ""}`;
+      default: {
+        const text = JSON.stringify(d);
+        if (text === "{}" || text === "null") return "";
+        return text.length > 220 ? text.slice(0, 220) + "…" : text;
+      }
+    }
+  }
+
+  function chainRow(step) {
+    if (step.kind === "span") {
+      const ms = step.ms !== null && step.ms !== undefined ? `${Math.round(step.ms)}ms` : "";
+      return el("div", { class: "chain-row span" },
+        el("span", { class: "chain-time" }, ms),
+        el("span", { class: "chain-label" }, `⏱ ${step.stage || step.name || "阶段"}`),
+        el("span", { class: "chain-detail" }, [step.agent, step.capability].filter(Boolean).join(" · ")));
+    }
+    if (step.kind === "section") {
+      return el("div", { class: "chain-row section" },
+        el("span", { class: "chain-time" }, ""),
+        el("span", { class: "chain-label" }, `【${step.domain}】${step.status || ""} ${step.safety_level || ""}`),
+        el("span", { class: "chain-detail" }, step.text || ""));
+    }
+    if (step.kind === "memory") {
+      const view = step.view || {};
+      const facts = typeof view.facts === "object" ? Object.keys(view.facts || {}).length : view.facts;
+      return el("div", { class: "chain-row memory" },
+        el("span", { class: "chain-time" }, ""),
+        el("span", { class: "chain-label" }, "记忆视图"),
+        el("span", { class: "chain-detail" },
+          `长期事实 ${facts ?? "—"} · 偏好 ${(view.preferences || []).length} · 拒绝 ${(view.declined || []).length}`));
+    }
+    if (step.kind === "truncated") {
+      return el("div", { class: "chain-row truncated" },
+        el("span", { class: "chain-time" }, ""), el("span", { class: "chain-label" }, ""),
+        el("span", { class: "chain-detail" }, `…省略 ${step.dropped} 步`));
+    }
+    const detail = eventDetail(step);
+    const status = step.status === "failed" || step.status === "error"
+      ? " fail" : step.status === "success" ? " ok" : "";
+    return el("div", { class: `chain-row${status}` },
+      el("span", { class: "chain-time" }, step.agent || ""),
+      el("span", { class: "chain-label" }, EVENT_TEXT[step.event] || step.event || "事件"),
+      el("span", { class: "chain-detail" }, detail));
+  }
+
+  function chainSummary(chain) {
+    const models = chain.filter((s) => s.kind === "event" && s.event === "model_response").length;
+    const tools = chain.filter((s) => s.kind === "event"
+      && (s.event === "tool_result" || s.event === "tool_call")).length;
+    const longest = Math.max(0, ...chain.filter((s) => s.kind === "span").map((s) => s.ms || 0));
+    return `${chain.length} 步 · 模型 ${models} 次 · 工具 ${tools} 次 · 最长阶段 ${(longest / 1000).toFixed(2)}s`;
   }
 
   // ---------------------------------------------------------------- 迭代目标

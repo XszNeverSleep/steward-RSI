@@ -49,6 +49,15 @@ def _num(value: Any) -> float | None:
     return None if math.isnan(number) else number
 
 
+def _valid_rows(rows: list[list[Any]]) -> list[list[Any]]:
+    """Drop rows whose close is missing or non-positive.
+
+    Sina sometimes returns 0.0 as a placeholder for the latest day (seen for KOSPI, N225,
+    SENSEX and JCI). A zero close would be read as a -100% return, so it is never data.
+    """
+    return [r for r in rows if len(r) > 1 and isinstance(r[1], (int, float)) and r[1] > 0]
+
+
 def fetch_history(inst: Instrument) -> list[list[Any]]:
     """[[iso_date, close, high, low], ...] ascending, from AKShare."""
     with _AKSHARE_LOCK:
@@ -62,13 +71,13 @@ def _fetch_history(inst: Instrument) -> list[list[Any]]:
     if src.fn == "fx_central_parity_safe":
         df = ak.fx_central_parity_safe()
         rows = [[_day(d), _num(v), None, None] for d, v in zip(df["日期"], df[src.symbol], strict=True)]
-        rows = [[d, round(c * src.scale, 6), h, low] for d, c, h, low in rows if c is not None]
+        rows = [[d, round(c * src.scale, 6), h, low] for d, c, h, low in rows if c is not None and c > 0]
     else:
         df = getattr(ak, src.fn)(symbol=src.symbol)
         rows = []
         for d, c, h, low in zip(df["date"], df["close"], df["high"], df["low"], strict=True):
             close = _num(c)
-            if close is None:
+            if close is None or close <= 0:
                 continue
             high, lo = _num(h), _num(low)
             rows.append([
@@ -105,13 +114,18 @@ def _load(kind: str, instrument_id: str, fetch: Fetcher, cache_dir: Path | None)
     path = _cache_dir(cache_dir) / f"{kind}_{instrument_id}.json"
     try:
         rows = fetch(inst)
+        rows = _valid_rows(rows)
         if not rows:
             raise MarketDataUnavailable("empty response")
     except Exception as exc:
         if not path.exists():
             raise MarketDataUnavailable(f"{type(exc).__name__}; no cache") from exc
         cached = json.loads(path.read_text(encoding="utf-8"))
-        return {**cached, "source": "cache", "error": type(exc).__name__}
+        rows = _valid_rows(cached.get("rows") or [])
+        if not rows:
+            raise MarketDataUnavailable(f"{type(exc).__name__}; cache has no valid row") from exc
+        return {**cached, "rows": rows, "as_of": rows[-1][0], "source": "cache",
+                "error": type(exc).__name__}
     payload = {"instrument_id": instrument_id, "rows": rows, "as_of": rows[-1][0]}
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(json.dumps(payload, ensure_ascii=False), encoding="utf-8")
