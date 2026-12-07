@@ -1,4 +1,5 @@
 import json
+import re
 from typing import Literal
 
 from pydantic import Field
@@ -56,8 +57,60 @@ RULES = {
         ["急诊", "内科"],
         "与心脏及肌肉功能有关，明显异常需要尽快就医，不自行补充药物。",
     ),
+    # Common blood-count items (工程补齐措辞，待产品确认). Ranges are only a fallback: the
+    # report's own reference range (when present) decides ↑/↓.
+    "白细胞计数": (
+        "10^9/L", 4.1, 11.0, ["血液科", "内科"],
+        ("白细胞参与抵抗感染；升高常见于细菌感染、炎症或应激，降低可见于病毒感染或药物影响，"
+         "需结合分类计数和症状由医生判断。"),
+    ),
+    "中性细胞计数": (
+        "10^9/L", 1.8, 8.3, ["血液科", "内科"],
+        "中性粒细胞是白细胞的主要成分；升高常与细菌感染或应激有关，降低需结合症状和用药情况评估。",
+    ),
+    "淋巴细胞计数": (
+        "10^9/L", 1.2, 3.8, ["血液科", "内科"],
+        ("淋巴细胞参与免疫应答；降低可见于病毒感染恢复期、应激或药物影响，"
+         "轻度降低多可复查观察，明显降低建议血液科评估。"),
+    ),
+    "淋巴细胞百分率": (
+        "%", 17, 54, ["内科"],
+        "百分率会随中性粒细胞数量变化；偏低常见于中性粒细胞相对增多时，需结合绝对值和其他指标判断。",
+    ),
+    "中性细胞百分率": (
+        "%", 37, 77, ["内科"],
+        "中性粒细胞比例升高常见于细菌感染、炎症或应激，需结合绝对值判断。",
+    ),
+    "单核细胞计数": (
+        "10^9/L", 0.14, 0.74, ["内科"],
+        "单核细胞参与清除病原体；轻度升高常见于感染恢复期，明显异常需结合其他指标。",
+    ),
+    "嗜酸性粒细胞计数": (
+        "10^9/L", 0.0, 0.68, ["内科"],
+        "嗜酸性粒细胞与过敏和寄生虫感染有关；轻度升高常见于过敏，需结合症状判断。",
+    ),
+    "血小板计数": (
+        "10^9/L", 150, 407, ["血液科", "内科"],
+        "血小板参与凝血；明显降低需及时就医（留意出血倾向），明显升高也需就医评估原因。",
+    ),
+    "超敏C反应蛋白": (
+        "mg/L", 0.0, 3.0, ["内科"],
+        "是炎症指标；轻度升高可见于感染、炎症或应激，需结合症状和其他检查判断。",
+    ),
 }
-ALIASES = {"空腹血糖": "血糖", "谷丙转氨酶": "ALT", "丙氨酸氨基转移酶": "ALT"}
+ALIASES = {
+    "空腹血糖": "血糖", "谷丙转氨酶": "ALT", "丙氨酸氨基转移酶": "ALT",
+    "中性粒细胞计数": "中性细胞计数", "中性粒细胞百分率": "中性细胞百分率",
+    "单核细胞计数": "单核细胞计数", "嗜酸细胞计数": "嗜酸性粒细胞计数",
+}
+BRACKETED = re.compile(r"[（(][^()（）]*[)）]")
+
+
+def canonical_name(raw: str) -> str:
+    """Rule key for a report's item name: "淋巴细胞计数(LYMPH#)" -> "淋巴细胞计数"."""
+    name = (raw or "").strip()
+    bare = BRACKETED.sub("", name).strip() or name
+    return ALIASES.get(bare, ALIASES.get(name, bare))
 class ExtractedIndicator(HealthModel):
     row_id: str = Field(min_length=1, max_length=100)
     name: str = Field(min_length=1, max_length=100)
@@ -151,7 +204,7 @@ def qualitative(row: Indicator) -> dict:
     """Qualitative results (尿蛋白 +, 尿糖 阴性 ...): positive vs the usual negative reference."""
     positive = bool(row.report_flag) or bool(row.positive)
     return row.model_dump() | {
-        "canonical_name": ALIASES.get(row.name, row.name),
+        "canonical_name": canonical_name(row.name),
         "qualitative": True,
         "flag": "阳性" if positive else "正常",
         "reference_source": "report" if row.reference_text else "定性项目通常参考为阴性",
@@ -205,8 +258,16 @@ async def resolve_qualitative(ctx: HealthContext, rows: list[Indicator]) -> list
     return out
 
 
+def _unit_key(unit: str) -> str:
+    """Compare units by their content: "×10^9/L", "10⁹/L" and "10^9/L" are the same unit."""
+    text = (unit or "").lower().replace("×", "").replace("*", "").replace("^", "").replace(" ", "")
+    for sup, plain in (("⁹", "9"), ("¹²", "12"), ("¹", "1"), ("⁰", "0")):
+        text = text.replace(sup, plain)
+    return text
+
+
 def normalize_indicator(row: Indicator) -> tuple[dict, tuple | None]:
-    name = ALIASES.get(row.name, row.name)
+    name = canonical_name(row.name)
     rule = RULES.get(name)
     result = row.model_dump() | {
         "canonical_name": name,
@@ -219,7 +280,7 @@ def normalize_indicator(row: Indicator) -> tuple[dict, tuple | None]:
     if name == "血糖" and unit.lower() == "mg/dl":
         result.update(value=row.value / 18, unit="mmol/L", conversion="mg/dL ÷ 18")
     elif rule:
-        if unit and unit.lower() != rule[0].lower():
+        if unit and _unit_key(unit) != _unit_key(rule[0]):
             raise HealthError("检测单位不支持，请提供正确单位或手工换算后核对")
         result["unit"] = rule[0]
         if not unit:

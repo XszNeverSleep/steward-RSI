@@ -201,9 +201,16 @@ class HealthAgent:
             }[result.status]
             if token and status == AgentStatus.SUCCESS:
                 status = AgentStatus.NEEDS_INPUT
-            # A pending question the user still has to answer; kept verbatim if the reply is
-            # rewritten, so the ask is never lost behind the interpretation.
-            pending_question = result.explanation if status == AgentStatus.NEEDS_INPUT else ""
+            # A pending question the user still has to answer. Only the step that owns it is kept
+            # verbatim — appending the whole explanation duplicated the report interpretation.
+            pending_question = ""
+            if status == AgentStatus.NEEDS_INPUT:
+                owner = next(
+                    (step for step in (result.data.get("steps") or [])
+                     if (step.get("data") or {}).get("confirmation_id")),
+                    None,
+                )
+                pending_question = (owner or {}).get("explanation") or ("" if token else result.explanation)
             wants_reply = (status == AgentStatus.SUCCESS and result.sub_function in REPLY_SUBFUNCTIONS) or (
                 status == AgentStatus.NEEDS_INPUT and result.sub_function == "K1" and token
             )
@@ -218,7 +225,9 @@ class HealthAgent:
                 except (HealthError, TimeoutError):
                     text = ""
                 if text:
-                    if pending_question and pending_question not in text:
+                    # The model often restates the pending save question in its own words; only
+                    # append it when the reply does not mention saving at all.
+                    if pending_question and "保存" not in text and pending_question not in text:
                         text = f"{text}\n\n{pending_question}"
                     result = result.model_copy(update={"explanation": text})
                 spent = Usage(

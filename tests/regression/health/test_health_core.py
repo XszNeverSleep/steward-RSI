@@ -568,3 +568,34 @@ async def test_report_reply_lists_each_out_of_range_item_with_its_reason(context
     assert "其余 3 项在参考范围内" in text
     assert "白细胞计数" not in text  # normal items are counted, not listed one by one
     assert "仅解释报告，不作诊断或用药建议" in text
+
+
+def test_report_item_names_with_english_brackets_match_their_rules():
+    from personal_agent.agents.health.schemas import Indicator
+    from personal_agent.agents.health.tools.report import canonical_name, normalize_indicator
+
+    assert canonical_name("淋巴细胞计数(LYMPH#)") == "淋巴细胞计数"
+    assert canonical_name("中性粒细胞计数(NEUT#)") == "中性细胞计数"
+    for unit in ("10^9/L", "×10^9/L", "10⁹/L"):
+        row = Indicator(row_id="1", name="淋巴细胞计数(LYMPH#)", value=0.95, unit=unit,
+                        lower=1.2, upper=3.8)
+        data, rule = normalize_indicator(row)
+        assert rule is not None and "淋巴细胞参与免疫应答" in rule[4]
+        assert data["canonical_name"] == "淋巴细胞计数"
+
+
+async def test_blood_count_indicator_gets_its_own_explanation(context):
+    """Out-of-range CBC items must read like the lipid rule does, not the generic fallback."""
+    from personal_agent.agents.health.schemas import Indicator, ReportRequest
+    from personal_agent.agents.health.tools.report import analyze_health_report
+
+    rows = [
+        Indicator(row_id="1", name="淋巴细胞计数(LYMPH#)", value=0.95, unit="10^9/L",
+                  lower=1.2, upper=3.8),
+        Indicator(row_id="2", name="白细胞计数(WBC)", value=6.81, unit="10^9/L",
+                  lower=4.1, upper=11.0),
+    ]
+    result = await analyze_health_report(context, ReportRequest(mode="full", indicators=rows))
+    assert "淋巴细胞参与免疫应答" in result.explanation
+    assert "血液科" in result.explanation
+    assert "其余 1 项在参考范围内" in result.explanation

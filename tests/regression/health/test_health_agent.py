@@ -554,4 +554,5 @@ async def test_k1_reply_is_written_out_and_still_asks_to_save(tmp_path):
     done = await agent.run(runtime)
     assert done.status == AgentStatus.NEEDS_INPUT  # the draft still needs consent
     assert "建议内科就诊" in done.summary           # the composed interpretation is the reply
-    assert "草稿" in done.summary                    # the save question was kept, not overwritten
+    assert done.summary.count("草稿") == 1           # the save question appears once, not twice
+    assert done.summary.count("共解读") == 1         # the deterministic block is not appended again
