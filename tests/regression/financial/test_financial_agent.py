@@ -11,6 +11,7 @@ import yaml
 
 from personal_agent.agents.financial.agent import FinancialAgent
 from personal_agent.agents.financial.diagnosis.state import QUESTION_BY_FIELD
+from personal_agent.agents.financial.ledger.models import ProductStatus
 from personal_agent.agents.financial.models_policy import NoReasoningClient
 from personal_agent.agents.financial.orchestrator import handoff
 from personal_agent.agents.financial.orchestrator.graph import fallback_summary, validate_summary
@@ -912,6 +913,27 @@ def test_validate_summary_rejects(text, error):
 
 def test_validate_summary_accepts_numbers_from_steps():
     assert validate_summary("权益 18.7%，分 3 步完成。投资有风险。", [_step("权益 18.7%。", "L2")]) == []
+
+
+def test_summary_may_not_claim_a_risk_level_nobody_computed():
+    """The summary once said "本次风险等级为 L2" for a user who never took the questionnaire."""
+    asking = StepRecord(
+        todo_id=1, capability="F5", capability_id="financial.risk_allocation",
+        status=ProductStatus.NEED_INFO, explanation="风险测评共 8 题，答完才能评级。",
+    )
+    text = "本系统不推荐具体产品。本次风险等级为 L2。"
+    assert any("没有完成风险测评" in e for e in validate_summary(text, [asking]))
+    assert any("没有完成风险测评" in e for e in validate_summary("测评结果为保守型。", []))
+
+
+def test_summary_may_state_a_risk_level_once_the_questionnaire_ran():
+    done = StepRecord(
+        todo_id=1, capability="F5", capability_id="financial.risk_allocation",
+        status=ProductStatus.SUCCESS, safety_level="L2", explanation="风险等级：稳健型。投资有风险。",
+    )
+    assert validate_summary("风险等级为稳健型。投资有风险。", [done]) == []
+    # Explaining the questionnaire is not claiming a result.
+    assert validate_summary("风险测评共 8 题，答完才能评级。投资有风险。", []) == []
 
 
 def test_fallback_summary_uses_names():

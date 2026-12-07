@@ -10,6 +10,7 @@ from personal_agent.agents.health.schemas import (
     DeviceReadingRequest,
     HealthAbilityResult,
 )
+from personal_agent.agents.health.tools.media import describe_rows
 
 LOW_CONFIDENCE = 0.85
 RULE_VERSION = "device-rules-v1"
@@ -365,7 +366,9 @@ async def read_device_data(
                 explanation=(
                     "识别到的读数可能达到危急水平：请马上核对，如属实请立即就医。" if hits else ""
                 )
-                + "已从图片识别出以下读数，尚未解读；请逐项核对数值和单位，"
+                + "从图片识别出以下读数，尚未解读：\n"
+                + describe_rows("device", candidates)
+                + "\n请逐项核对数值和单位，"
                 + ("标注“需核对”的项看不清，请确认或更正，不会按猜测值解读；" if low else "")
                 + "确认无误后我再给出解读。",
             )

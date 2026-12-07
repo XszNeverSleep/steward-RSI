@@ -1,3 +1,4 @@
+import json
 import os
 from typing import ClassVar
 
@@ -493,3 +494,55 @@ def test_expired_confirmation(context):
     token = context.confirmations.create(context, "profile", {}, {})
     with pytest.raises(HealthError):
         context.confirmations.peek(token, context)
+
+
+def _media_ref():
+    from personal_agent.contracts.media import MediaRef
+
+    return MediaRef(media_id="med_test", mime_type="image/png", uri="mem://med_test",
+                    sha256="0" * 64, source="user")
+
+
+class _VisionCtx:
+    """A health context whose model returns one scripted transcription."""
+
+    def __init__(self, payload, *, allow_model_data=True):
+        self.payload = payload
+        self.allow_model_data = allow_model_data
+        self.seen = []
+
+    async def complete_model(self, request):
+        from personal_agent.contracts.agent import Usage
+        from personal_agent.runtime.models.client import ModelResponse
+
+        self.seen.append(request)
+        return ModelResponse(content=json.dumps(self.payload, ensure_ascii=False),
+                             model="synthetic", usage=Usage(model_calls=1, input_tokens=10, output_tokens=10))
+
+
+async def test_media_parser_turns_a_picture_into_the_rows_tools_validate():
+    from personal_agent.agents.health.tools.media import ModelMediaParser
+
+    ctx = _VisionCtx({"kind": "report", "rows": [
+        {"name": "尿酸", "value": 486, "unit": "μmol/L", "lower": 208, "upper": 428, "note": "x"},
+        {"name": "", "value": None},
+    ], "warnings": ["ALT 数字反光"]})
+    result = await ModelMediaParser(ctx).extract([_media_ref()], "report", "health")
+    assert result.kind == "report"
+    assert [(r["name"], r["value"]) for r in result.rows] == [("尿酸", 486.0)]
+    assert any("1 项内容无法可靠识别" in w for w in result.warnings)
+    assert "ALT 数字反光" in result.warnings
+    # The picture itself travels with the request, and the prompt asks for JSON.
+    content = ctx.seen[0].messages[-1].content
+    assert any(getattr(part, "kind", None) == "media" for part in content)
+
+
+async def test_media_parser_refuses_a_picture_it_could_not_read():
+    from personal_agent.agents.health.context import HealthError
+    from personal_agent.agents.health.tools.media import ModelMediaParser
+
+    with pytest.raises(HealthError, match="没有识别到可处理的内容"):
+        await ModelMediaParser(_VisionCtx({"kind": "report", "rows": []})).extract([_media_ref()], "report", "health")
+    # Content that is not a transcription yields no rows: the picture is refused, not guessed.
+    with pytest.raises(HealthError, match="没有识别到可处理的内容"):
+        await ModelMediaParser(_VisionCtx({"not": "a transcription"})).extract([_media_ref()], "device", "health")

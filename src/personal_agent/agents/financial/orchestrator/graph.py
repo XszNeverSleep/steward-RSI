@@ -72,6 +72,10 @@ _FORBIDDEN = ("建议买入", "建议卖出", "满仓", "保本", "稳赚", "保
 # Scans the model's own summary for numbers that do not appear in step explanations.
 _NUMBER = re.compile(r"(\d+(?:\.\d+)?)\s*(%|元|万|倍|点)?")
 _INTERNAL_ID = re.compile(r"F\d")
+# The risk questionnaire / allocation capability; a risk level only exists once it has run.
+QUESTIONNAIRE_CODE = "F5"
+# "风险等级为 L2", "测评结果为保守型", "等级：平衡型": results of a questionnaire.
+_RISK_LEVEL_CLAIM = re.compile(r"(风险等级|测评结果|风险类型|测评等级)\s*(为|是|：|:)")
 
 
 class BudgetExhausted(RuntimeError):
@@ -582,6 +586,13 @@ def validate_summary(text: str, steps: list[StepRecord]) -> list[str]:
             errors.append(f"出现禁用表述：{word}")
     if _INTERNAL_ID.search(text):
         errors.append("出现内部编号")
+    # A risk level exists only after F5 ran and the user answered the questionnaire. A summary
+    # that states one otherwise is describing a result nobody computed.
+    assessed = any(
+        s.capability == QUESTIONNAIRE_CODE and s.status == ProductStatus.SUCCESS for s in steps
+    )
+    if not assessed and _RISK_LEVEL_CLAIM.search(text):
+        errors.append("声称已得出风险等级或测评结果，但本轮没有完成风险测评")
     if max_safety([s.safety_level for s in steps]) == "L2" and "风险" not in text:
         errors.append("缺少风险提示")
     return errors

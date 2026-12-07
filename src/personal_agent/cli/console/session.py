@@ -19,6 +19,8 @@ from personal_agent.cli.wiring import (
     migrate_legacy_memory,
 )
 from personal_agent.contracts.agent import AgentRequest, Budget
+from personal_agent.contracts.media import MediaPart, TextPart
+from personal_agent.runtime.media.store import InMemoryMediaStore
 from personal_agent.runtime.models.client import ThinkingModelClient
 from personal_agent.runtime.models.recording import (
     JsonlCallRecorder,
@@ -31,7 +33,8 @@ from personal_agent.runtime.tracing.sinks.jsonl import JsonlSink
 from personal_agent.runtime.tracing.tracer import EventTracer
 
 TURN_BUDGET = Budget(max_steps=20, timeout_s=300)
-
+# Agents that may read a picture the user uploaded in the console.
+MEDIA_READERS = ["steward", "financial", "health"]
 
 @dataclass(frozen=True)
 class Turn:
@@ -41,6 +44,8 @@ class Turn:
     answers: dict[str, Any] = field(default_factory=dict)
     ui_action: dict[str, Any] | None = None
     thinking_enabled: bool = False
+    # Uploaded pictures as (mime type, raw bytes); kept in memory only, never written to disk.
+    images: tuple[tuple[str, bytes], ...] = ()
 
 
 @dataclass
@@ -91,7 +96,7 @@ class ConsoleRuntime:
 
     async def run_turn(self, turn: Turn, emit) -> dict[str, Any]:
         session = self.session(turn.session_id)
-        if turn.ui_action is None and not turn.text.strip() and not turn.ask_id:
+        if turn.ui_action is None and not turn.text.strip() and not turn.ask_id and not turn.images:
             raise ValueError("消息为空")
         trace_id = uuid.uuid4().hex
         constraints: dict[str, Any] = {"steward_session": session.state, "owner": self.owner}
@@ -100,11 +105,24 @@ class ConsoleRuntime:
         answers: dict[str, Any] = {}
         if turn.ask_id:
             answers = {"ask_id": turn.ask_id, "answers": turn.answers}
+        media = InMemoryMediaStore()
+        inputs: list[TextPart | MediaPart] = []
+        parts = [MediaPart(kind="media", media=media.put(data, mime, source="user")) for mime, data in turn.images]
+        # Reading a picture needs a grant per agent. The Steward hands the turn to one of the two
+        # sub-agents, and each reads pictures under its own name, so all three are granted.
+        media_ids = [part.media.media_id for part in parts]
+        for reader in MEDIA_READERS:
+            media.policy.grant(reader, media_ids)
+        if turn.text.strip():
+            inputs.append(TextPart(kind="text", text=turn.text))
+        inputs.extend(parts)
         request = AgentRequest(
             task_id=uuid.uuid4().hex,
             trace_id=trace_id,
             invocation_id=uuid.uuid4().hex,
             goal=turn.text,
+            inputs=inputs,
+            media_scope=[part.media.media_id for part in parts],
             constraints=constraints,
             clarification_answers=answers,
             budget=TURN_BUDGET,
@@ -115,25 +133,29 @@ class ConsoleRuntime:
             task_id=request.task_id, on_event=_trace_emitter(emit)
         )
         calls_path = TRACE_DIR / f"{trace_id}.calls.jsonl"
-        models = self.models
+        # The media store is created per turn, so the client is rebuilt per turn with it: the one
+        # made at start-up has no store and answers every picture with "unsupported modality".
+        # Every wrapper below must be built on this client, not on self.models.
+        base = self.models if not turn.images else build_models(media=media)
+        models = base
         tools = RetryingToolExecutor(tools=None if self.persist_traces else {})
         recorder = None
         if self.record_models:
             recorder = JsonlCallRecorder(calls_path, trace_id=trace_id, tracer=tracer)
-            models = RecordingModelClient(self.models, recorder)
+            models = RecordingModelClient(models, recorder)
             tools.bind(
                 lambda item: recorder.record_tool(
                     item.get("event_type", "tool_event"), item.get("payload") or {}, agent="financial"
                 )
             )
-        roles = getattr(self.models, "roles", None)
+        roles = getattr(base, "roles", None)
         models = ThinkingModelClient(
             models, turn.thinking_enabled,
             models_by_role={name: role.model for name, role in roles.items()} if roles is not None else None,
         )
         token = activate(recorder)
         try:
-            ctx = build_context(request, models=models, tracer=tracer, tools=tools)
+            ctx = build_context(request, models=models, tracer=tracer, tools=tools, media=media)
             try:
                 result = await self.registry.get("steward").run(ctx)
             except Exception as exc:

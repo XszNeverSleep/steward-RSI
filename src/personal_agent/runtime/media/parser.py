@@ -5,8 +5,11 @@ directory and passes them in. Downstream code consumes MediaParseResult only.
 """
 
 import json
+from functools import cache
+from pathlib import Path
 from typing import Any, Literal
 
+import yaml
 from pydantic import BaseModel, Field
 
 from personal_agent.contracts.media import (
@@ -25,6 +28,18 @@ from personal_agent.runtime.models.client import Message, ModelRequest
 from personal_agent.runtime.tracing.redaction import mask_pii
 
 CONFIRM_THRESHOLD = 0.85
+# parents[4]: media -> runtime -> personal_agent -> src -> repo root
+_BUDGETS_PATH = Path(__file__).resolve().parents[4] / "configs" / "budgets.yaml"
+
+
+@cache
+def _default_max_image_pixels() -> int | None:
+    """The pixel limit from configs/budgets.yaml; none only if the file cannot be read."""
+    try:
+        limits = yaml.safe_load(_BUDGETS_PATH.read_text(encoding="utf-8"))["default"]
+        return int(limits["max_image_pixels"])
+    except (OSError, KeyError, TypeError, ValueError):
+        return None
 OTHER_DOC_TYPE = "other"
 
 
@@ -168,7 +183,10 @@ async def parse_media(
         raise MediaAccessDenied(f"{ref.media_id} is not in request media_scope")
     ctx.media.open(ref.media_id, agent_id=agent_id)  # enforces MediaAccessPolicy
     width, height = ref.meta.get("width"), ref.meta.get("height")
-    max_pixels = ctx.policy.max_image_pixels
+    # A context may carry no policy at all (the console and the testbench leave it empty: the
+    # health agent refuses model calls under the policy's cost cap). The pixel limit still
+    # applies, taken from configs/budgets.yaml, so an oversized image is rejected either way.
+    max_pixels = ctx.policy.max_image_pixels if ctx.policy is not None else _default_max_image_pixels()
     if max_pixels and width and height and width * height > max_pixels:
         raise ModalityUnsupportedError(f"image exceeds {max_pixels} pixels")
 

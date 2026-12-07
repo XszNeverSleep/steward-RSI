@@ -10,6 +10,7 @@ from personal_agent.agents.health.schemas import (
     Indicator,
     ReportRequest,
 )
+from personal_agent.agents.health.tools.media import describe_rows
 from personal_agent.runtime.models.client import Message, ModelRequest
 
 RULES = {
@@ -307,9 +308,11 @@ async def analyze_health_report(ctx: HealthContext, request: ReportRequest) -> H
                     "needs_review_rows": [shown(r) for r in rows if r.confidence < 0.85],
                 },
                 explanation=(
-                    "图片候选可能含危急值：请马上核对，如果属实请尽快就医。" if critical else ""
-                )
-                + "请逐项核对名称、数值、单位和参考范围；尚未进行正式比对或解读。",
+                    ("图片候选可能含危急值：请马上核对，如果属实请尽快就医。\n" if critical else "")
+                    + "从图片识别到以下指标，尚未比对和解读：\n"
+                    + describe_rows("report", [r.model_dump() for r in rows])
+                    + "\n确认无误后我再解读；有出入请直接告诉我正确的数值。"
+                ),
             )
         else:
             rows = request.indicators or await extract_report_indicators(ctx, request.text)

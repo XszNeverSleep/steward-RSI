@@ -153,6 +153,16 @@
     flex: 1; resize: none; height: 54px; max-height: 180px; padding: 12px 14px; border-radius: 12px; line-height: 1.5;
   }
   .send { height: 44px; padding: 0 18px; border-radius: 11px; display: inline-flex; align-items: center; gap: 8px; }
+  .attach { height: 44px; padding: 0 14px; border-radius: 11px; white-space: nowrap; }
+  form.composer.dragging { outline: 2px dashed var(--accent, #6c8cff); outline-offset: -6px; border-radius: 14px; }
+  #imageTray { display: flex; flex-wrap: wrap; gap: 10px; padding: 12px 26px 0; }
+  #imageTray[hidden] { display: none; }
+  .image-chip { position: relative; width: 84px; height: 84px; border-radius: 10px; overflow: hidden; border: 1px solid var(--line); background: #101623; }
+  .image-chip img { width: 100%; height: 100%; object-fit: cover; display: block; }
+  .image-chip button { position: absolute; top: 2px; right: 2px; width: 20px; height: 20px; padding: 0; border-radius: 50%; border: 0;
+    background: rgba(0,0,0,.65); color: #fff; font-size: 13px; line-height: 20px; cursor: pointer; }
+  .user-images { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 6px; }
+  .user-images img { width: 96px; height: 96px; object-fit: cover; border-radius: 8px; border: 1px solid var(--line); }
   .hintline { padding: 0 26px 12px; color: var(--faint); font-size: 11px; }
   .account-actions:not([hidden]) { display: inline-flex; align-items: center; flex-wrap: wrap; gap: 8px; }
   .account-name { max-width: 16ch; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
@@ -267,7 +277,10 @@
     <div id="messages"></div>
     <div id="composerWrap">
       <div id="ask"></div>
+      <div id="imageTray" hidden></div>
       <form class="composer" id="composer">
+        <input type="file" id="imageInput" accept="image/png,image/jpeg,image/webp" multiple hidden>
+        <button class="ghost attach" id="attachBtn" type="button" title="上传图片：小票、还款截图、化验单、食物照片等（可多选，也可直接粘贴或拖入）">＋图片</button>
         <textarea id="input" placeholder="例如：我有 20 万闲钱怎么理财？ / 算一下我的 BMI，身高 175 体重 80" rows="1"></textarea>
         <button class="primary send" id="sendBtn" type="submit">
           发送
@@ -375,8 +388,20 @@ function addMessage(role, text, opts = {}) {
     bubble.appendChild(meta);
   }
   const body = document.createElement("div");
-  body.innerHTML = formatText(text);
+  // A turn can be a picture alone; then there is no text to show.
+  if (text) body.innerHTML = formatText(text);
   bubble.appendChild(body);
+  // Pictures the user sent are shown as thumbnails; they are never kept after the turn.
+  if (opts.images?.length) {
+    const row = document.createElement("div");
+    row.className = "user-images";
+    for (const src of opts.images) {
+      const img = document.createElement("img");
+      img.src = src; img.alt = "已发送的图片";
+      row.appendChild(img);
+    }
+    bubble.appendChild(row);
+  }
   if (opts.extra) bubble.appendChild(opts.extra);
   wrap.append(avatar, bubble);
   $("messages").appendChild(wrap);
@@ -1117,13 +1142,75 @@ async function restoreSession() {
 }
 
 /* ---------- wiring ---------- */
+/* ---------- image attachments ---------- */
+// Pictures waiting to be sent with the next message, as {mime, dataBase64, preview}.
+let pendingImages = [];
+const MAX_IMAGES = 4;
+const MAX_IMAGE_BYTES = 8 * 1024 * 1024;
+const IMAGE_TYPES = ["image/png", "image/jpeg", "image/webp"];
+
+function readImage(file) {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve({ mime: file.type, dataBase64: String(reader.result).split(",")[1], preview: reader.result });
+    reader.onerror = () => reject(new Error("图片读取失败"));
+    reader.readAsDataURL(file);
+  });
+}
+
+function renderImageTray() {
+  const tray = $("imageTray");
+  tray.replaceChildren();
+  pendingImages.forEach((image, index) => {
+    const chip = document.createElement("div");
+    chip.className = "image-chip";
+    const img = document.createElement("img");
+    img.src = image.preview; img.alt = "待发送的图片";
+    const remove = document.createElement("button");
+    remove.type = "button"; remove.textContent = "×"; remove.title = "移除这张图片";
+    remove.onclick = () => { pendingImages.splice(index, 1); renderImageTray(); };
+    chip.append(img, remove);
+    tray.appendChild(chip);
+  });
+  tray.hidden = pendingImages.length === 0;
+}
+
+async function addImages(files) {
+  const list = [...files].filter((f) => IMAGE_TYPES.includes(f.type));
+  if (list.length !== files.length) addMeta("已忽略非图片文件（只支持 PNG、JPEG、WebP）");
+  for (const file of list) {
+    if (pendingImages.length >= MAX_IMAGES) { addMeta(`一次最多发送 ${MAX_IMAGES} 张图片`); break; }
+    if (file.size > MAX_IMAGE_BYTES) { addMeta(`「${file.name}」超过 8MB，已跳过`); continue; }
+    try { pendingImages.push(await readImage(file)); } catch (err) { addMeta(err.message); }
+  }
+  renderImageTray();
+}
+
+$("attachBtn").onclick = () => $("imageInput").click();
+$("imageInput").onchange = (ev) => { addImages(ev.target.files); ev.target.value = ""; };
+// Paste a screenshot straight into the box, or drop pictures on the composer.
+$("input").addEventListener("paste", (ev) => {
+  const files = [...(ev.clipboardData?.files || [])];
+  if (files.length) { ev.preventDefault(); addImages(files); }
+});
+for (const event of ["dragenter", "dragover"]) {
+  $("composer").addEventListener(event, (ev) => { ev.preventDefault(); $("composer").classList.add("dragging"); });
+}
+for (const event of ["dragleave", "drop"]) {
+  $("composer").addEventListener(event, (ev) => { ev.preventDefault(); $("composer").classList.remove("dragging"); });
+}
+$("composer").addEventListener("drop", (ev) => { if (ev.dataTransfer?.files?.length) addImages(ev.dataTransfer.files); });
+
 $("composer").onsubmit = (ev) => {
   ev.preventDefault();
   const text = $("input").value.trim();
-  if (!text || (accountMode && !canSendAccountTurn())) return;
+  const images = pendingImages.map(({ mime, dataBase64 }) => ({ mime, data_base64: dataBase64 }));
+  if ((!text && !images.length) || (accountMode && !canSendAccountTurn())) return;
   $("input").value = "";
-  addMessage("user", text);
-  post("/api/chat", { text });
+  pendingImages = [];
+  renderImageTray();
+  addMessage("user", text, { images: images.map((i) => `data:${i.mime};base64,${i.data_base64}`) });
+  post("/api/chat", { text, images });
 };
 $("input").addEventListener("keydown", (ev) => {
   // Ignore Enter while an IME (拼音等) composition is active: that Enter is

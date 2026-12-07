@@ -1,6 +1,7 @@
 from personal_agent.agents.health.context import HealthContext, HealthError
 from personal_agent.agents.health.schemas import DietRequest, FoodItem, HealthAbilityResult
 from personal_agent.agents.health.tools.body_metrics import GOAL_LABELS, resolve_target_kcal
+from personal_agent.agents.health.tools.media import describe_rows
 
 FOODS = {
     "米饭": (116, 200, 1.0, [], 2.6),
@@ -322,9 +323,10 @@ async def manage_diet(ctx: HealthContext, request: DietRequest) -> HealthAbility
                     "allergy_conflicts": conflicts,
                     "needs_confirmation": True,
                 },
-                explanation="请核对食物名称与份量；疑似过敏食物与档案冲突，请确认是否误识别。"
-                if conflicts
-                else "请核对食物和份量，尚未据图片生成正式热量结果。",
+                explanation="从图片识别到以下食物，尚未估算热量：\n"
+                + describe_rows("food", extracted.rows)
+                + "\n请核对名称和份量"
+                + ("；疑似过敏食物与档案冲突，请确认是否误识别。" if conflicts else "。"),
             )
         else:
             items = [item.model_copy(update={"name": food_key(item.name)}) for item in request.items]

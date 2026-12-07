@@ -8,6 +8,8 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import base64
+import binascii
 import ipaddress
 import json
 import queue
@@ -24,10 +26,15 @@ from urllib.parse import urlparse
 from personal_agent.agents.health.context import HealthError
 from personal_agent.cli.console.session import ConsoleRuntime, Turn
 from personal_agent.cli.wiring import ensure_api_key, load_local_env
+from personal_agent.runtime.media.store import IMAGE_MIME_TYPES
 from personal_agent.runtime.storage.encrypted import EncryptedJsonStore
 
 STATIC_DIR = Path(__file__).resolve().parent / "static"
 PING_S = 15
+MAX_IMAGE_BYTES = 8 * 1024 * 1024  # same cap as the financial devtools
+MAX_IMAGES_PER_TURN = 4
+# Several base64 pictures plus the text of one turn; base64 expands the bytes by a third.
+MAX_REQUEST_BYTES = MAX_IMAGES_PER_TURN * MAX_IMAGE_BYTES * 4 // 3 + 1024 * 1024
 
 PROFILE_LABELS = {
     "sex": "性别",
@@ -168,8 +175,10 @@ class Handler(BaseHTTPRequestHandler):
         self.wfile.write(body)
 
     def _read_json(self) -> dict[str, Any]:
+        # Base64 of a phone photo runs to several MB, so the limit must leave room for the
+        # pictures a turn may carry (each is also capped on its own in _read_images).
         length = int(self.headers.get("Content-Length") or 0)
-        if length <= 0 or length > 1024 * 1024:
+        if length <= 0 or length > MAX_REQUEST_BYTES:
             raise ValueError("请求体为空或过大")
         data = json.loads(self.rfile.read(length).decode("utf-8"))
         if not isinstance(data, dict):
@@ -213,8 +222,12 @@ class Handler(BaseHTTPRequestHandler):
         if type(thinking_enabled) is not bool:
             return self._send_json(HTTPStatus.BAD_REQUEST, {"error": "thinking_enabled 必须为布尔值"})
         if path == "/api/chat":
+            try:
+                images = self._read_images(payload.get("images"))
+            except (TypeError, ValueError) as exc:
+                return self._send_json(HTTPStatus.BAD_REQUEST, {"error": str(exc)})
             return self._start(Turn(session_id=session_id, text=str(payload.get("text") or ""),
-                                    thinking_enabled=thinking_enabled))
+                                    thinking_enabled=thinking_enabled, images=images))
         if path == "/api/answer":
             answers = payload.get("answers") or {}
             if not isinstance(answers, dict):
@@ -231,6 +244,28 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/api/memory":
             return self._memory(session_id, payload)
         return self._send_json(HTTPStatus.NOT_FOUND, {"error": "not found"})
+
+    def _read_images(self, items: Any) -> tuple[tuple[str, bytes], ...]:
+        """Decode the pictures a chat turn carries: base64 data under a per-image size cap."""
+        if not items:
+            return ()
+        if not isinstance(items, list) or len(items) > MAX_IMAGES_PER_TURN:
+            raise ValueError(f"一次最多上传 {MAX_IMAGES_PER_TURN} 张图片")
+        images: list[tuple[str, bytes]] = []
+        for item in items:
+            mime = str((item or {}).get("mime") or "")
+            if mime not in IMAGE_MIME_TYPES:
+                raise ValueError("图片格式只支持 PNG、JPEG、WebP")
+            try:
+                data = base64.b64decode(str((item or {}).get("data_base64") or ""), validate=True)
+            except (binascii.Error, ValueError) as exc:
+                raise ValueError("图片数据无法解析") from exc
+            if not data:
+                raise ValueError("图片数据为空")
+            if len(data) > MAX_IMAGE_BYTES:
+                raise ValueError("单张图片不能超过 8MB")
+            images.append((mime, data))
+        return tuple(images)
 
     def _memory(self, session_id: str, payload: dict[str, Any]) -> None:
         """Memory view/delete runs through the Steward and answers as plain JSON (no chat turn)."""
