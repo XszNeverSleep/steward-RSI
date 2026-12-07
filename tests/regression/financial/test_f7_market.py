@@ -1172,3 +1172,241 @@ async def test_agent_daily_series_returns_table_and_chart(request_factory, ctx_f
     chart = next(c for c in out["data"]["charts"] if c["type"] == "line")
     assert "日收盘" in chart["title"] and len(chart["series"][0]["points"]) == len(rows)
     assert "逐日明细" in out["explanation"]
+
+
+# ---------------------------------------------------------------------------
+# Individual A-shares
+# ---------------------------------------------------------------------------
+
+_STOCK_ROWS = [
+    {"date": "2026-10-01", "close": 100.0, "change_pct": 0.5, "pe_ttm": 20.0, "pb": 3.0, "market_cap": 5e10},
+    {"date": "2026-10-02", "close": 110.0, "change_pct": 10.0, "pe_ttm": 22.0, "pb": 3.3, "market_cap": 5.5e10},
+    {"date": "2026-11-02", "close": 99.0, "change_pct": -1.0, "pe_ttm": 19.8, "pb": 2.97, "market_cap": 4.95e10},
+]
+_STOCK_ROWS[-1]["date"] = TODAY.isoformat()
+
+
+def _patch_stocks(monkeypatch, table: list[tuple[str, str]], *, hk=(), fail: bool = False):
+    """Replace both name tables and the history fetch; no network, no rate limits."""
+    import personal_agent.agents.financial.market.stocks as stocks_module
+
+    monkeypatch.setattr(stocks_module, "_a_share_names", lambda: [{"code": c, "name": n} for c, n in table])
+    monkeypatch.setattr(stocks_module, "_hk_names", lambda: [{"code": c, "name": n} for c, n in hk])
+
+    def fake_history(stock, *, cache_dir=None):
+        if fail:
+            raise stocks_module.MarketStockUnavailable("no cache")
+        rows = _STOCK_ROWS
+        if stock.market == "HK":  # Hong Kong data carries prices only, no valuation
+            rows = [{**r, "pe_ttm": None, "pb": None, "market_cap": None} for r in _STOCK_ROWS]
+        return {"code": stock.code, "rows": rows, "as_of": rows[-1]["date"], "source": "live"}
+
+    monkeypatch.setattr(stocks_module, "stock_history", fake_history)
+    import personal_agent.agents.financial.market.service as service_module
+
+    monkeypatch.setattr(service_module, "stock_history", fake_history)
+    monkeypatch.setattr(service_module, "resolve_stock", stocks_module.resolve_stock)
+
+
+_MAOTAI = [("600519", "贵州茅台"), ("000001", "平安银行"), ("601318", "中国平安"), ("002716", "湖南白银")]
+
+
+async def test_stock_is_answered_from_history_without_asking_which_market(
+    request_factory, ctx_factory, model_factory, monkeypatch
+):
+    _patch_stocks(monkeypatch, _MAOTAI)
+    result, tools, _ = await _agent(
+        request_factory, ctx_factory, model_factory,
+        f7_extract(metrics=["return"], stocks=["贵州茅台"]),
+    )
+    out = result.structured_output
+    assert out["status"] == "success" and out["safety_level"] == "L0"
+    assert "贵州茅台（A股 600519）" in out["explanation"] and "99.00" in out["explanation"]
+    assert "-1.00%" in out["explanation"]  # (99 / 100 - 1), computed from the fetched rows
+    assert "市盈率（TTM）19.80" in out["explanation"] and "总市值约 495 亿元" in out["explanation"]
+    assert "不构成投资建议" in out["explanation"]
+    assert tools.calls == []  # the index tools are not used for a stock
+    assert "哪个市场" not in out["explanation"]
+    # The reply carries a close-price line chart and a per-day table, in the shape the console renders.
+    [chart] = out["data"]["charts"]
+    assert chart["type"] == "line" and chart["unit"] == "元"
+    assert [p[0] for p in chart["series"][0]["points"]] == [r["date"] for r in _STOCK_ROWS]
+    assert [p[1] for p in chart["series"][0]["points"]] == [r["close"] for r in _STOCK_ROWS]
+    [table] = out["data"]["tables"]
+    assert [c["label"] for c in table["columns"]] == ["日期", "收盘价（元）", "涨跌幅"]
+    assert table["rows"][0]["date"] == _STOCK_ROWS[-1]["date"]  # newest first
+
+
+async def test_stock_ambiguous_short_name_asks_the_user_to_choose(
+    request_factory, ctx_factory, model_factory, monkeypatch
+):
+    _patch_stocks(monkeypatch, _MAOTAI)
+    result, _, _ = await _agent(
+        request_factory, ctx_factory, model_factory, f7_extract(metrics=["return"], stocks=["平安"])
+    )
+    out = result.structured_output
+    assert out["status"] == "need_info"
+    assert out["clarification"]["missing_fields"] == ["stock"]
+    # "平安" sits at the start of 平安银行 and inside 中国平安: both must be offered.
+    assert out["clarification"]["options"] == ["平安银行（A股 000001）", "中国平安（A股 601318）"]
+    assert "想看哪一只" in out["explanation"]
+
+
+async def test_stock_given_by_code_is_answered_with_its_name(
+    request_factory, ctx_factory, model_factory, monkeypatch
+):
+    _patch_stocks(monkeypatch, _MAOTAI)
+    result, _, _ = await _agent(
+        request_factory, ctx_factory, model_factory, f7_extract(metrics=["latest"], stocks=["600519"])
+    )
+    assert result.structured_output["status"] == "success"
+    assert "贵州茅台（A股 600519）" in result.structured_output["explanation"]
+
+
+async def test_stock_no_market_has_is_out_of_scope_not_a_question(
+    request_factory, ctx_factory, model_factory, monkeypatch
+):
+    _patch_stocks(monkeypatch, _MAOTAI)
+    result, _, _ = await _agent(
+        request_factory, ctx_factory, model_factory, f7_extract(metrics=["return"], stocks=["苹果公司"])
+    )
+    out = result.structured_output
+    assert out["status"] == "success" and out["clarification"] is None
+    assert "没有找到 苹果公司 对应的股票" in out["explanation"]
+    assert "A 股和港股" in out["explanation"]
+
+
+async def test_stock_buy_question_is_l2_and_gives_no_recommendation(
+    request_factory, ctx_factory, model_factory, monkeypatch
+):
+    _patch_stocks(monkeypatch, _MAOTAI)
+    result, _, _ = await _agent(
+        request_factory, ctx_factory, model_factory,
+        f7_extract(metrics=["return"], stocks=["贵州茅台"], flags=["advice"]),
+    )
+    out = result.structured_output
+    assert out["safety_level"] == "L2" and out["status"] == "success"
+    assert "不提供买卖建议" in out["explanation"] and "不构成投资建议" in out["explanation"]
+
+
+async def test_stock_execute_request_is_safety_confirm(
+    request_factory, ctx_factory, model_factory, monkeypatch
+):
+    _patch_stocks(monkeypatch, _MAOTAI)
+    result, _, _ = await _agent(
+        request_factory, ctx_factory, model_factory, f7_extract(stocks=["贵州茅台"], flags=["execute"])
+    )
+    out = result.structured_output
+    assert out["status"] == "safety_confirm" and out["safety_level"] == "L3"
+    assert "不能代你下单" in out["explanation"]
+
+
+async def test_a_commodity_is_not_mistaken_for_a_stock_of_the_same_name(
+    request_factory, ctx_factory, model_factory, monkeypatch
+):
+    """The extractor, not string matching, decides what is a stock: "白银" stays unsupported."""
+    _patch_stocks(monkeypatch, _MAOTAI)
+    result, _, _ = await _agent(
+        request_factory, ctx_factory, model_factory,
+        f7_extract(metrics=["return"], unsupported=["白银"], period={"kind": "months", "n": 3}),
+    )
+    out = result.structured_output
+    assert out["status"] == "success" and out["clarification"] is None
+    assert "白银" in out["explanation"] and "覆盖范围" in out["explanation"]
+
+
+async def test_stock_data_failure_is_a_retryable_error(
+    request_factory, ctx_factory, model_factory, monkeypatch
+):
+    _patch_stocks(monkeypatch, _MAOTAI, fail=True)
+    result, _, _ = await _agent(
+        request_factory, ctx_factory, model_factory, f7_extract(metrics=["return"], stocks=["贵州茅台"])
+    )
+    assert result.status.value == "failed" and result.issues[0].retryable
+
+
+async def test_stock_without_a_period_shows_the_recent_month_not_the_whole_history(
+    request_factory, ctx_factory, model_factory, monkeypatch
+):
+    """'最近走势怎么样' with no period must not report the change since the stock's first day."""
+    import personal_agent.agents.financial.market.service as service_module
+    import personal_agent.agents.financial.market.stocks as stocks_module
+
+    # Old rows (2018) followed by about three months of recent trading days before TODAY (2026-11-19).
+    rows = [
+        {"date": f"2018-01-{d:02d}", "close": 100.0 + d, "change_pct": 1.0, "pe_ttm": 20.0, "pb": 3.0, "market_cap": 1e10}
+        for d in range(1, 11)
+    ] + [
+        {"date": f"2026-{m:02d}-{d:02d}", "close": 200.0 + d, "change_pct": 0.1, "pe_ttm": 25.0, "pb": 4.0, "market_cap": 2e10}
+        for m in (8, 9, 10) for d in range(1, 21)
+    ] + [
+        {"date": f"2026-11-{d:02d}", "close": 300.0 + d, "change_pct": 0.1, "pe_ttm": 25.0, "pb": 4.0, "market_cap": 3e10}
+        for d in range(2, 15)
+    ]
+    monkeypatch.setattr(stocks_module, "_a_share_names", lambda: [{"code": "600519", "name": "贵州茅台"}])
+    monkeypatch.setattr(stocks_module, "_hk_names", list)
+    monkeypatch.setattr(service_module, "resolve_stock", stocks_module.resolve_stock)
+    monkeypatch.setattr(
+        service_module, "stock_history",
+        lambda stock, *, cache_dir=None: {"code": stock.code, "rows": rows, "as_of": rows[-1]["date"], "source": "live"},
+    )
+    result, _, _ = await _agent(
+        request_factory, ctx_factory, model_factory, f7_extract(metrics=["return"], stocks=["贵州茅台"])
+    )
+    text = result.structured_output["explanation"]
+    assert "2018" not in text  # the whole history is not what "最近" means
+    # Three months of trading days back from the last row (2026-11-14) starts in August, not 2018.
+    assert text.splitlines()[1].startswith("- 2026-08-")
+    assert "101.00" not in text  # the 2018 prices are outside the window
+
+
+_HK = [("00700", "腾讯控股"), ("09988", "阿里巴巴-SW"), ("00005", "汇丰控股")]
+
+
+async def test_hk_stock_is_answered_in_hkd_and_says_valuation_is_unavailable(
+    request_factory, ctx_factory, model_factory, monkeypatch
+):
+    _patch_stocks(monkeypatch, _MAOTAI, hk=_HK)
+    result, _, _ = await _agent(
+        request_factory, ctx_factory, model_factory, f7_extract(metrics=["return"], stocks=["腾讯"])
+    )
+    out = result.structured_output
+    assert out["status"] == "success"
+    text = out["explanation"]
+    assert "腾讯控股（港股 00700）" in text
+    assert "港元" in text and " 元" not in text  # quoted in HKD, not yuan
+    assert "港股数据暂不提供市盈率和市净率" in text  # no valuation is invented for Hong Kong
+    assert out["data"]["charts"][0]["unit"] == "港元"  # the chart is in HKD too
+
+
+async def test_hk_stock_given_by_a_five_digit_code(
+    request_factory, ctx_factory, model_factory, monkeypatch
+):
+    _patch_stocks(monkeypatch, _MAOTAI, hk=_HK)
+    result, _, _ = await _agent(
+        request_factory, ctx_factory, model_factory, f7_extract(metrics=["return"], stocks=["09988"])
+    )
+    assert "阿里巴巴-SW（港股 09988）" in result.structured_output["explanation"]
+
+
+async def test_hk_prefix_narrows_a_name_to_the_hong_kong_market(
+    request_factory, ctx_factory, model_factory, monkeypatch
+):
+    """The same name can exist in both markets; "港股" says which one is meant."""
+    _patch_stocks(monkeypatch, [("600519", "贵州茅台")], hk=[("02218", "腾讯")])
+    result, _, _ = await _agent(
+        request_factory, ctx_factory, model_factory, f7_extract(metrics=["return"], stocks=["港股腾讯"])
+    )
+    text = result.structured_output["explanation"]
+    assert "腾讯（港股 02218）" in text and "腾讯控股" not in text
+
+
+def test_resolve_stock_searches_a_shares_first_then_hong_kong(monkeypatch):
+    import personal_agent.agents.financial.market.stocks as stocks_module
+
+    monkeypatch.setattr(stocks_module, "_a_share_names", lambda: [{"code": "600519", "name": "贵州茅台"}])
+    monkeypatch.setattr(stocks_module, "_hk_names", lambda: [{"code": "00700", "name": "腾讯控股"}])
+    assert [(s.name, s.market) for s in stocks_module.resolve_stock("600519")] == [("贵州茅台", "A")]
+    assert [(s.name, s.market) for s in stocks_module.resolve_stock("00700")] == [("腾讯控股", "HK")]
+    assert [(s.name, s.market) for s in stocks_module.resolve_stock("腾讯")] == [("腾讯控股", "HK")]
+    assert [(s.name, s.market) for s in stocks_module.resolve_stock("贵州茅台")] == [("贵州茅台", "A")]
