@@ -108,9 +108,14 @@ async def test_compose_requires_both_consents_and_scope_intersection():
                         phone_metrics=frozenset({"steps"}))
     reply = await HealthService().compose_reply(ctx, "查询步数", result())
     assert reply == "合成回复"
-    content = model.requests[-1].messages[-1].content
-    assert "1234567" in content and "PRIVATE" not in content
-    assert "78" not in content
+    import json as _json
+
+    payload = _json.loads(model.requests[-1].messages[-1].content)
+    # Only the result is checked: the payload also carries the current time, which can
+    # contain "78" by coincidence and made this assertion flaky.
+    result_text = _json.dumps(payload.get("result"), ensure_ascii=False)
+    assert "1234567" in result_text and "PRIVATE" not in result_text
+    assert "78" not in result_text
     assert ctx.phone_values_reply_completed
     ctx.allow_phone_values_to_model = False
     await HealthService().compose_reply(ctx, "查询步数", result())

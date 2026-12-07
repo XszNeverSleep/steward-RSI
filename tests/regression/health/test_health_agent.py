@@ -511,3 +511,47 @@ async def test_saved_safety_constraints_not_overridden(context):
     )
     assert result.status == "success"
     assert not any(row["name"] in {"牛奶", "鸡蛋"} for row in result.data["plan"]["items"])
+
+
+async def test_k1_profile_draft_records_every_indicator_not_only_the_abnormal_ones(context):
+    """The profile is a record of the report: a value within range is a reading worth keeping."""
+    from personal_agent.agents.health.schemas import HealthAction
+
+    result = await HealthService().execute(
+        context,
+        HealthAction(tool="health.k1", arguments={"mode": "full", "indicators": [
+            {"row_id": "1", "name": "尿酸", "value": 486, "unit": "μmol/L", "lower": 208, "upper": 428},
+            {"row_id": "2", "name": "血糖", "value": 5.2, "unit": "mmol/L", "lower": 3.9, "upper": 6.1},
+        ]}),
+    )
+    draft = next(s for s in result.data["steps"] if s["sub_function"] == "H1")["data"]["profile"]
+    observations = {o["name"]: o for o in draft["observations"]}
+    assert set(observations) == {"尿酸", "血糖"}  # the normal reading is kept too
+    assert observations["尿酸"]["report_flag"] == "↑"
+    assert observations["血糖"].get("report_flag", "") == ""  # 正常 is not an arrow
+
+
+async def test_k1_reply_is_written_out_and_still_asks_to_save(tmp_path):
+    """The interpretation is composed in detail, and the pending save question is not lost."""
+    class Writer(ScreeningModel):
+        async def complete_inner(self, request):
+            return "共解读 2 项指标，其中 1 项超出参考范围：尿酸 486 μmol/L ↑，建议内科就诊。"
+
+    agent = HealthAgent(
+        owner="o", store=SQLiteHealthStore(tmp_path / "h.db", os.urandom(32)), allow_model_data=True
+    )
+    runtime = ExecutionContext(
+        request=AgentRequest(
+            task_id="t", trace_id="tr", invocation_id="i", goal="解读这份报告", capability_id="health.k1",
+            constraints={"arguments": {"mode": "full", "indicators": [
+                {"row_id": "1", "name": "尿酸", "value": 486, "unit": "μmol/L", "lower": 208, "upper": 428},
+                {"row_id": "2", "name": "血糖", "value": 5.2, "unit": "mmol/L", "lower": 3.9, "upper": 6.1},
+            ]}},
+        ),
+        models=Writer(), tools=None, tracer=Tracer(),
+        budget=SimpleNamespace(charge=lambda usage: None), media=None, profiles=None, policy=None,
+    )
+    done = await agent.run(runtime)
+    assert done.status == AgentStatus.NEEDS_INPUT  # the draft still needs consent
+    assert "建议内科就诊" in done.summary           # the composed interpretation is the reply
+    assert "草稿" in done.summary                    # the save question was kept, not overwritten

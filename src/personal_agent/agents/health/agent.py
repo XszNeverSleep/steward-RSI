@@ -16,6 +16,9 @@ from personal_agent.contracts.capability import CapabilitySpec, StageSpec
 from personal_agent.runtime.context.execution_context import ExecutionContext
 
 REPLY_TIMEOUT_S = 45
+# Sub-functions whose result is too dense to leave as the tool's short explanation: a report's
+# per-item reading and an exercise plan's week. The finalize stage turns them into prose.
+REPLY_SUBFUNCTIONS = {"H6", "H3.2", "K1"}
 
 
 class HealthAgent:
@@ -198,25 +201,26 @@ class HealthAgent:
             }[result.status]
             if token and status == AgentStatus.SUCCESS:
                 status = AgentStatus.NEEDS_INPUT
-            clarification = None
-            if status == AgentStatus.NEEDS_INPUT:
-                clarification = ClarificationRequest(
-                    question=result.explanation,
-                    missing_fields=result.data.get("missing_fields", []),
-                    options=["确认", "拒绝"] if token else [],
-                    resume_token=token or result.data.get("resume_token", ""),
-                )
-            elif status == AgentStatus.SUCCESS and result.sub_function == "H6":
-                # The plan is computed deterministically; the finalize stage puts concrete
-                # exercises into the week inside those constraints (prompt: reply_exercise.md).
+            # A pending question the user still has to answer; kept verbatim if the reply is
+            # rewritten, so the ask is never lost behind the interpretation.
+            pending_question = result.explanation if status == AgentStatus.NEEDS_INPUT else ""
+            wants_reply = (status == AgentStatus.SUCCESS and result.sub_function in REPLY_SUBFUNCTIONS) or (
+                status == AgentStatus.NEEDS_INPUT and result.sub_function == "K1" and token
+            )
+            if wants_reply:
+                # The result is computed deterministically; the finalize stage writes it out in
+                # detail (prompt: reply.md, plus reply_exercise.md for a plan). Without it a
+                # report reads as one sentence and exercises as a skeleton.
                 before = health.usage.model_copy()
                 try:
                     async with asyncio.timeout(REPLY_TIMEOUT_S):
                         text = await service.compose_reply(health, request.goal, result)
-                    if text:
-                        result = result.model_copy(update={"explanation": text})
                 except (HealthError, TimeoutError):
-                    pass  # the deterministic week skeleton stays as the reply
+                    text = ""
+                if text:
+                    if pending_question and pending_question not in text:
+                        text = f"{text}\n\n{pending_question}"
+                    result = result.model_copy(update={"explanation": text})
                 spent = Usage(
                     input_tokens=health.usage.input_tokens - before.input_tokens,
                     output_tokens=health.usage.output_tokens - before.output_tokens,
@@ -231,6 +235,14 @@ class HealthAgent:
                         "cost_usd": usage.cost_usd + spent.cost_usd,
                         "model_calls": usage.model_calls + spent.model_calls,
                     })
+            clarification = None
+            if status == AgentStatus.NEEDS_INPUT:
+                clarification = ClarificationRequest(
+                    question=result.explanation,
+                    missing_fields=result.data.get("missing_fields", []),
+                    options=["确认", "拒绝"] if token else [],
+                    resume_token=token or result.data.get("resume_token", ""),
+                )
             return AgentResult(
                 status=status,
                 trace_id=request.trace_id,

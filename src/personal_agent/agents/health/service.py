@@ -133,12 +133,38 @@ def tool_definitions() -> list[dict]:
     ]
 
 
+OBSERVATION_FIELDS = (
+    "row_id", "name", "value", "unit", "lower", "upper", "reference_text",
+    "report_flag", "positive", "strong_positive", "source", "confidence",
+)
+
+
+def _observation(row: dict) -> dict:
+    """One profile observation from an analysed indicator, keeping the direction it was judged."""
+    kept = {k: v for k, v in row.items() if k in OBSERVATION_FIELDS}
+    flag = row.get("flag") or row.get("report_flag")
+    # The analysis marks an in-range value "正常"; the profile's arrow field holds only ↑ / ↓ / "".
+    if flag in ("↑", "↓"):
+        kept["report_flag"] = flag
+    elif flag:
+        kept.pop("report_flag", None)
+    return kept
+
+
 def combine(steps: list[HealthAbilityResult], label: str) -> HealthAbilityResult:
     level = max((step.safety_level for step in steps), key=lambda x: int(x[1]))
     last = steps[-1]
     data = {"steps": [step.model_dump() for step in steps]}
     if "confirmation_id" in last.data:
         data["confirmation_id"] = last.data["confirmation_id"]
+    if label == "K1":
+        # The report step's reading is the substance of a K1 answer; lift it so the reply stage
+        # does not have to dig through steps to find it.
+        report = next((step for step in steps if step.sub_function.startswith("H3")), None)
+        if report is not None:
+            for key in ("indicators", "abnormalities", "multiple_abnormal", "unrated"):
+                if key in report.data:
+                    data[key] = report.data[key]
     for key in ("missing_fields", "invalid_fields"):
         if key in last.data:
             prefix = ""
@@ -544,27 +570,11 @@ class HealthService:
                     pending = ctx.confirmations.peek(token, ctx)
                     pending.action["tool"] = "health.k1"
                 return combine([report], "K1")
-            rows = report.data["abnormalities"]
+            # Every indicator is kept, not only the abnormal ones: the profile is a record of
+            # what the report said, and a value within range is still a reading worth keeping.
+            rows = report.data["indicators"]
             fields = {}
-            fields["observations"] = [
-                {
-                    k: v
-                    for k, v in row.items()
-                    if k
-                    in {
-                        "row_id",
-                        "name",
-                        "value",
-                        "unit",
-                        "lower",
-                        "upper",
-                        "reference_text",
-                        "source",
-                        "confidence",
-                    }
-                }
-                for row in rows
-            ]
+            fields["observations"] = [_observation(row) for row in rows]
             profile = await self._call(
                 ctx, "health.manage_profile", ProfileRequest(patch=ProfilePatch(**fields))
             )
