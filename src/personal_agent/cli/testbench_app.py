@@ -11,10 +11,12 @@ import re
 import shutil
 from pathlib import Path
 
+from personal_agent.cli.conversation_log import ConversationLog
 from personal_agent.cli.testbench_state import StateInspector
 from personal_agent.cli.testbench_wiring import steward_adapter
 from personal_agent.cli.wiring import REPO_ROOT, ensure_api_key, load_local_env
 from personal_agent.evaluation.gitops import GitError
+from personal_agent.evaluation.testbench.admin_review import AdminReview
 from personal_agent.evaluation.testbench.conversations import ConversationManager
 from personal_agent.evaluation.testbench.models import load_env_file
 from personal_agent.evaluation.testbench.runner import RunConfig, RunManager
@@ -51,9 +53,15 @@ class TestbenchExtension:
             repo, versions=self.versions, adapter_for=self._chat_adapter,
             judge_factory=self.manager.judge_factory,
         )
+        self.transcript = ConversationLog.open_default()
+        self.admin = AdminReview(
+            repo, self.transcript, self.manager.judge_factory, self._chat_adapter,
+        ) if self.transcript is not None else None
         self.optimizer = OptimizerService(
             repo, self.manager, self.versions, backend_factory=self._optimizer_backend(),
             user_batch_loader=self.conversations.load_batch,
+            review_loader=self.admin.summary_for if self.admin else None,
+            review_replay=self.admin.replay if self.admin else None,
         )
 
     # ------------------------------------------------------------------ adapters
@@ -154,7 +162,22 @@ class TestbenchExtension:
             return self.conversations.get_session(m.group(1))
         if m := re.fullmatch(r"/api/user-batches/(u-[\w\-]+)", route):
             return self.conversations.load_batch(m.group(1))
+        if route == "/api/admin/conversations":
+            return {"people": self._admin().conversations(),
+                    "reviews": self._admin().list(),
+                    "pointers": self.versions.state()["pointers"]}
+        if m := re.fullmatch(r"/api/admin/units/(q-[a-f0-9]+)", route):
+            return self._admin().unit(m.group(1))
+        if route == "/api/admin/reviews":
+            return self._admin().list()
+        if m := re.fullmatch(r"/api/admin/reviews/(r-[a-f0-9]+)", route):
+            return self._admin().readable(m.group(1))
         return None
+
+    def _admin(self) -> AdminReview:
+        if self.admin is None:
+            raise ValueError("对话记录未开启：需要配置 HEALTH_ENCRYPTION_KEY 后重启控制台与测试台")
+        return self.admin
 
     def _post(self, route: str, body: dict):
         if route == "/api/optimizer/start":
@@ -190,6 +213,19 @@ class TestbenchExtension:
         if route == "/api/user-batches":
             self.conversations.purge()
             return self.conversations.make_batch(force=bool(body.get("force")))
+        if route == "/api/admin/reviews":
+            return self._admin().create(body.get("unit_ids") or [])
+        if m := re.fullmatch(r"/api/admin/reviews/(r-[a-f0-9]+)/units/(q-[a-f0-9]+)", route):
+            return self._admin().set_unit(m.group(1), m.group(2), body)
+        if m := re.fullmatch(r"/api/admin/reviews/(r-[a-f0-9]+)/target", route):
+            return self._admin().target(m.group(1), body)
+        if m := re.fullmatch(r"/api/admin/reviews/(r-[a-f0-9]+)/preview", route):
+            return self.optimizer.preview({"review_id": m.group(1)} | body)
+        if m := re.fullmatch(r"/api/admin/reviews/(r-[a-f0-9]+)/optimize", route):
+            review_id = m.group(1)
+            started = self.optimizer.start({"review_id": review_id, "from_experimental": True} | body)
+            self._admin().mark_task(review_id, started["task_id"])
+            return started
         return None
 
     def close(self) -> None:

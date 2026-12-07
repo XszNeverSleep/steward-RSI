@@ -48,7 +48,7 @@ class RequestLimits:
             return True
 
 
-def account_handler(accounts, store, models, judge):
+def account_handler(accounts, store, models, judge, transcript=None):
     chats: dict[str, AccountChat] = {}
     lock = threading.Lock()
     quota = RequestLimits()
@@ -91,7 +91,8 @@ def account_handler(accounts, store, models, judge):
                             chat.lock.release()
                 chat = chats.get(self.token)
                 if chat is None and create and len(chats) < MAX_CHATS:
-                    chat = chats[self.token] = AccountChat(self.account.id, models, store)
+                    chat = chats[self.token] = AccountChat(self.account.id, models, store, transcript=transcript,
+                                                           label=self.account.username)
                 if chat is not None:
                     chat.last_seen = now
                 return chat

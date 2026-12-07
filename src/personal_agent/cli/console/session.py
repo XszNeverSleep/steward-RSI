@@ -9,6 +9,13 @@ from typing import Any
 
 from personal_agent.agents.financial.tools.executor import RetryingToolExecutor
 from personal_agent.agents.registry import AgentRegistry
+from personal_agent.cli.conversation_log import (
+    CONTINUING_INTENTS,
+    ChainCollector,
+    ConversationLog,
+    outcome_of,
+    safe_record,
+)
 from personal_agent.cli.wiring import (
     DEFAULT_OWNER,
     TRACE_DIR,
@@ -35,6 +42,8 @@ from personal_agent.runtime.tracing.tracer import EventTracer
 TURN_BUDGET = Budget(max_steps=20, timeout_s=300)
 # Agents that may read a picture the user uploaded in the console.
 MEDIA_READERS = ["steward", "financial", "health"]
+# Agent status -> the product status used everywhere else, for turns whose output has none.
+STATUS_TEXT = {"needs_input": "need_info", "failed": "fail", "blocked": "fail"}
 
 @dataclass(frozen=True)
 class Turn:
@@ -54,6 +63,7 @@ class Session:
     state: dict[str, Any] = field(default_factory=dict)  # Steward's structured_output.session
     messages: list[dict[str, Any]] = field(default_factory=list)
     busy: bool = False
+    unit_id: str | None = None  # the logged question the next answer belongs to
 
     def snapshot(self) -> dict[str, Any]:
         return {"session_id": self.session_id, "messages": self.messages, "has_state": bool(self.state)}
@@ -69,8 +79,16 @@ class ConsoleRuntime:
         store: Any = None,
         record_models: bool | None = None,
         persist_traces: bool = True,
+        transcript: ConversationLog | None = None,
+        source: str = "console",
+        label: str | None = None,
     ):
         self.persist_traces = persist_traces
+        self.transcript = transcript
+        self.source = source
+        self.label = label or owner
+        # Account consoles reuse the session id "account" on every login; this keeps them apart.
+        self.log_prefix = uuid.uuid4().hex[:6]
         self.record_models = persist_traces and (logging_enabled() if record_models is None else record_models)
         self.models = models if models is not None else build_models()
         self.owner = owner
@@ -128,9 +146,10 @@ class ConsoleRuntime:
             budget=TURN_BUDGET,
         )
         trace_path = TRACE_DIR / f"{trace_id}.jsonl"
+        collector = ChainCollector(emit) if self.transcript is not None and turn.ui_action is None else None
         tracer = EventTracer(
             trace_id, [JsonlSink(trace_path)] if self.persist_traces else [],
-            task_id=request.task_id, on_event=_trace_emitter(emit)
+            task_id=request.task_id, on_event=_trace_emitter(collector or emit)
         )
         calls_path = TRACE_DIR / f"{trace_id}.calls.jsonl"
         # The media store is created per turn, so the client is rebuilt per turn with it: the one
@@ -161,11 +180,17 @@ class ConsoleRuntime:
             except Exception as exc:
                 tracer.emit("turn_error", {"type": type(exc).__name__,
                                            "message": str(exc)[:500] if self.persist_traces else "体验请求未完成"})
+                if collector is not None:
+                    outcome = outcome_of({}, "fail", collector.chain({}), trace_id)
+                    self._log(turn, session, collector, outcome | {"error_kind": "infra"})
                 raise
         finally:
             deactivate(token)
 
         output = result.structured_output or {}
+        if collector is not None:
+            status = STATUS_TEXT.get(result.status.value, result.status.value)
+            self._log(turn, session, collector, outcome_of(output, status, collector.chain(output), trace_id))
         if turn.ui_action is None:
             # Drawer requests must not overwrite state or pollute chat history while a turn runs.
             session.state = output.get("session") or session.state
@@ -189,6 +214,16 @@ class ConsoleRuntime:
         }
         emit({"type": "result", "payload": payload})
         return payload
+
+    def _log(self, turn: Turn, session: Session, collector: ChainCollector, outcome: dict[str, Any]) -> None:
+        """Log the turn; an answer to the pending clarification stays in the same question."""
+        continuing = bool(turn.ask_id) or collector.intent in CONTINUING_INTENTS
+        session.unit_id = safe_record(
+            self.transcript, owner=self.owner, label=self.label, source=self.source,
+            session_id=f"{self.log_prefix}-{session.session_id}",
+            unit_id=session.unit_id if continuing else None,
+            user_text=turn.text or _answers_text(turn), answers=dict(turn.answers), outcome=outcome,
+        )
 
 
 def _answers_text(turn: Turn) -> str:

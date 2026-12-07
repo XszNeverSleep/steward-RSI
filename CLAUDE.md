@@ -36,7 +36,7 @@ uv run python -m personal_agent.cli.account_console --help   # 账号控制台 /
 uv run python -m personal_agent.agents.financial.devtools.server --port 8767 --open  # 旧金融测试台（8765 已给 RSI 测试台）
 ```
 
-- CI 目前只跑 `uv run lint-imports`；`pytest` / `ruff` 需要本地跑。确定性测试约 1270 条，跑完约 48s；live 测试 24 条。
+- CI 目前只跑 `uv run lint-imports`；`pytest` / `ruff` 需要本地跑。确定性测试 1295 条，跑完约 50s；live 测试 24 条。
 - `live` 测试从 `.env` 的 `TOKENLINK_API_KEY` 读取凭证；`.env` 已被 gitignore。
 - tokenlink 与模型绑定在 `configs/models.yaml`：`sub_agent` → `hy4-flash`；`steward` / `judge` / `verifier` → `hy4`。Optimizer 不走 tokenlink，而是调用本机已登录的 `tclaude`，模型固定为 tclaude 网关的 `claude-hy4[1m]`（`configs/models.yaml` 里的 `optimizer` 角色已不再使用）。各 provider 的 key 由 `cli/wiring._load_provider_keys` 从 `.env` 补进进程，不会静默降级到别的 key。
 - 控制台和测试台都只绑 `127.0.0.1`；局域网入口（`cli/lan*.py`、`cli/console/account_server.py`）是另外启动的 HTTPS 服务，只放行私网段，凭证用 `STEWARD_LAN_PASSWORD` 和邀请码。
@@ -120,6 +120,19 @@ src/personal_agent/
 - 352 条 `access=acceptance_only` 的验收样本不进 Verifier 证据、RSI 任务包或 Optimizer；验收运行只能用冻结的数据版本。数据修复只走 `evaluation/testbench/audit.py` 生成新的不可变版本，不能改进行中轮次的分母或参考答案。
 - 运行列表按 `origin`（`manual` / `optimizer`）分组，Optimizer 自己发起的回归不能混进人工训练评测。
 
+### 人工审定闭环（真实对话 → Verify → 迭代目标 → Optimizer → 决定）
+
+自动迭代 `agent rsi` 全程无人；人工审定走另一条路，入口是测试台顶栏的「对话审定」（`static/admin.js`，全屏三栏面板，地址带 `#admin` 可直达）。三个人工关口：审定 Verify 结论、审定迭代目标、看 diff 决定。
+
+- **对话记录**（`cli/conversation_log.py`）：控制台（8766）和局域网账号控制台的每一轮都写进加密库 `artifacts/conversation-log/log.sqlite3`（密钥复用 `HEALTH_ENCRYPTION_KEY`，没配就不记录并在启动时打印）。钩子在 `ConsoleRuntime.run_turn`，账号控制台的 `AccountRuntime` 继承它，两边都覆盖到。**不提示用户**（用户决定）。
+- **问题单元**：一条用户消息加它的回复为一个单元；本轮带 `ask_id`，或 Steward 判定意图是 `answer` / `cancel`，就并入当前单元，换题才开新单元。确定性规则，不调模型分组。
+- **步骤级调用链**：每轮把控制台调用链面板用的那份事件流压缩成 `outcome.call_chain`（路由意图与分步、交给子 Agent 的指令、工具事件、各段耗时、每个领域的结果、本轮后的记忆视图；上限 80 步）。完整 prompt 和模型原文**不**进日志。判分输入 `final.call_chain` 就是这份，`prompts/user_episode.md` 写了怎么用它归因。
+- **判分与改判**（`evaluation/testbench/admin_review.py`）：逐单元跑 `verify_user_episode`，审定单加密存在同一个库（`owner=admin`、`kind=review`）。页面按「通过/未通过 · 问题出在X」加逐项理由展示。人工可改判、改责任模块、写备注、决定是否纳入；改判会追加一条 `method="human"` 的检查，`summarize_batch` 的聚类键和 `top_checks` 直接带上人的判断。责任模块复用 `verification/attribution/modules.MODULES`，不另写一份措辞。
+- **迭代目标**：纳入的单元经 `summarize_batch(source="user")` 聚类，人工给每个簇写的改进目标按 `narrative.issues` 放进 summary，经现成的 `evidence_pack` 带给 tclaude；证据样例额外挂上调用链。「预览发给 Optimizer 的内容」调 `OptimizerService.preview`，和真正启动走同一条 `_prepare`。
+- **Optimizer 人工模式**：`start({"review_id": …})` → `human_review=True`，不跑定向回归和完整训练回归，但**会把本次审定的对话在父版本与候选版本上各重放一遍**（`AdminReview.replay`，经版本 worker 的 `chat_turn`，同一个判分）作为对比基线。驳回后可带 `feedback` 重试，原话进 `evidence.reviewer_feedback`。
+- **门禁**（`candidate_gate.evaluate(human_review=True)`）：`experimental_ok` 只看守卫、自动测试、有重放基线、且**没有把原本通过的对话改坏**；没有重放基线一律不允许更新实验版。`release_ok` 恒为 False，正式版仍要完整训练加验收。切版本仍走原有的 diff 弹窗确认，回滚入口也在审定页右栏。
+- 接口在 `/api/admin/*`（已列入 `server.py` 的 `SENSITIVE`，POST 需同源 Origin）。局域网管理员经 `lan_viewer` 反代可用，普通成员访问不到。
+
 ### 样本的前置状态（`evaluation/testbench/fixtures.py`）
 
 数据集里很多样本的开头带方括号说明，例如 `[账本 L1]"这个月结余多少？"`、`[档案：月收入 15000，月支出 9800]…`、`[上文：助手已追问月收入]…`。这些描述的是**回答之前就已经存在的状态**，评测时必须真的把状态建好，否则样本必然失败。`parse_fixture` 在每条样本开始时解析这段：
@@ -167,11 +180,11 @@ artifacts/traces/<trace_id>.calls.jsonl  每次模型调用的完整 prompt 与�
 
 ## 当前开发状态（2026-12-07，基线版本）
 
-**基线分支是 `steward/tclaude-optimizer`**（提交 `0131a02` 及之后）。它包含 `steward/fenhe` 的全部内容，再加上 tclaude(HY4) Optimizer、RSI 自动迭代、样本预置状态、`cases_v5` 和模型判断的请求审核。全量确定性测试 1269 条通过，ruff 与 import-linter 干净。
+**基线分支是 `steward/tclaude-optimizer`**（当前 HEAD `51705df`）。它包含 `steward/fenhe` 的全部内容，再加上 tclaude(HY4) Optimizer、RSI 自动迭代、样本预置状态、`cases_v5`、模型判断的请求审核、个股行情、控制台图片上传和化验单逐项解读。全量确定性测试 1295 条通过，ruff 与 import-linter 干净。
 
-分支关系：`main` 已合并 `fin/sub-agent` 与 `health/sub-agent`；RSI 闭环、账号控制台和局域网入口原先在 `steward/fenhe`（尚未合回 `main`）。**本分支领先 `main` 16 个提交，且只存在于本机，没有推送、没有开 MR。** 金融后续开发仍走 `fin/sub-agent`，健康走 `health/sub-agent`。新 session 先读这张表 + `git status`，再决定从哪个能力继续。
+分支关系：`main` 已合并 `fin/sub-agent` 与 `health/sub-agent`；RSI 闭环、账号控制台和局域网入口原先在 `steward/fenhe`（尚未合回 `main`）。**本分支领先 `main` 25 个提交，且只存在于本机，没有推送、没有开 MR。** 金融后续开发仍走 `fin/sub-agent`，健康走 `health/sub-agent`。新 session 先读这张表 + `git status`，再决定从哪个能力继续。
 
-版本中心（`refs/rsi/versions/*`）里：`approved` 仍是 `v0`；`experimental` 指向 **`v3`**，即基线提交 `cc3b4ae`（候选 `c-4191a989`，父版本 `v2`）。`v3` 是**人工登记**的：登记时没有跑自动回归评测，它的门禁记录为“未评测”，不代表通过了非退化检查。RSI 和测试台按版本运行时，现在用到的就是这份代码。`v3` 之后的改动同样需要重新登记才会被按版本运行用到。
+版本中心（`refs/rsi/versions/*`）里：`approved` 仍是 `v0`；`experimental` 指向 **`v3`**，即基线提交 `cc3b4ae`（候选 `c-4191a989`，父版本 `v2`）。`v3` 是**人工登记**的：登记时没有跑自动回归评测，它的门禁记录为“未评测”，不代表通过了非退化检查。RSI 和测试台按版本运行时，现在用到的就是这份代码。`v3` 之后的改动（科室库拆分、个股行情、控制台图片上传、化验单逐项解读）**还没有登记成新版本**，按版本运行时仍跑 `v3` 的旧代码。
 
 | 能力 | 状态 | 位置 / 备注 |
 |---|---|---|
@@ -183,8 +196,8 @@ artifacts/traces/<trace_id>.calls.jsonl  每次模型调用的完整 prompt 与�
 | F6 诈骗风险识别 | ✅ 已实现 | `agents/financial/fraud/`；测试 `tests/regression/financial/test_f6_fraud.py`；话术规则库 `fraud/rules.yaml` 为工程补齐版，待产品确认 |
 | 本地测试台 | ✅ 已实现 | `agents/financial/devtools/`（零依赖网页，聊天 + 实时调用链）；测试 `tests/regression/financial/test_financial_devtools.py`；开发工具，不是产品功能 |
 | 主干（编排） | ✅ 已实现 | `agents/financial/orchestrator/`（LangGraph Plan & Execute + ReAct，可选 LangFuse）；测试 `tests/regression/financial/test_financial_agent.py`；langgraph / langfuse 依赖在本地 `shared/orchestrator-deps`（未推送），fin 分支未提交 |
-| F7 市场行情与估值 | ✅ 已实现 | `agents/financial/market/` + `tools/market.py`；测试 `tests/regression/financial/test_f7_market.py`；akshare 依赖已随 F1–F7 一起提交在 `fin/sub-agent`；`shared/akshare-dep` 暂不推送 |
-| 健康子 Agent | ✅ 已实现 | `agents/health/`、`integrations/health/`（iOS/CLI/MCP）；测试 `tests/regression/health/`；health live 需要 `.env` 里的 `TOKENLINK_hy4_flash_API_KEY`（`configs/models.yaml` 的 `tokenlink_hy4_flash` provider） |
+| F7 市场行情与估值 | ✅ 已实现 | `agents/financial/market/` + `tools/market.py`；测试 `tests/regression/financial/test_f7_market.py`；目录内标的（指数/黄金/汇率）+ 个股行情（A 股、港股，默认近 3 个月，附折线图）；akshare 依赖已随 F1–F7 一起提交在 `fin/sub-agent`；`shared/akshare-dep` 暂不推送 |
+| 健康子 Agent | ✅ 已实现 | `agents/health/`、`integrations/health/`（iOS/CLI/MCP）；测试 `tests/regression/health/`；控制台图片走真实读图（`tools/media.ModelMediaParser`）；health live 需要 `.env` 里的 `TOKENLINK_hy4_flash_API_KEY`（`configs/models.yaml` 的 `tokenlink_hy4_flash` provider） |
 | 大内总管（Steward） | ✅ 已实现 | `agents/steward/`；测试 `tests/regression/steward/`、`tests/integration/test_steward_real_agents.py`；多域并行 + 一层依赖；金融记忆 + 健康档案统一在 `artifacts/health/health.sqlite3`（加密）；`uv run agent console --port 8766 --open` |
 | RSI 测试台 | ✅ 已实现 | `cli/testbench_app.py` + `evaluation/testbench/`；`uv run agent testbench --port 8765`；测试 `tests/regression/testbench/`、`tests/integration/test_testbench_steward_loop.py` |
 | Verifier | ✅ 测试台内可用 | `verification/episode.py`、`summary.py`、`grouping.py`、`user_episode.py`、`account_episode.py`；hy4 `verifier` 角色；测试 `test_verifier_loop.py`、`test_account_episode.py` |
@@ -205,6 +218,10 @@ artifacts/traces/<trace_id>.calls.jsonl  每次模型调用的完整 prompt 与�
 - 评测装置补上样本的前置状态（账本、档案、上文），修正了一批“样本给了状态、评测没建状态”导致的假失败。
 - 数据集 `cases_v5`：重定 13 条与产品规则冲突或依赖图片内数字的期望。
 - 健康 Agent 的请求审核（急症 / 越界 / 问药 / 分诊 / 化验单抽取）从关键词和正则改为模型判断。
+- 科室库拆成西医、中医两套：问中医只列中医科室，没提中医默认只答西医；问“该挂什么科”明确归健康任务，不再判越界。
+- F7 接入个股行情：A 股与港股，默认近 3 个月，输出折线图和逐日表格。
+- 控制台支持上传图片（选择/粘贴/拖拽），金融和健康两个 Agent 都能识别；测试台样本仍走模拟描述。
+- 化验单解读逐项展开（数值、参考范围、方向、含义、科室），档案草稿保留全部指标（含正常项），补齐常见血常规规则。
 - 运动计划回复展开成具体的一周安排。
 
 **更早（2026-12-03，`steward/fenhe`）**：RSI 测试台、Verifier / Optimizer 闭环、版本中心与回滚、数据审计、账号控制台与局域网入口；健康 prompt 模板化到 `agents/health/prompts/`；控制台思考开关；F3 预算续跑。
@@ -230,6 +247,14 @@ artifacts/traces/<trace_id>.calls.jsonl  每次模型调用的完整 prompt 与�
 - 没有模型或没有数据授权时，审核无法进行，请求会得到明确的错误，而不是一个未经判断的结论。
 
 测试约定：健康测试里的假模型继承 `tests/regression/health/conftest.py` 的 `ScreeningModel`，审核、抽取、定性判断三类调用由基类回答，子类只实现 `complete_inner` 来处理规划器调用；这样既有的“规划器被调用几次”断言不受审核调用影响。
+
+### 健康 Agent 的化验单解读（H3 / K1）
+
+- 指标由模型逐项抽取；↑/↓ 以报告自带的参考范围为准，报告没给范围时才用 `tools/report.py` 的 `RULES` 兜底（标“产品Case通用范围，待专业审阅”）。`RULES` 目前覆盖尿酸、ALT、总胆固醇、血红蛋白、血糖、血钾，以及常见血常规（白细胞、中性/淋巴/单核/嗜酸、血小板、超敏CRP）；血常规这批解释和范围是**工程补齐、待产品确认**，参考范围只作兜底。
+- 指标名匹配会去掉括号里的英文和备注（`淋巴细胞计数(LYMPH#)` → `淋巴细胞计数`）；单位比较忽略 `×`、`*`、`^` 和上标，`10^9/L`、`×10^9/L`、`10⁹/L` 视为同一单位。红细胞计数等随性别年龄差异大的项目没有新增默认范围，报告没给范围时列为未判断；血红蛋白沿用原有规则（130–175 g/L，偏男性参考），报告自带范围优先。
+- 解读回复逐项列出：数值、参考范围、↑/↓、含义、建议科室，并说明其余各项在范围内；由 finalize 阶段写成散文。`REPLY_SUBFUNCTIONS = {"H6", "H3.2", "K1"}` 才会触发这一段（K1 在待确认、有 confirmation token 时也触发），提示词在 `prompts/reply.md`。
+- 档案草稿（K1）保留**全部**指标，不只异常项：`combine` 把报告的 `indicators` 上浮，`_observation` 逐行保留原始值/单位/范围，方向字段只写 ↑/↓，正常项不写。用户确认后才写入加密档案。
+- 待确认提示只追加一次：finalize 的回复只要提到“保存”，就不再追加步骤里的 pending question，避免同一段草稿提示出现两遍。
 
 ## F2 的实现经验（后续能力可复用）
 
@@ -284,6 +309,8 @@ artifacts/traces/<trace_id>.calls.jsonl  每次模型调用的完整 prompt 与�
 - 标的目录 `market/catalog.yaml` 渲染进抽取 prompt，模型只输出 id / 分组 / 国家名；只收录实测能取到数据的标的。东方财富接口限流，全部走新浪 / 外汇局 / 上金所 / 乐咕乐股。
 - **AKShare 不是线程安全的**：它内嵌的 mini_racer (V8) 被多线程同时首次调用会直接 `FATAL address_pool_manager.cc` 杀掉进程，`fx_central_parity_safe` 等还会抛 AttributeError。所以 `tools/market.py` 用模块级 `threading.Lock` 把所有 AKShare 调用串行化（`fetch_history` / `fetch_valuation` 先进锁）；F7 服务层的 `asyncio.gather + Semaphore(4)` 只负责并发等待，真正拉数据是排队。回归测试 `test_akshare_fetches_are_serialized` 守住这条。
 - `daily` 指标（逐日走势）返回窗口内每个交易日的收盘与日涨跌幅：`data.daily` + `data.tables`（前端表格）+ `data.charts`（线图）。表格用通用格式 `{title, columns[{key,label}], rows[{key:值}]}`，主干 `_build_output` 和 Steward 都会把它和 charts 一起上浮，两个测试台直接渲染。
+- **个股不在 `catalog.yaml` 里**：抽取 prompt 只把用户点名的具体股票填进 `stocks`，行业/板块/商品仍按 `unsupported`。`market/stocks.py` 负责把名称或代码解析成一只股票：6 位代码是 A 股（含北交所 4/8 开头），5 位是港股；精确名称/代码优先，短名命中多只时以选项让用户选（港股人民币柜台 8/9 开头从候选里剔除），找不到就说没找到，不猜。市场判断 A 股走东方财富 `stock_value_em`（收盘、涨跌幅、PE/PB、市值），港股走新浪 `stock_hk_hist_sina` / `stock_hk_spot_sina`（没有估值数据），两者都进 `_AKSHARE_LOCK`，失败读磁盘缓存。
+- 个股没给时间范围时默认**近 3 个月**（`STOCK_DEFAULT_MONTHS`），窗口按日期切而不是按交易日数（两地交易日历不同）；输出日收盘线图 + 最近 30 个交易日表格。问“该不该买/会不会涨”只给 L2 的历史行情和估值陈述，不给买卖建议；要求代下单是 L3。
 - 工具必须由调用方注入：`cli/wiring.build_context` 默认装 `RetryingToolExecutor`；如果 `ctx.tools` 是 None，F7 会把每个标的都当成“数据源连接失败、没有缓存”，结果是全量 `fail` 而不是报错。
 - akshare 依赖（`pyproject.toml` / `uv.lock`）与 F1–F7 合并为一个提交，在 `fin/sub-agent` 上；`shared/akshare-dep`（worktree `../steward-RSI-akshare`）按用户要求暂不推送、不开 PR。
 - F7 的 held-out 族是 F7-07 / F7-08 / F7-10（及 C7-01-D5、C7-02-D5）；治理测试只检查这些族的特征短语（“抄底”“止盈”“比特币”等），不要把训练集通用说法放进去。
@@ -315,6 +342,7 @@ artifacts/traces/<trace_id>.calls.jsonl  每次模型调用的完整 prompt 与�
 - `route.md` 必须保留 `{{memory}}` / `{{catalog}}` / `{{pending}}` / `{{history}}` 占位符（`_render` 单次正则替换）；"什么该上升"的细则写在该 prompt 的记忆一节，改规则先改 prompt 再补 fake-model 测试。
 - 汇总：子 Agent 的 explanation 原样分段；多域才调一次协调结论，句中数字不在子结果里就整段丢弃；L2 缺风险提示时追加一行而不是重写。
 - 测试台 `cli/console` 只组装、不写业务：`POST /api/chat|answer|memory` + SSE 事件流；健康令牌在内存，服务必须单进程长跑。
+- 控制台支持图片：`/api/chat` 收 `images`（每轮最多 4 张、每张 8MB，mime 白名单），界面有选择/粘贴/拖拽和缩略图。每轮建一个独立的 `InMemoryMediaStore`，只给 `MEDIA_READERS`（steward/financial/health）授权，并把这一轮的模型客户端换成带 media store 的（`build_models(media=media)`）；轮次之间不共享媒体。金融的票据/截图和健康报告/食物/设备截图都走这条路。测试台不同：它用的是 `SimulatedM0Parser`，只给图片的一句话描述。
 
 ## 测试断言约定
 
@@ -342,10 +370,11 @@ artifacts/traces/<trace_id>.calls.jsonl  每次模型调用的完整 prompt 与�
 - `agents/base.py` 的 `load_capabilities` / `load_stages` 是 stub；financial 暂时在 `agents/financial/agent.py` 里本地加载 YAML，等 shared loader 实现后替换。
 - `runtime/tools` 的共享 `ToolExecutor`、`UserProfileStore`、`runtime.models.replay` 仍是 stub；金融用自带 `RetryingToolExecutor`。
 - CLI 里 `run` / `console` / `testbench` / `rsi` 可用，`trace` / `verify` / `eval` / `optimize` / `compare` / `review` 仍是 `NotImplementedError`；这些仍需从测试台操作。`verification/verifier.py` 的通用 `Verifier` 协议也还没有实现，测试台用的是 `episode.py` 那一套。
-- **基线分支尚未合回 `main`，也未推送**：`steward/tclaude-optimizer` 领先 `main` 16 个提交，只在本机。合并前需要先确认下面这条 held-out 约定。
+- **基线分支尚未合回 `main`，也未推送**：`steward/tclaude-optimizer` 领先 `main` 25 个提交，只在本机。合并前需要先确认下面这条 held-out 约定。
 - **版本登记不会自动跟随工作区**：按版本运行（RSI、测试台里选版本）用的是版本中心里登记的那个提交，工作区里新改的代码不会自动生效。改完 Agent 或评测装置后，要把当前提交重新登记成新版本并移动 `experimental` 指针，否则下一轮跑的还是旧代码。当前 `v3` 是人工登记的，未经过自动回归评测。
 - **RSI 的通过率噪音较大**：同一批 64 条多次运行的通过数波动约 ±3，而目前每轮提升通常只有 1–2 条。单轮结果不足以说明改进，需要重复运行或换用更稳的判分方式；判定也没有防单条退化的门槛。
-- **多模态样本在 Steward 端到端路径下只拿到图片的一句话描述**，拿不到图片里的具体数字。`cases_v5` 已把 5 条这类样本的期望改成按描述可判断的内容；其余多模态样本在这条路径上仍可能失败，接真实读图通道前不要把它们当作 Agent 的缺陷。
+- **测试台的图片样本仍只拿到一句话描述**：`steward_adapter` 默认用 `SimulatedM0Parser`，拿不到图片里的具体数字。`cases_v5` 已把 5 条这类样本的期望改成按描述可判断的内容；其余多模态样本在这条路径上仍可能失败，接真实读图通道前不要把它们当作 Agent 的缺陷。控制台已走真实的 `ModelMediaParser`，两条链路不一样。
+- **“风险等级”声称没有全链路拦截**：金融主干的 `validate_summary` 会用 `_RISK_LEVEL_CLAIM` 拦住“风险等级为 L2”这类没有测评依据的话，但它只在多步汇总时运行；单步路径直接透传子 Agent 的解释，Steward 的 `_coordinate` 也只校验数字是否来自子结果。实测“有什么股票值得买”偶尔仍会写出“本次风险等级为 L2”，需要时把同样的校验补到 Steward 汇总层（注意别误伤 F5 真正完成测评后的等级）。
 - **数据集里仍有依赖不存在能力的样本**：除 R1 外，还有“同上 / 接上一条”这类依赖前序问题的写法，评测装置只对带 `[上文：…]` 标注的样本做了处理。
 - 健康请求审核是模型调用，急症拦截不再是零延迟（关推理后约 1–2 秒）；模型误判急症的可能性无法完全排除，目前靠“失败即报警”和急症关键词强制送审兜底。
 - **held-out 约定冲突**：原约定是把测试集放到仓库外的 `PA_HELDOUT_DIR`；`steward/fenhe` 改成把 352 条验收样本连同参考答案提交在 `benchmarks/datasets/cases_v*.jsonl`，靠 `access=acceptance_only` 做访问控制。合回 `main` 前需要确认采用哪种约定；无论哪种，prompt 和测试都不能引用验收样本。

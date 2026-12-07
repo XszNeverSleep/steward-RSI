@@ -25,9 +25,10 @@ from urllib.parse import urlparse
 
 from personal_agent.agents.health.context import HealthError
 from personal_agent.cli.console.session import ConsoleRuntime, Turn
+from personal_agent.cli.conversation_log import ConversationLog
 from personal_agent.cli.wiring import ensure_api_key, load_local_env
 from personal_agent.runtime.media.store import IMAGE_MIME_TYPES
-from personal_agent.runtime.storage.encrypted import EncryptedJsonStore
+from personal_agent.runtime.storage.encrypted import EncryptedJsonStore, StoreError
 
 STATIC_DIR = Path(__file__).resolve().parent / "static"
 PING_S = 15
@@ -352,6 +353,17 @@ def make_server(host: str, port: int, runtime: ConsoleRuntime | None = None) -> 
     return ThreadingHTTPServer((host, port), handler)
 
 
+def open_transcript() -> ConversationLog | None:
+    """The conversation log the testbench's admin review page reads; off without a key."""
+    try:
+        log = ConversationLog.open_default()
+    except StoreError as exc:
+        print(f"对话记录未开启：{exc}")
+        return None
+    print(f"对话记录：加密（{log.path}）" if log else "对话记录未开启：没有配置 HEALTH_ENCRYPTION_KEY")
+    return log
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Steward local console")
     parser.add_argument("--host", default="127.0.0.1")
@@ -365,7 +377,7 @@ def main(argv: list[str] | None = None) -> int:
         print("警告：没有找到 TOKENLINK_API_KEY（.env 或环境变量），模型调用会失败。")
 
     try:
-        runtime = ConsoleRuntime(record_models=not args.no_model_log)
+        runtime = ConsoleRuntime(record_models=not args.no_model_log, transcript=open_transcript())
     except HealthError as exc:
         print(f"记忆/健康存储配置错误：{exc}")
         return 1

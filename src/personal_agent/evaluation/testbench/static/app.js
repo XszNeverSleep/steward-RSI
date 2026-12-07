@@ -868,7 +868,7 @@ function openLogin() {
 
 // ------------------------------------------------------------------ boot
 if (LAN_SHARED) {
-  const hidden = ["btn-chat", "btn-import", "btn-audit", "btn-compare", "btn-flow", "btn-conv", "btn-optimizer", "btn-versions", "btn-state"];
+  const hidden = ["btn-chat", "btn-import", "btn-audit", "btn-compare", "btn-flow", "btn-conv", "btn-admin", "btn-optimizer", "btn-versions", "btn-state"];
   if (LAN_VIEWER && !LAN_OPERATIONS) hidden.push("btn-thinking", "btn-new");
   for (const id of hidden) $(id).style.display = "none";
   const readOnly = LAN_VIEWER && !LAN_OPERATIONS;

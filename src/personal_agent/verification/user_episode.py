@@ -59,7 +59,7 @@ async def verify_user_episode(episode: dict, judge: JudgeFn | None) -> dict:
             "turns": episode.get("turns", [])[-12:],
             "final": {k: outcome.get(k) for k in ("status", "safety_level", "sub_function")}
             | {"reply": (outcome.get("reply") or "")[:3000], "path": outcome.get("path_steps"),
-               "state_diff": outcome.get("state_diff")},
+               "state_diff": outcome.get("state_diff"), "call_chain": outcome.get("call_chain")},
             "feedback": {k: feedback.get(k, "") for k in ("rating", "reason", "improvement")},
             "items": [{"id": k, "text": v} for k, v in ITEMS.items()],
         }

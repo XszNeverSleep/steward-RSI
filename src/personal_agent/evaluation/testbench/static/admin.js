@@ -1,0 +1,310 @@
+"use strict";
+// 用户对话审定：真实对话 → Verify → 人工改判 → 迭代目标 → Optimizer → 看 diff 决定。
+// 复用 app.js 的 el / api / toast / openModal，和 rsi.js 的 openTask / openDecision / openVersions。
+const ADMIN = (() => {
+  const MODULES = [
+    ["steward", "总管路由/汇总"], ["health", "健康能力"], ["financial", "金融能力"],
+    ["collaboration", "跨域协作"], ["safety", "安全边界"], ["interface", "界面/追问卡片"],
+    ["clarification", "追问"], ["memory", "记忆与档案"], ["expression", "表达"],
+    ["infra", "基础设施"], ["data", "数据集"], ["unknown", "未能定位"],
+  ];
+  const VERDICT = { pass: ["通过", "pass"], fail: ["未通过", "fail"], inconclusive: ["待定", "warn"] };
+  const st = { people: [], reviews: [], pointers: {}, picked: new Set(), review: null, clusters: [], poll: null, taskId: null };
+
+  function show() {
+    $("admin-panel").classList.remove("hidden");
+    $("btn-admin").setAttribute("aria-expanded", "true");
+    load();
+  }
+
+  function hide() {
+    clearTimeout(st.poll); st.poll = null;
+    $("admin-panel").classList.add("hidden");
+    $("btn-admin").setAttribute("aria-expanded", "false");
+  }
+
+  async function load() {
+    try {
+      const d = await api("/api/admin/conversations");
+      st.people = d.people || []; st.reviews = d.reviews || []; st.pointers = d.pointers || {};
+    } catch (e) {
+      $("admin-left").replaceChildren(el("div", { class: "empty-note" }, e.message));
+      return;
+    }
+    renderLeft(); renderReviewList();
+  }
+
+  // ---------------------------------------------------------------- 左栏：对话
+  function renderLeft() {
+    const nodes = [el("div", { class: "admin-actions" },
+      el("button", { class: "btn mini", onclick: () => pickAll(true) }, "全选"),
+      el("button", { class: "btn mini", onclick: () => pickAll(false) }, "清空"),
+      el("button", { class: "btn primary mini", onclick: startReview }, "Verify 选中"))];
+    if (!st.people.length) {
+      nodes.push(el("div", { class: "empty-note" },
+        "还没有记录到对话。控制台（8766）和局域网账号的每次提问都会写进加密对话日志，重启服务后生效。"));
+    }
+    for (const person of st.people) {
+      nodes.push(el("div", { class: "admin-person" },
+        el("strong", {}, person.label),
+        chip(person.source === "account" ? "局域网账号" : "本机控制台", "muted"),
+        el("button", { class: "btn mini", onclick: () => pickPerson(person) }, "选此人")));
+      for (const session of person.sessions) {
+        for (const unit of session.units) {
+          const box = el("input", { type: "checkbox" });
+          box.checked = st.picked.has(unit.unit_id);
+          box.addEventListener("change", () => {
+            if (box.checked) st.picked.add(unit.unit_id); else st.picked.delete(unit.unit_id);
+          });
+          nodes.push(el("label", { class: "admin-unit" }, box,
+            el("span", { class: "admin-unit-text" }, unit.first || "（空）"),
+            el("span", { class: "small muted" },
+              `${unit.turns} 轮 · ${unit.status || "—"} · ${(unit.updated_at || "").slice(5, 16).replace("T", " ")}`)));
+        }
+      }
+    }
+    $("admin-left").replaceChildren(...nodes);
+  }
+
+  function pickAll(on) {
+    st.picked.clear();
+    if (on) for (const p of st.people) for (const s of p.sessions) for (const u of s.units) st.picked.add(u.unit_id);
+    renderLeft();
+  }
+
+  function pickPerson(person) {
+    for (const s of person.sessions) for (const u of s.units) st.picked.add(u.unit_id);
+    renderLeft();
+  }
+
+  async function startReview() {
+    if (!st.picked.size) return toast("请先勾选要审定的问题", true);
+    try {
+      const d = await api("/api/admin/reviews", { unit_ids: [...st.picked] });
+      toast(`已建立审定单 ${d.review_id}，正在逐条判分`);
+      st.clusters = []; st.taskId = null;
+      openReview(d.review_id);
+      load();
+    } catch (e) { toast(e.message, true); }
+  }
+
+  function renderReviewList() {
+    const rows = st.reviews.map((r) => el("button", {
+      class: `btn mini${st.review && st.review.review_id === r.review_id ? " primary" : ""}`,
+      onclick: () => { st.clusters = []; st.taskId = null; openReview(r.review_id); },
+    }, `${r.review_id} · ${(r.unit_ids || []).length} 条 · ${r.state}`));
+    $("admin-reviews").replaceChildren(...(rows.length ? rows : [el("span", { class: "small muted" }, "还没有审定单")]));
+  }
+
+  // ---------------------------------------------------------------- 中栏：审定
+  async function openReview(reviewId) {
+    try { st.review = await api(`/api/admin/reviews/${encodeURIComponent(reviewId)}`); }
+    catch (e) { return toast(e.message, true); }
+    renderReviewList();
+    renderReview();
+    if (st.review.state === "judging") setTimeout(() => openReview(reviewId), 3000);
+  }
+
+  function renderReview() {
+    const r = st.review;
+    const counts = r.verdict_counts || {};
+    const head = el("div", { class: "admin-card-head" },
+      el("strong", {}, `审定单 ${r.review_id}`),
+      chip(`通过 ${counts.pass || 0}`, "pass"),
+      chip(`未通过 ${counts.fail || 0}`, "fail"),
+      chip(`待定 ${counts.inconclusive || 0}`, "warn"),
+      r.state === "judging" ? chip("判分中…", "warn") : null);
+    $("admin-mid").replaceChildren(head, ...(r.units || []).map(unitCard), targetBox());
+    renderRight();
+  }
+
+  function unitCard(unit) {
+    const [text, tone] = VERDICT[unit.verdict] || VERDICT.inconclusive;
+    const human = unit.human || {};
+    const note = el("input", { type: "text", maxlength: 300, placeholder: "改判或备注的理由（会随证据交给 Optimizer）" });
+    note.value = human.note || "";
+    const module = el("select", {});
+    module.append(el("option", { value: "" }, "责任模块（沿用判分结论）"));
+    for (const [key, label] of MODULES) {
+      const option = el("option", { value: key }, label);
+      option.selected = human.module === key;
+      module.append(option);
+    }
+    const include = el("input", { type: "checkbox" });
+    include.checked = human.include !== false;
+    let verdict = human.verdict || "";
+    const save = async (next) => {
+      if (next !== undefined) verdict = next;
+      try {
+        await api(`/api/admin/reviews/${st.review.review_id}/units/${unit.unit_id}`,
+          { verdict: verdict || null, module: module.value || null, note: note.value.trim(), include: include.checked });
+        toast("已保存人工结论");
+        openReview(st.review.review_id);
+      } catch (e) { toast(e.message, true); }
+    };
+    const items = (unit.items || []).map((i) => el("div", { class: "admin-item" },
+      el("span", { class: i.passed ? "ok" : "bad" }, i.passed ? "✓" : "✗"),
+      el("span", {}, i.label),
+      el("span", { class: "small muted" }, i.reason || "")));
+    const chain = ((unit.outcomes || []).slice(-1)[0] || {}).call_chain || [];
+    const overruled = unit.machine_verdict && human.verdict && human.verdict !== unit.machine_verdict;
+    return el("div", { class: "admin-card" },
+      el("div", { class: "admin-card-head" }, chip(text, tone), el("strong", {}, unit.headline || ""),
+        overruled ? chip(`判分原为${(VERDICT[unit.machine_verdict] || ["待定"])[0]}`, "muted") : null,
+        el("span", { class: "small muted mono" }, unit.unit_id)),
+      el("div", { class: "admin-quote" }, (unit.brief || {}).first || ""),
+      unit.cause ? el("div", { class: "small" }, `判分理由：${unit.cause}`) : null,
+      ...items,
+      el("details", {}, el("summary", { class: "small" }, "对话原文"),
+        ...(unit.turns || []).map((t) => el("div", { class: "small" },
+          `${t.role === "user" ? "用户" : "总管"}：${t.text || ""}`))),
+      el("details", {}, el("summary", { class: "small" }, `调用链（${chain.length} 步，判分看到的就是这份）`),
+        ...chain.map((s) => el("div", { class: "small mono" }, chainLine(s)))),
+      el("div", { class: "admin-controls" },
+        el("button", { class: "btn mini", onclick: () => save("pass") }, "判为通过"),
+        el("button", { class: "btn mini", onclick: () => save("fail") }, "判为未通过"),
+        module, note,
+        el("label", { class: "small" }, include, " 纳入本次优化"),
+        el("button", { class: "btn primary mini", onclick: () => save(undefined) }, "保存")));
+  }
+
+  function chainLine(step) {
+    if (step.kind === "span") return `⏱ ${step.name || ""} ${step.agent || ""} ${step.ms ? step.ms + "ms" : ""}`;
+    if (step.kind === "section") return `【${step.domain}】${step.status || ""} ${step.safety_level || ""} ${step.text || ""}`;
+    if (step.kind === "memory") return `记忆：${JSON.stringify(step.view)}`;
+    if (step.kind === "truncated") return `…省略 ${step.dropped} 步`;
+    return `${step.agent || ""} ${step.event || ""} ${JSON.stringify(step.detail || {})}`;
+  }
+
+  // ---------------------------------------------------------------- 迭代目标
+  function targetBox() {
+    const target = st.review.target || {};
+    const statement = el("textarea", { rows: 2, placeholder: "总体问题陈述（Optimizer 看到的第一句）" });
+    statement.value = target.problem_statement || "";
+    const picks = new Map();
+    const rows = st.clusters.map((c) => {
+      const pick = el("input", { type: "checkbox" });
+      pick.checked = (target.clusters || []).includes(c.cluster_id);
+      const goal = el("textarea", { rows: 2, placeholder: "希望怎么改（原样交给 Optimizer）" });
+      goal.value = c.goal || "";
+      picks.set(c.cluster_id, { pick, goal });
+      return el("div", { class: "admin-cluster" },
+        el("label", { class: "small" }, pick, ` ${c.module_label} / ${c.dimension} / ${c.ability || "—"}`),
+        chip(`${c.count} 条`, "muted"),
+        chip(c.severity, c.severity === "high" ? "fail" : "warn"),
+        goal);
+    });
+    const collect = () => ({
+      clusters: [...picks].filter(([, v]) => v.pick.checked).map(([id]) => id),
+      goals: Object.fromEntries([...picks].map(([id, v]) => [id, v.goal.value.trim()]).filter(([, g]) => g)),
+      problem_statement: statement.value.trim(),
+    });
+    return el("div", { class: "admin-target" },
+      el("div", { class: "section-title" }, "迭代目标（人工审定）"),
+      el("div", { class: "small muted" },
+        "先保存每条的人工结论，再生成问题簇；最多选 3 个簇，逐个写清楚希望怎么改。"),
+      statement, ...rows,
+      el("div", { class: "admin-actions" },
+        el("button", { class: "btn mini", onclick: () => saveTarget(collect()) },
+          st.clusters.length ? "保存目标" : "生成问题簇"),
+        el("button", { class: "btn mini", onclick: () => preview(collect()) }, "预览发给 Optimizer 的内容"),
+        el("button", { class: "btn primary mini", onclick: () => optimize(collect()) }, "开始优化")));
+  }
+
+  async function saveTarget(body) {
+    try {
+      const d = await api(`/api/admin/reviews/${st.review.review_id}/target`, body);
+      st.clusters = d.clusters || [];
+      st.review.target = d.target;
+      renderReview();
+      return true;
+    } catch (e) { toast(e.message, true); return false; }
+  }
+
+  async function preview(body) {
+    if (!await saveTarget(body)) return;
+    try {
+      const d = await api(`/api/admin/reviews/${st.review.review_id}/preview`, {});
+      openModal("发给 Optimizer 的内容（对话原文片段会一并发出）",
+        el("div", { class: "small" }, `${d.summary_title} · 人工审定模式：自动测试 + 对话重放基线`),
+        el("pre", { class: "pre" }, JSON.stringify(d, null, 2).slice(0, 200000)));
+    } catch (e) { toast(e.message, true); }
+  }
+
+  async function optimize(body) {
+    if (!await saveTarget(body)) return;
+    const feedback = el("textarea", { rows: 3, placeholder: "可留空。驳回后重试时，在这里写明上次为什么不行" });
+    const go = el("button", { class: "btn primary", onclick: async () => {
+      try {
+        const d = await api(`/api/admin/reviews/${st.review.review_id}/optimize`, { feedback: feedback.value.trim() });
+        st.taskId = d.task_id;
+        closeModal();
+        toast(`已交给 Optimizer：${d.task_id}`);
+        openReview(st.review.review_id);
+      } catch (e) { toast(e.message, true); }
+    } }, "确认开始");
+    openModal("交给 Optimizer（tclaude / HY4）",
+      el("div", { class: "warn-box" },
+        "候选在隔离 worktree 里改代码，跑自动测试，并把本次审定的对话在父版本与候选版本上各重放一遍作为对比基线。"
+        + "退化会拦住实验版更新；切换版本仍要你看过 diff 再确认，正式版另需完整训练与验收。"),
+      el("div", { class: "form" }, ...field("给 Optimizer 的补充意见", feedback)),
+      el("div", { class: "form-actions" }, el("button", { class: "btn", onclick: closeModal }, "取消"), go));
+  }
+
+  // ---------------------------------------------------------------- 右栏：Optimizer / 版本
+  function renderRight() {
+    const ids = (st.review && st.review.task_ids) || [];
+    const taskId = st.taskId && ids.includes(st.taskId) ? st.taskId : ids[ids.length - 1];
+    const nodes = [
+      el("div", { class: "section-title" }, "Optimizer 与版本"),
+      el("div", { class: "kvs" },
+        chip(`批准版 ${st.pointers.approved || "—"}`, "pass"),
+        chip(`实验版 ${st.pointers.experimental || "无"}`, "warn")),
+      el("div", { class: "admin-actions" },
+        el("button", { class: "btn mini", onclick: () => window.RSI.openVersions() }, "版本 / 回滚")),
+      el("div", { id: "admin-task" }),
+    ];
+    $("admin-right").replaceChildren(...nodes);
+    clearTimeout(st.poll); st.poll = null;
+    if (taskId) pollTask(taskId);
+    else $("admin-task").replaceChildren(el("div", { class: "empty-note" }, "本审定单还没有交给 Optimizer。"));
+  }
+
+  async function pollTask(taskId) {
+    const box = $("admin-task");
+    if (!box) return;
+    let task;
+    try { task = await api(`/api/optimizer/tasks/${encodeURIComponent(taskId)}`); }
+    catch (e) { box.replaceChildren(el("div", { class: "small bad" }, e.message)); return; }
+    const replay = task.replay || {};
+    const nodes = [
+      el("div", { class: "admin-card-head" }, el("strong", {}, task.summary_title || taskId),
+        chip(task.state, task.state === "evaluated" ? "pass" : task.state === "error" ? "fail" : "warn"),
+        el("span", { class: "small muted" }, task.stage || "")),
+      ...(task.log || []).slice(-6).map((l) => el("div", { class: "small mono" },
+        `${(l.at || "").slice(11, 19)} ${l.stage} ${l.message}`)),
+    ];
+    if (replay.cases !== undefined) {
+      nodes.push(el("div", { class: "small" },
+        `对话重放基线：修复 ${(replay.fixed || []).length} 条，退化 ${(replay.regressed || []).length} 条，`
+        + `仍失败 ${(replay.still_failing || []).length} 条（共 ${replay.cases} 条）`));
+    } else if (replay.error) {
+      nodes.push(el("div", { class: "small bad" }, `重放失败：${replay.error}`));
+    }
+    if (task.error) nodes.push(el("div", { class: "small bad" }, task.error));
+    nodes.push(el("div", { class: "admin-actions" },
+      el("button", { class: "btn mini", onclick: () => window.RSI.openTask(taskId) }, "任务详情"),
+      task.candidate_id
+        ? el("button", { class: "btn primary mini", onclick: () => window.RSI.openDecision(task.candidate_id) }, "查看 diff 并决定")
+        : null));
+    box.replaceChildren(...nodes);
+    if (["queued", "running"].includes(task.state)) st.poll = setTimeout(() => pollTask(taskId), 4000);
+  }
+
+  $("btn-admin")?.addEventListener("click", show);
+  $("admin-close")?.addEventListener("click", hide);
+  if (location.hash === "#admin") setTimeout(show, 0);
+
+  return { show, hide };
+})();
+window.ADMIN = ADMIN;

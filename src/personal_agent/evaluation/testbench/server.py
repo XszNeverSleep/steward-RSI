@@ -31,12 +31,14 @@ STATIC_FILES = {
     "/static/chat.css": ("chat.css", "text/css; charset=utf-8"),
     "/static/rsi.js": ("rsi.js", "text/javascript; charset=utf-8"),
     "/static/rsi.css": ("rsi.css", "text/css; charset=utf-8"),
+    "/static/admin.js": ("admin.js", "text/javascript; charset=utf-8"),
+    "/static/admin.css": ("admin.css", "text/css; charset=utf-8"),
 }
 MAX_BODY = 1024 * 1024
 LOOPBACK = {"127.0.0.1", "localhost", "::1"}
 # State-changing routes (versions, code candidates, real profile/memory, user conversations)
 SENSITIVE = ("/api/versions", "/api/candidates", "/api/optimizer", "/api/state", "/api/conversations",
-             "/api/user-batches", "/api/datasets/repair")
+             "/api/user-batches", "/api/datasets/repair", "/api/admin")
 SECURITY_HEADERS = {
     "Content-Security-Policy": "default-src 'self'; img-src 'self' data:; style-src 'self'; "
     "script-src 'self'; connect-src 'self'; frame-ancestors 'none'",

@@ -11,6 +11,7 @@ from personal_agent.agents.health.context import HealthError
 from personal_agent.agents.health.storage import SQLiteHealthStore
 from personal_agent.cli.accounts import Accounts
 from personal_agent.cli.console.account_server import account_handler
+from personal_agent.cli.console.server import open_transcript
 from personal_agent.cli.lan_security import LanTransport, lan_binding, tls_context
 from personal_agent.cli.wiring import REPO_ROOT, build_models, ensure_api_key
 from personal_agent.runtime.models.client import Message, ModelRequest
@@ -102,7 +103,7 @@ def main(argv: list[str] | None = None) -> int:
         store = SQLiteHealthStore(ROOT / "data.sqlite3", key)
         accounts = Accounts(ROOT / "accounts.sqlite3")
         models = build_models()
-        handler = account_handler(accounts, store, models, judge_for(models))
+        handler = account_handler(accounts, store, models, judge_for(models), transcript=open_transcript())
         cert_path = ROOT / "certificate.pem"
         context, fingerprint = tls_context(address, cert_path)
         with LanTransport(address, args.port, handler, network=network, context=context) as server:

@@ -72,12 +72,13 @@ class AccountProfile:
 
 
 class AccountRuntime(ConsoleRuntime):
-    def __init__(self, *, owner, models, database, use_saved):
+    def __init__(self, *, owner, models, database, use_saved, transcript=None, label=None):
         self.profile = AccountProfile(database, owner) if use_saved else None
         self.memory = AccountMemory(database, owner=owner) if use_saved else EphemeralMemoryStore(owner=owner)
         store = self.profile if self.profile is not None else MemoryHealthStore()
         registry = build_agent_registry(owner=owner, store=store, memory=self.memory)
-        super().__init__(owner=owner, models=models, registry=registry, store=store, persist_traces=False)
+        super().__init__(owner=owner, models=models, registry=registry, store=store, persist_traces=False,
+                         transcript=transcript, source="account", label=label)
         self.use_saved = use_saved
         self.collecting = False
         self.evidence: list[dict] = []
@@ -144,8 +145,9 @@ class AccountRuntime(ConsoleRuntime):
 
 
 class AccountChat:
-    def __init__(self, owner, models, store):
+    def __init__(self, owner, models, store, *, transcript=None, label=None):
         self.owner, self.models, self.store = owner, models, store
+        self.transcript, self.label = transcript, label
         self.app: ConsoleApp | None = None
         self.lock = threading.Lock()
         self.last_seen = monotonic()
@@ -169,7 +171,8 @@ class AccountChat:
             if continuation:
                 raise ValueError("没有可补答的任务")
             self.app = ConsoleApp(AccountRuntime(owner=self.owner, models=self.models, database=self.store,
-                                                 use_saved=use_saved))
+                                                 use_saved=use_saved, transcript=self.transcript,
+                                                 label=self.label))
         runtime = self.app.runtime
         if runtime.use_saved != use_saved:
             raise ValueError("更改档案和记忆使用权限前，请先开启新会话")

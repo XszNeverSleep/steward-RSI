@@ -900,6 +900,6 @@ const RSI = (() => {
   }
   if (!LAN_VIEWER) refreshStatus();
 
-  return { openSummary, openSupplement, sampleState, openDecision, renderFlow };
+  return { openSummary, openSupplement, sampleState, openDecision, renderFlow, openTask, openVersions };
 })();
 window.RSI = RSI;

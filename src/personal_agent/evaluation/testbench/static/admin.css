@@ -1,0 +1,41 @@
+.admin-panel {
+  position: fixed; inset: 0; z-index: 40; display: grid; grid-template-rows: auto 1fr;
+  background: var(--bg, #0f1115);
+}
+.admin-panel.hidden { display: none; }
+.admin-head-bar {
+  display: flex; align-items: center; gap: 10px; padding: 10px 16px;
+  border-bottom: 1px solid rgba(255, 255, 255, 0.08);
+}
+.admin-cols { display: grid; grid-template-columns: 26% 46% 28%; min-height: 0; }
+.admin-col { overflow: auto; padding: 12px 14px; border-right: 1px solid rgba(255, 255, 255, 0.08); }
+.admin-col:last-child { border-right: 0; }
+.admin-actions { display: flex; flex-wrap: wrap; gap: 6px; margin: 8px 0; }
+.admin-person { display: flex; align-items: center; gap: 6px; margin: 12px 0 4px; }
+.admin-unit {
+  display: grid; grid-template-columns: auto 1fr; gap: 4px 8px; align-items: start;
+  padding: 5px 6px; border-radius: 6px; cursor: pointer;
+}
+.admin-unit:hover { background: rgba(255, 255, 255, 0.05); }
+.admin-unit .small { grid-column: 2; }
+.admin-unit-text { overflow-wrap: anywhere; }
+.admin-card {
+  border: 1px solid rgba(255, 255, 255, 0.1); border-radius: 8px;
+  padding: 10px 12px; margin: 10px 0;
+}
+.admin-card-head { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+.admin-quote { margin: 6px 0; opacity: 0.85; overflow-wrap: anywhere; }
+.admin-item { display: grid; grid-template-columns: 16px 10em 1fr; gap: 6px; font-size: 12px; margin: 2px 0; }
+.admin-item .ok { color: #46c08b; }
+.admin-item .bad { color: #e2686a; }
+.admin-controls { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; margin-top: 8px; }
+.admin-controls input[type="text"] { flex: 1 1 200px; }
+.admin-target { border-top: 1px dashed rgba(255, 255, 255, 0.15); margin-top: 16px; padding-top: 10px; }
+.admin-target textarea { width: 100%; }
+.admin-cluster {
+  display: flex; flex-wrap: wrap; align-items: center; gap: 6px;
+  border: 1px solid rgba(255, 255, 255, 0.08); border-radius: 6px; padding: 8px; margin: 8px 0;
+}
+.admin-cluster textarea { flex: 1 1 100%; }
+.empty-note { opacity: 0.6; font-size: 12px; padding: 10px 0; }
+.pre { white-space: pre-wrap; overflow-wrap: anywhere; max-height: 60vh; overflow: auto; font-size: 12px; }

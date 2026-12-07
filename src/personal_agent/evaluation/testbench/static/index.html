@@ -7,6 +7,7 @@
   <link rel="stylesheet" href="/static/app.css">
   <link rel="stylesheet" href="/static/chat.css">
   <link rel="stylesheet" href="/static/rsi.css">
+  <link rel="stylesheet" href="/static/admin.css">
 </head>
 <body>
   <header class="topbar">
@@ -26,6 +27,7 @@
       <button class="btn ghost" id="btn-compare">门禁对比</button>
       <button class="btn ghost" id="btn-flow">闭环流程</button>
       <button class="btn ghost" id="btn-conv">用户对话</button>
+      <button class="btn ghost" id="btn-admin" aria-controls="admin-panel" aria-expanded="false">对话审定</button>
       <button class="btn ghost" id="btn-optimizer">Optimizer 迭代</button>
       <button class="btn ghost" id="btn-versions">版本 / 回滚</button>
       <button class="btn ghost" id="btn-state">记忆与健康档案</button>
@@ -132,9 +134,23 @@
       <div class="chat-hint">Enter 发送 · Shift+Enter 换行 · 新问题将取消上一项待确认/补全</div>
     </div>
   </section>
+  <section id="admin-panel" class="admin-panel hidden" aria-labelledby="admin-title">
+    <header class="admin-head-bar">
+      <h2 id="admin-title">用户对话审定</h2>
+      <span class="small muted">真实对话 → Verify → 人工改判 → 迭代目标 → Optimizer → 看 diff 决定</span>
+      <div id="admin-reviews" class="admin-actions"></div>
+      <button id="admin-close" class="icon-btn" type="button" aria-label="关闭审定页">×</button>
+    </header>
+    <div class="admin-cols">
+      <div id="admin-left" class="admin-col"></div>
+      <div id="admin-mid" class="admin-col"></div>
+      <div id="admin-right" class="admin-col"></div>
+    </div>
+  </section>
   <div id="toast" class="toast hidden"></div>
   <script src="/static/app.js"></script>
   <script src="/static/chat.js"></script>
   <script src="/static/rsi.js"></script>
+  <script src="/static/admin.js"></script>
 </body>
 </html>

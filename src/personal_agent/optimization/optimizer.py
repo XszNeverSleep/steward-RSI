@@ -117,6 +117,8 @@ class OptimizerService:
         backend_factory: Callable[[], CodingBackend] | None = TClaudeBackend,
         checks: Callable[[Path], dict] = run_checks,
         user_batch_loader: Callable[[str], dict] | None = None,
+        review_loader: Callable[[str], dict] | None = None,
+        review_replay: Callable[[str, str], list[dict]] | None = None,
         default_dataset: str | None = None,
     ) -> None:
         self.repo = repo
@@ -125,6 +127,9 @@ class OptimizerService:
         self.backend_factory = backend_factory
         self.checks = checks
         self.user_batch_loader = user_batch_loader
+        self.review_loader = review_loader
+        # (review_id, version_id) -> judged rows: the same conversations re-run on one version.
+        self.review_replay = review_replay
         self.default_dataset = default_dataset
         self.root = repo / "artifacts" / "testbench" / "optimizer"
         self.root.mkdir(parents=True, exist_ok=True)
@@ -164,17 +169,51 @@ class OptimizerService:
         return out
 
     # ------------------------------------------------------------------ start
+    def preview(self, body: dict) -> dict:
+        """Exactly what ``start`` would send to tclaude, without creating a task."""
+        task, _spec, clusters, evidence, _scope = self._prepare(body, task_id="t-preview0")
+        return {
+            "summary_title": task["summary_title"], "human_review": task["human_review"],
+            "source": task["source"], "clusters": [
+                {k: c[k] for k in ("cluster_id", "module_label", "dimension", "ability", "count", "severity")}
+                for c in clusters],
+            "spec": task["spec"], "evidence": evidence,
+        }
+
     def start(self, body: dict) -> dict:
         if self.backend_factory is None:
             raise ValueError("Optimizer 不可用：找不到 tclaude（需要已登录的 tclaude，模型固定 HY4）")
-        batch_id = str(body.get("user_batch") or "")
+        task_id = f"t-{secrets.token_hex(4)}"
+        task, spec, clusters, evidence, scope = self._prepare(body, task_id=task_id)
+        with self._lock:
+            if self.running:
+                raise ValueError(f"已有优化任务在执行：{self.running}")
+            self.running = task_id
+            try:
+                self.save(task)
+                threading.Thread(
+                    target=lambda: self._guarded(task, spec, clusters, evidence, scope),
+                    name=f"optimizer-{task_id}", daemon=True,
+                ).start()
+            except Exception:
+                self.running = None
+                raise
+        return {"task_id": task_id}
+
+    def _prepare(self, body: dict, *, task_id: str):
+        """Resolve the summary, pick clusters, and build the task, spec and evidence pack."""
+        # A human-reviewed set of real conversations (admin page): the reviewer already picked the
+        # clusters and goals, and no regression runs, so no dataset is needed.
+        review_id = str(body.get("review_id") or "")
+        batch_id = review_id or str(body.get("user_batch") or "")
         if batch_id:
-            if self.user_batch_loader is None:
-                raise ValueError("用户样本 batch 不可用")
-            round_summary = self.user_batch_loader(batch_id)
+            loader = self.review_loader if review_id else self.user_batch_loader
+            if loader is None:
+                raise ValueError("人工审定不可用" if review_id else "用户样本 batch 不可用")
+            round_summary = loader(batch_id)
             run_id = ""
             dataset = str(body.get("dataset") or self.default_dataset or preferred_dataset(self.repo) or "")
-            if not dataset:
+            if not dataset and not review_id:
                 raise ValueError("没有已审计冻结的数据集，无法做完整训练回归")
             agent = "steward"
         else:
@@ -208,11 +247,13 @@ class OptimizerService:
         parent = str(body.get("parent_version") or self.versions.default_version(
             "experimental" if body.get("from_experimental") else "approved"))
         baseline = self.versions.version(parent)["commit"]
-        task_id = f"t-{secrets.token_hex(4)}"
         scope = yaml.safe_load((self.repo / "configs" / "optimization_scope.yaml").read_text(encoding="utf-8"))
-        source_ref = run_id or f"user:{batch_id}"
+        source_ref = run_id or (f"review:{review_id}" if review_id else f"user:{batch_id}")
         spec = spec_from_clusters(clusters, run_id=source_ref, scope_config=scope,
                                   baseline_version=baseline, task_id=task_id)
+        if review_id and round_summary.get("problem_statement"):
+            # The reviewer's own wording wins over the generated one-liner.
+            spec = spec.model_copy(update={"problem_statement": str(round_summary["problem_statement"])[:2000]})
         task = {
             "task_id": task_id,
             "state": "queued",
@@ -220,17 +261,22 @@ class OptimizerService:
             "created_at": now_iso(),
             "source_run": run_id,
             "user_batch": batch_id or None,
+            "review_id": review_id or None,
+            # Human review verifies by reading the diff, not by running regressions.
+            "human_review": bool(review_id),
             "source": round_summary.get("source"),
             "dataset": dataset,
             "agent": agent,
             "parent_version": parent,
-            "summary_title": f"全轮优化 · {len(clusters)} 个问题簇" if full_plan else
+            "summary_title": f"人工审定 · {len(clusters)} 个问题簇" if review_id else
+                             f"全轮优化 · {len(clusters)} 个问题簇" if full_plan else
                              clusters[0]["module_label"] + " / " + clusters[0]["dimension"],
             "clusters": [c["cluster_id"] for c in clusters],
             "target_cases": [] if batch_id or full_plan else sorted({cid for c in clusters for cid in c["failed_case_ids"]}),
             "source_config": {} if batch_id else manifest["config"],
             "spec": spec.model_dump(),
-            "full_regression": full_plan or bool(body.get("full_regression", True)) or bool(batch_id),
+            "full_regression": False if review_id else (
+                full_plan or bool(body.get("full_regression", True)) or bool(batch_id)),
             "full_plan": full_plan,
             "plan": [
                 {k: c[k] for k in ("cluster_id", "module_label", "dimension", "ability", "batch_ids")}
@@ -242,20 +288,10 @@ class OptimizerService:
             "log": [],
         }
         evidence = evidence_pack(clusters, round_summary)
-        with self._lock:
-            if self.running:
-                raise ValueError(f"已有优化任务在执行：{self.running}")
-            self.running = task_id
-            try:
-                self.save(task)
-                threading.Thread(
-                    target=lambda: self._guarded(task, spec, clusters, evidence, scope),
-                    name=f"optimizer-{task_id}", daemon=True,
-                ).start()
-            except Exception:
-                self.running = None
-                raise
-        return {"task_id": task_id}
+        if review_id and body.get("feedback"):
+            # A rejected candidate retried with the reviewer's own words.
+            evidence["reviewer_feedback"] = str(body["feedback"])[:4000]
+        return task, spec, clusters, evidence, scope
 
     def _guarded(self, task, spec, clusters, evidence, scope) -> None:
         try:
@@ -454,7 +490,29 @@ class OptimizerService:
         evaluation: dict = {"tests": tests}
         targeted = None
         cand_full = base_full = None
-        if tests and all(t.get("ok") for t in tests.values()):
+        replay = None
+        if task.get("human_review"):
+            # No dataset regression here. The baseline is the reviewed conversations themselves,
+            # replayed on the parent and on the candidate so fixed / regressed can be compared.
+            if tests and all(t.get("ok") for t in tests.values()) and self.review_replay is not None:
+                self._stage(task, "targeted", "在父版本与候选版本上重放本次审定的对话，建立对比基线")
+                try:
+                    base_replay = self.review_replay(task["review_id"], task["parent_version"])
+                    cand_replay = self.review_replay(task["review_id"], version_id)
+                    replay = candidate_gate.targeted_result(base_replay, cand_replay)
+                    replay.update(planned=len(base_replay), parent_version=task["parent_version"],
+                                  candidate_version=version_id,
+                                  baseline_rows=base_replay, candidate_rows=cand_replay)
+                except Exception as exc:  # noqa: BLE001 - a failed replay must not lose the candidate
+                    replay = {"error": f"{type(exc).__name__}: {str(exc)[:200]}"}
+                evaluation["replay"] = replay
+                task["replay"] = replay
+                self.save(task)
+            else:
+                task["log"].append({"at": now_iso(), "stage": "tests",
+                                    "message": "人工审定模式：自动测试未通过或无重放通道，未建立对比基线"})
+                self.save(task)
+        if tests and all(t.get("ok") for t in tests.values()) and not task.get("human_review"):
             proceed = True
             if task["target_cases"]:
                 self._stage(task, "targeted", "用同样样本验证父版能复现、候选能修复")
@@ -496,6 +554,7 @@ class OptimizerService:
         gate = candidate_gate.evaluate(
             guard=guard.as_dict(), tests=tests, baseline_rows=base_rows, candidate_rows=cand_rows,
             candidate_summary=cand_summary, config=candidate_gate.load_gate_config(self.repo),
+            human_review=bool(task.get("human_review")),
         )
         changes = file_changes(diff)
         report = {

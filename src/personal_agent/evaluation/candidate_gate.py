@@ -6,6 +6,10 @@
 * ``release_ok`` (§18.3): experimental_ok + every current training revision passes + the full
   acceptance (352) run was actually executed and passes. Acceptance only yields pass/fail
   counts here; its evidence is never handed to the Optimizer.
+
+With ``human_review`` the candidate came from the admin review page: a person picked the
+conversations, wrote the goal and reads the diff, and no samples were re-run. Only the guard
+and the automated tests gate the experimental update there; ``release_ok`` stays False.
 """
 
 from __future__ import annotations
@@ -63,6 +67,7 @@ def evaluate(
     candidate_summary: dict,
     acceptance_summary: dict | None = None,
     config: dict | None = None,
+    human_review: bool = False,
 ) -> dict:
     config = config or {}
     quality = config.get("quality_gates") or {}
@@ -73,6 +78,40 @@ def evaluate(
         checks.append({"gate": name, "passed": bool(passed), "detail": detail, "level": level,
                        "cases": (cases or [])[:50]})
 
+    if human_review:
+        # A reviewer judges the diff itself. The baseline is the reviewed conversations replayed
+        # on the parent and the candidate; the full training suite is never run here.
+        check("实际 diff 合规（范围/密钥/模型参数）", not guard.get("blocked"),
+              "；".join((guard.get("scope") or []) + (guard.get("hard") or []))[:400] or "无违规")
+        check("受保护符号/存储改动已标注审核", True,
+              "；".join(guard.get("review") or [])[:400] or "无", level="info")
+        failed_tests = [name for name, result in (tests or {}).items() if not result.get("ok")]
+        check("自动测试通过（unit / regression / integration / import-linter）",
+              bool(tests) and not failed_tests, "失败：" + "、".join(failed_tests) if failed_tests else "全部通过")
+        replayed = targeted_result(baseline_rows, candidate_rows) if baseline_rows and candidate_rows else None
+        if replayed is None:
+            check("审定的对话已在新旧版本各重放一遍", False,
+                  "没有重放基线；只凭人看 diff 决定，不更新实验版")
+        else:
+            check("审定的对话已在新旧版本各重放一遍", replayed["cases"] > 0, f"可逐条对照 {replayed['cases']} 条")
+            check("候选没有把原本通过的对话改坏", not replayed["regressed"],
+                  "；".join(replayed["regressed"][:8]) or "无退化", cases=replayed["regressed"])
+            check("重放对比（修复 / 退化 / 仍失败）", True,
+                  f"修复 {len(replayed['fixed'])} 条，退化 {len(replayed['regressed'])} 条，"
+                  f"仍失败 {len(replayed['still_failing'])} 条", level="info")
+        check("完整训练集全部通过（含追问通过）", False,
+              "人工审定模式不做完整训练回归", level="release")
+        check("独立验收（352）已执行", False, "尚未运行；仅在提名正式发布时运行", level="release")
+        return {
+            "checks": checks,
+            "experimental_ok": all(c["passed"] for c in checks if c["level"] == "experimental"),
+            "release_ok": False,
+            "baseline_rate": None,
+            "candidate_rate": None,
+            "shared_cases": replayed["cases"] if replayed else 0,
+            "human_review": True,
+            "replay": replayed,
+        }
     check("实际 diff 合规（范围/密钥/模型参数）", not guard.get("blocked"),
           "；".join((guard.get("scope") or []) + (guard.get("hard") or []))[:400] or "无违规")
     check("受保护符号/存储改动已标注审核", True,
