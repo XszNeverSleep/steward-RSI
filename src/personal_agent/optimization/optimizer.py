@@ -540,6 +540,10 @@ class OptimizerService:
             base_rows = self.manager.get_run(base_full)["rows"]
         elif targeted:
             base_rows = self.manager.get_run(targeted["baseline_run"])["rows"]
+        elif replay and not replay.get("error"):
+            # Human review compares the replayed conversations, not a dataset run.
+            base_rows = replay.get("baseline_rows") or []
+            cand_rows = replay.get("candidate_rows") or []
         else:
             base_rows = []
         cand_summary = self.manager.get_run(cand_full)["summary"] if cand_full else {"planned": 0, "done": 0}

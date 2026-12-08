@@ -465,3 +465,52 @@ def test_full_plan_covers_every_cluster_in_one_task(repo, monkeypatch):
     diff = versions.diff(task["candidate_version"])
     assert "+X = 3" in diff and "+Y = 3" in diff
     assert task["gate"]["experimental_ok"]
+
+
+def test_human_review_compares_the_replayed_conversations(repo, monkeypatch):
+    rel = "src/personal_agent/agents/health/a.py"
+    (repo / "configs" / "optimization_scope.yaml").write_text(yaml.safe_dump(SCOPE), encoding="utf-8")
+    versions = VersionCenter(repo)
+    versions.ensure_baseline()
+
+    def review_loader(review_id):
+        from personal_agent.verification.summary import summarize_batch
+
+        record = {
+            "case": {"case_id": "q-1", "family_id": "q-1", "ability": "H2", "case_type": "用户问题",
+                     "user_input": "我这个月结余多少", "goal_text": "我这个月结余多少", "split": "user"},
+            "outcome": {"status": "success", "reply": "结余 1000 元", "sub_function": "H2"},
+            "verification": {"verdict": "fail", "primary_attribution": "health",
+                             "dimensions": {"content": "fail"},
+                             "checks": [{"dimension": "content", "item": "完成了用户的目标",
+                                         "method": "judge", "passed": False, "detail": "算错了"}]},
+        }
+        summary = summarize_batch([record], batch_id=review_id, source="user")
+        summary.update(complete=True, low_sample=False, optimizer_visible=True,
+                       problem_statement="结余算错", narrative={"issues": []})
+        return summary
+
+    replayed_on = []
+
+    def review_replay(review_id, version_id):
+        replayed_on.append(version_id)
+        return [{"case_id": "q-1", "ability": "H2", "verdict": "fail" if version_id == "v0" else "pass",
+                 "dimensions": {}}]
+
+    def act(cwd, data):
+        (cwd / rel).write_text("X = 3\n", encoding="utf-8")
+        return tclaude_result({"hypothesis": "按用户补充计算", "claimed_edits": [{"path": rel}]})
+
+    service = OptimizerService(repo, None, versions, backend_factory=lambda: TClaudeBackend(runner=FakeTClaude(act)),
+                               review_loader=review_loader, review_replay=review_replay,
+                               checks=lambda root: {"unit": {"ok": True}})
+    task_id = service.start({"review_id": "r-test"})["task_id"]
+    deadline = time.monotonic() + 30
+    while service.running and time.monotonic() < deadline:
+        time.sleep(0.02)
+    task = service.get(task_id)
+    assert task["state"] == "evaluated", task.get("error")
+    assert replayed_on == ["v0", task["candidate_version"]]
+    assert task["replay"]["fixed"] == ["q-1"]
+    assert task["gate"]["replay"]["fixed"] == ["q-1"], "门禁要拿到重放的对比行，而不是判成没有基线"
+    assert task["gate"]["experimental_ok"] and not task["gate"]["release_ok"]
