@@ -151,6 +151,7 @@ input, select, textarea { font: inherit; }
 .replay-row:last-child { border-bottom: none; }
 .replay-row .mono { overflow-wrap: anywhere; }
 .replay-verdict { display: flex; gap: 4px; align-items: center; white-space: nowrap; }
+.replay-reason { margin: 0 0 8px 0; padding: 2px 0 2px 10px; border-left: 2px solid #eef0f3; }
 
 .filters { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; margin-bottom: 10px; }
 .filters input, .dropdown-trigger { border: 1px solid var(--line); border-radius: 8px; padding: 6px 10px; background: #fff; }

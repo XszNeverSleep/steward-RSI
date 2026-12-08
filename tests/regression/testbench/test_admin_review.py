@@ -14,6 +14,7 @@ from personal_agent.cli.console.session import ConsoleRuntime, Turn
 from personal_agent.cli.conversation_log import ConversationLog
 from personal_agent.contracts.agent import AgentResult, AgentStatus
 from personal_agent.evaluation import candidate_gate
+from personal_agent.evaluation.testbench.adapters import AgentOutcome
 from personal_agent.evaluation.testbench.admin_review import AdminReview
 from personal_agent.optimization.optimizer import OptimizerService
 from personal_agent.optimization.spec_builder import evidence_pack
@@ -401,3 +402,27 @@ def test_diagnosis_started_before_an_edit_cannot_overwrite_it(tmp_path, monkeypa
         time.sleep(0.02)
     assert admin.get(review_id)["diagnosis"]["state"] == "stale"
     assert admin.readable(review_id)["units"][0]["human"]["note"] == "新备注"
+
+
+def test_replay_rows_keep_the_judge_reasons(tmp_path, monkeypatch):
+    log = _log(tmp_path, monkeypatch)
+    _turn(_runtime(log), text="帮我看看这份化验单")
+
+    class Adapter:
+        async def chat_turn(self, session_id, recorder, *, text="", answers=None):
+            return AgentOutcome(status="success", explanation="已为你解读报告。", sub_function="K1")
+
+        async def chat_close(self, session_id):
+            return None
+
+    admin = AdminReview(tmp_path, log, lambda: (FakeJudge(), {}), lambda _v: Adapter())
+    unit_id = log.units()[0]["unit_id"]
+    review_id = admin.create([unit_id])["review_id"]
+    for _ in range(100):
+        if admin.get(review_id)["state"] != "judging":
+            break
+        time.sleep(0.05)
+    rows = admin.replay(review_id, "v0")
+    assert rows[0]["question"].startswith("帮我看看")
+    assert rows[0]["checks"] and rows[0]["checks"][0]["item"], "重放行要带上 judge 的逐项检查"
+    assert "cause" in rows[0]

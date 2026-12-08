@@ -561,11 +561,20 @@ const RSI = (() => {
       el("div", { class: "small muted" },
         `同一批审定的对话在父版本 ${replay.parent_version || "?"} 与候选 ${replay.candidate_version || "?"} 上各跑一遍：` +
         `修复 ${(replay.fixed || []).length} 条，退化 ${(replay.regressed || []).length} 条，仍失败 ${(replay.still_failing || []).length} 条`),
-      ...ids.map((id) => el("div", { class: "replay-row" },
-        el("span", { class: "mono" }, id),
-        el("span", {}, (base[id]?.question || cand[id]?.question || "").slice(0, 60) || "—"),
-        el("span", { class: "replay-verdict" }, mark(base[id]), el("span", { class: "muted" }, " → "), mark(cand[id])),
-        el("span", { class: "small muted" }, (cand[id]?.explanation || "").slice(0, 90)))));
+      ...ids.map((id) => {
+        const row = cand[id] || base[id] || {};
+        const failed = (row.checks || []).filter((c) => c.passed === false);
+        return [
+          el("div", { class: "replay-row" },
+            el("span", { class: "mono" }, id),
+            el("span", {}, (base[id]?.question || row.question || "").slice(0, 60) || "—"),
+            el("span", { class: "replay-verdict" }, mark(base[id]), el("span", { class: "muted" }, " → "), mark(cand[id])),
+            el("span", { class: "small muted" }, (row.explanation || "").slice(0, 90))),
+          (row.cause || failed.length) ? el("div", { class: "replay-reason" },
+            row.cause ? el("div", { class: "small" }, `判分原因：${row.cause}`) : null,
+            ...failed.map((c) => el("div", { class: "small muted" }, `· ${c.item}：${c.detail}`))) : null,
+        ];
+      }).flat());
   }
 
   async function openDecision(candidateId) {
