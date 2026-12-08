@@ -7,7 +7,9 @@ the two handoff conventions documented in each agent's README.
 from __future__ import annotations
 
 import copy
+import re
 from dataclasses import dataclass, field
+from unicodedata import normalize
 from typing import Any
 
 from personal_agent.agents.steward.models import (
@@ -123,6 +125,51 @@ def normalize_answers(pending: PendingAsk, answers: dict[str, Any]) -> dict[str,
         key = str(field_name).rsplit(".", 1)[-1]
         normalized[qid] = _coerce_number(value) if key in HEALTH_NUMERIC_FIELDS else value
     return normalized
+
+
+_PROFILE_FIELDS = {"身高": "height_cm", "体重": "weight_kg"}
+_PROFILE_REQUEST = re.compile(
+    r"(?:请\s*)?(?:帮我\s*)?(?:记住|记下|记录|保存|更新)\s*(?:一下\s*)?(?:我(?:的)?\s*)?"
+    r"(身高|体重)(?:\s*(?:[、,，]|和|与|及|以及)?\s*(身高|体重))?[\s。.!！]*"
+)
+_BODY_VALUE = r"(?:\d{1,3}(?:\.\d+)?)"
+_BODY_ENTRY = re.compile(
+    rf"(?:(身高)\s*(?:为|是|[:：])?\s*({_BODY_VALUE})\s*(厘米|cm|米|m)?"
+    rf"|(体重)\s*(?:为|是|[:：])?\s*({_BODY_VALUE})\s*(公斤|千克|kg|斤)?)",
+    re.IGNORECASE,
+)
+_BODY_SEPARATOR = re.compile(r"[\s,，、;；。.!！]*(?:(?:和|与|以及)\s*)?")
+
+
+def profile_capture_fields(text: str) -> list[str]:
+    match = _PROFILE_REQUEST.fullmatch(text.strip())
+    return list(dict.fromkeys(_PROFILE_FIELDS[label] for label in match.groups() if label)) if match else []
+
+
+def profile_capture_answer(pendings: list[PendingAsk], text: str) -> tuple[PendingAsk, dict[str, Any]] | None:
+    drafts = [p for p in pendings if p.agent_id == HEALTH and p.kind == "fields" and p.token
+              and any(f in {"patch.height_cm", "patch.weight_kg"} for f in p.question_fields.values())]
+    if len(drafts) != 1:
+        return None
+    pending = drafts[0]
+    fields = {field: qid for qid, field in pending.question_fields.items()}
+    text = normalize("NFKC", text).strip()
+    values: dict[str, float] = {}
+    cursor = 0
+    for match in _BODY_ENTRY.finditer(text):
+        if not _BODY_SEPARATOR.fullmatch(text[cursor:match.start()]):
+            return None
+        label, number, unit = match.groups()[:3] if match[1] else match.groups()[3:]
+        field = f"patch.{_PROFILE_FIELDS[label]}"
+        if field in values:
+            return None
+        scale = 100 if unit and unit.lower() in {"m", "米"} else 0.5 if unit == "斤" else 1
+        values[field] = float(number) * scale
+        cursor = match.end()
+    if not re.fullmatch(r"[\s。.!！]*", text[cursor:]):
+        return None
+    answers = {fields[field]: value for field, value in values.items() if field in fields}
+    return (pending, answers) if answers else None
 
 
 def _show(value: Any) -> str:

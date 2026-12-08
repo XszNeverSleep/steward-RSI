@@ -192,6 +192,24 @@ async def turn(steward: StewardAgent, ctx: ExecutionContext) -> AgentResult:
 # -- routing -------------------------------------------------------------
 
 
+async def test_explicit_bmi_switch_does_not_complete_pending_profile(tmp_path):
+    model = FakeModel(routes=[plan(step("s1", "health", "按身高 172cm、体重 60kg 计算 BMI"))])
+    health = FakeAgent("health", [
+        needs_input([], missing=["patch.height_cm", "patch.weight_kg"]),
+        product(explanation="BMI 为 20.3。"),
+    ])
+    _, steward = build(tmp_path, model, health=health)
+    first = await turn(steward, make_ctx("记住我的身高体重", model))
+    result = await turn(steward, make_ctx(
+        "身高172cm，体重60公斤，先算 BMI", model,
+        constraints={"steward_session": first.structured_output["session"]},
+    ))
+    assert result.structured_output["explanation"] == "BMI 为 20.3。"
+    assert health.requests[0].capability_id == "health.manage_profile"
+    assert health.requests[1].capability_id is None and not health.requests[1].clarification_answers
+    assert "待记录到健康档案" in model.requests[0].messages[0].content
+
+
 async def test_routes_financial_task(tmp_path):
     model = FakeModel(routes=[plan(step("s1", "financial", "算一下我的储蓄率"))])
     financial = FakeAgent("financial", [product(explanation="储蓄率 40%。")])

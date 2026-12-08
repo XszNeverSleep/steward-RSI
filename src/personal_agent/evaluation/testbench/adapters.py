@@ -91,7 +91,9 @@ class AgentAdapter(Protocol):
 
 
 class MemoryHealthStore:
-    """Ephemeral per-case RecordStore; nothing touches the user's real encrypted store."""
+    """Ephemeral RecordStore; nothing touches the user's real encrypted store."""
+
+    is_ephemeral = True
 
     def __init__(self):
         self.profile: dict[str, Any] = {}

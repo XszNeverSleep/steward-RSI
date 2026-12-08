@@ -16,8 +16,8 @@ from contextlib import ExitStack
 from http import HTTPStatus
 from time import monotonic
 
+from personal_agent.cli.console.server import MAX_REQUEST_BYTES, ConsoleApp, Handler
 from personal_agent.cli.console.server import STATIC_DIR as CONSOLE_STATIC
-from personal_agent.cli.console.server import ConsoleApp, Handler
 from personal_agent.cli.console.session import ConsoleRuntime
 from personal_agent.cli.lan_security import (
     PASSWORD_ENV,
@@ -141,8 +141,10 @@ def console_handler(runtime_factory=isolated_runtime):
     lock = threading.Lock()
     turns: dict[str, int] = {}
     total_turns = 0
+    uploads = threading.BoundedSemaphore(2)
 
     class Console(LanRequest, Handler):
+        chat_body_limit = MAX_REQUEST_BYTES
         visitor: str = ""
         issue_cookie = False
         clear_cookie = False
@@ -211,7 +213,14 @@ def console_handler(runtime_factory=isolated_runtime):
                     turns.pop(self.visitor, None)
                     self.clear_cookie = True
                 return self._send_json(HTTPStatus.OK, {"ok": True})
-            return super().do_POST()
+            if self.path != "/api/chat":
+                return super().do_POST()
+            if not uploads.acquire(blocking=False):
+                return self._send_json(HTTPStatus.TOO_MANY_REQUESTS, {"error": "上传繁忙，请稍后再试"})
+            try:
+                return super().do_POST()
+            finally:
+                uploads.release()
 
         def _start(self, turn):
             nonlocal total_turns

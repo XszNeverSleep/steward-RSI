@@ -211,7 +211,7 @@ class Handler(BaseHTTPRequestHandler):
         path = urlparse(self.path).path
         try:
             payload = self._read_json()
-        except (TypeError, ValueError, json.JSONDecodeError) as exc:
+        except (TypeError, ValueError, RecursionError) as exc:
             return self._send_json(HTTPStatus.BAD_REQUEST, {"error": str(exc)})
         session_id = str(payload.get("session_id") or "").strip()
         if not session_id:
@@ -248,17 +248,26 @@ class Handler(BaseHTTPRequestHandler):
 
     def _read_images(self, items: Any) -> tuple[tuple[str, bytes], ...]:
         """Decode the pictures a chat turn carries: base64 data under a per-image size cap."""
-        if not items:
+        if items is None:
             return ()
-        if not isinstance(items, list) or len(items) > MAX_IMAGES_PER_TURN:
+        if not isinstance(items, list):
+            raise ValueError("images 必须是数组")
+        if len(items) > MAX_IMAGES_PER_TURN:
             raise ValueError(f"一次最多上传 {MAX_IMAGES_PER_TURN} 张图片")
         images: list[tuple[str, bytes]] = []
         for item in items:
-            mime = str((item or {}).get("mime") or "")
-            if mime not in IMAGE_MIME_TYPES:
+            if not isinstance(item, dict):
+                raise ValueError("图片信息必须是 JSON 对象")
+            mime = item.get("mime")
+            if not isinstance(mime, str) or mime not in IMAGE_MIME_TYPES:
                 raise ValueError("图片格式只支持 PNG、JPEG、WebP")
+            encoded = item.get("data_base64")
+            if not isinstance(encoded, str):
+                raise ValueError("图片数据必须是 Base64 字符串")
+            if len(encoded) > 4 * ((MAX_IMAGE_BYTES + 2) // 3):
+                raise ValueError("单张图片不能超过 8MB")
             try:
-                data = base64.b64decode(str((item or {}).get("data_base64") or ""), validate=True)
+                data = base64.b64decode(encoded, validate=True)
             except (binascii.Error, ValueError) as exc:
                 raise ValueError("图片数据无法解析") from exc
             if not data:

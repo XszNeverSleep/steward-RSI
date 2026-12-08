@@ -239,6 +239,8 @@ class OptimizerService:
                     or manifest.get("unsupported_skipped", 0)):
                 raise ValueError("全轮优化需要未筛选、完整执行的训练集；不能使用抽样或定向回归结果")
             clusters = full_training_clusters(round_summary)
+        elif review_id:
+            clusters = select_clusters(round_summary, max_clusters=len(round_summary["clusters"]) or 1)
         else:
             clusters = select_clusters(round_summary, max_clusters=int(body.get("max_clusters", 1)),
                                        wanted=body.get("clusters"))

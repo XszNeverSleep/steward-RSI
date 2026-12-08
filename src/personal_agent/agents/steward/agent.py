@@ -48,8 +48,10 @@ from personal_agent.contracts.agent import (
 )
 from personal_agent.contracts.capability import CapabilitySpec, StageSpec
 from personal_agent.contracts.errors import ErrorCode, Issue
+from personal_agent.contracts.media import MediaPart, TextPart
 from personal_agent.contracts.trace import EventType
 from personal_agent.runtime.context.execution_context import ExecutionContext
+from personal_agent.runtime.media.errors import MediaAccessDenied
 from personal_agent.runtime.models.client import Message, ModelRequest
 from personal_agent.runtime.storage.encrypted import StoreError
 
@@ -134,10 +136,23 @@ class StewardAgent:
             return await self._resume(ctx, session, pendings, answers, store, doc)
 
         goal = _goal_text(request)
-        if not goal.strip():
+        message = self._user_message(ctx, goal)
+        if not goal.strip() and isinstance(message.content, str):
             return self._failure(ctx, session, "没有收到内容。")
 
-        decision, usage = await self._route(ctx, goal, session, doc)
+        text = request.goal.strip() or goal.strip()
+        capture = adapters.profile_capture_answer(session.pending, text) if isinstance(message.content, str) else None
+        if capture:
+            pending, answers = capture
+            ctx.tracer.emit(EventType.INTENT_PARSED, {"intent": "answer", "steps": []}, agent_id=self.agent_id)
+            return await self._resume(ctx, session, [pending], answers, store, doc)
+
+        fields = adapters.profile_capture_fields(text) if isinstance(message.content, str) else []
+        if fields:
+            decision = RouteDecision(intent="task", steps=[PlanStep(id="s1", domain=adapters.HEALTH, goal=text)])
+            usage = Usage()
+        else:
+            decision, usage = await self._route(ctx, goal, session, doc, message=message)
         ctx.tracer.emit(
             EventType.INTENT_PARSED,
             {"intent": decision.intent, "steps": [s.domain for s in decision.steps]},
@@ -160,7 +175,7 @@ class StewardAgent:
                 )
             return self._reply(ctx, session, "我没对上这是哪一道题的答案，可以再说一次吗？", store)
         if decision.intent == "chitchat":
-            text, chat_usage = await self._chat(ctx, goal)
+            text, chat_usage = await self._chat(ctx, message)
             return self._reply(ctx, session, text, store, usage=_merge_usage(usage, chat_usage))
         if decision.intent == "out_of_scope":
             return self._reply(ctx, session, OUT_OF_SCOPE_TEXT, store, status="fail")
@@ -408,6 +423,7 @@ class StewardAgent:
     ) -> StepOutcome:
         agent = self.registry.get(step.domain)
         constraints: dict[str, Any] = {}
+        capability_id = None
         passed = self._passed_text(step, prior, consent)
         if step.domain == adapters.FINANCIAL:
             handoff = adapters.build_handoff(
@@ -422,6 +438,11 @@ class StewardAgent:
             if passed:
                 goal = "\n".join([goal, *[f"[上文：{line}]" for line in passed]])
         else:
+            raw_text = ctx.request.goal.strip() or _goal_text(ctx.request).strip()
+            fields = adapters.profile_capture_fields(raw_text) if not answers and not ctx.request.media_scope else []
+            if fields and step.goal == raw_text:
+                capability_id = "health.manage_profile"
+                constraints["arguments"] = {"operation": "update", "requested_fields": fields}
             goal = goal or adapters.health_goal(
                 step, session.messages, passed, _health_facts(doc), user_text=_goal_text(ctx.request)
             )
@@ -431,6 +452,7 @@ class StewardAgent:
             trace_id=ctx.request.trace_id,
             parent_task_id=ctx.request.task_id,
             invocation_id=uuid.uuid4().hex,
+            capability_id=capability_id,
             goal=goal,
             inputs=ctx.request.inputs,
             constraints=constraints,
@@ -660,8 +682,23 @@ class StewardAgent:
 
     # -- model calls -----------------------------------------------------
 
+    def _user_message(self, ctx: ExecutionContext, goal: str) -> Message:
+        images: list[MediaPart] = []
+        for part in ctx.request.inputs:
+            if not isinstance(part, MediaPart) or part.media.media_id not in ctx.request.media_scope:
+                continue
+            try:
+                ctx.media.open(part.media.media_id, agent_id=self.agent_id)
+            except MediaAccessDenied:
+                continue
+            images.append(part)
+        if not images:
+            return Message(role="user", content=goal)
+        text = goal if goal.strip() else "我上传了图片，请简要描述图中内容。"
+        return Message(role="user", content=[TextPart(kind="text", text=text), *images])
+
     async def _route(
-        self, ctx: ExecutionContext, goal: str, session: SessionState, doc: MemoryDoc,
+        self, ctx: ExecutionContext, goal: str, session: SessionState, doc: MemoryDoc, *, message: Message,
     ) -> tuple[RouteDecision, Usage]:
         prompt = _render(
             "route.md",
@@ -676,7 +713,7 @@ class StewardAgent:
             response = await ctx.models.complete(
                 ModelRequest(
                     role="steward",
-                    messages=[Message(role="system", content=prompt), Message(role="user", content=goal)],
+                    messages=[Message(role="system", content=prompt), message],
                     response_format={"type": "json_object"},
                     params=dict(NO_REASONING),
                 )
@@ -685,29 +722,31 @@ class StewardAgent:
             decision = RouteDecision.model_validate(json.loads(_strip_fence(response.content or "")))
         except (ValueError, ValidationError, TypeError):
             ctx.tracer.emit("route_fallback", {}, agent_id=self.agent_id)
-            decision = RouteDecision(
-                intent="task", steps=[PlanStep(id="s1", domain=adapters.FINANCIAL, goal=goal)]
-            )
+            decision = (RouteDecision(intent="chitchat") if not isinstance(message.content, str) else
+                        RouteDecision(intent="task", steps=[PlanStep(id="s1", domain=adapters.FINANCIAL, goal=goal)]))
         return decision, response.usage
 
-    async def _chat(self, ctx: ExecutionContext, goal: str) -> tuple[str, Usage]:
-        """Casual chat and simple creative requests are answered by the Steward itself."""
+    async def _chat(self, ctx: ExecutionContext, message: Message) -> tuple[str, Usage]:
+        """Handle casual conversation and direct image questions without delegation."""
         prompt = _render("chat.md")
         try:
             response = await ctx.models.complete(
                 ModelRequest(
                     role="steward",
-                    messages=[Message(role="system", content=prompt), Message(role="user", content=goal)],
+                    messages=[Message(role="system", content=prompt), message],
                     params=dict(NO_REASONING),
                 )
             )
-        except Exception as exc:  # noqa: BLE001 - a failed chat must not break the turn
+        except Exception as exc:  # noqa: BLE001 - keep the existing fallback for text chat
+            if not isinstance(message.content, str):
+                raise
             ctx.tracer.emit(
                 "chat_fallback", {"error": f"{type(exc).__name__}: {exc}"[:200]}, agent_id=self.agent_id
             )
             return self._capability_intro(), Usage()
         text = (response.content or "").strip()
-        return (text or self._capability_intro()), response.usage
+        fallback = self._capability_intro() if isinstance(message.content, str) else "模型未返回图片解读，请重试。"
+        return (text or fallback), response.usage
 
     async def _coordinate(
         self, ctx: ExecutionContext, sections: list[dict[str, Any]],
@@ -1002,7 +1041,8 @@ def _pending_text(session: SessionState) -> str:
         for qid, field in pending.question_fields.items():
             label = pending.question_labels.get(qid) or field or qid
             kind = pending.question_kinds.get(qid, "text")
-            parts.append(f"{qid}（{label}，{kind}）")
+            purpose = "，待记录到健康档案" if pending.agent_id == adapters.HEALTH and field.startswith("patch.") else ""
+            parts.append(f"{qid}（{label}，{kind}{purpose}）")
         lines.append(f"- [{pending.agent_id}] 问题 id：" + ("、".join(parts) or "confirm"))
     return "\n".join(lines)
 

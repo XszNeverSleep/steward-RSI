@@ -1,5 +1,5 @@
 .admin-panel {
-  position: fixed; inset: 0; z-index: 40; display: grid; grid-template-rows: auto 1fr;
+  position: fixed; inset: 0; z-index: 25; display: grid; grid-template-rows: auto 1fr;
   background: var(--bg);
 }
 .admin-panel.hidden { display: none; }
@@ -90,3 +90,14 @@
 .pre { white-space: pre-wrap; overflow-wrap: anywhere; max-height: 60vh; overflow: auto;
   font-family: var(--mono); font-size: 12px; background: #f8f9fb; border: 1px solid var(--line);
   border-radius: 8px; padding: 10px; }
+body:has(.admin-panel:not(.hidden)) .modal { z-index: 100; }
+body:has(.admin-panel:not(.hidden)) .dropdown-list { z-index: 110; }
+body:has(.admin-panel:not(.hidden)) .toast { z-index: 120; }
+.admin-review-tab { display: inline-flex; gap: 2px; align-items: center; }
+.admin-head-bar #admin-reviews { max-width: 40vw; overflow: auto; flex-wrap: nowrap; }
+.admin-review-tab button { white-space: nowrap; }
+.admin-flow { display: flex; flex-wrap: wrap; gap: 8px; margin: 12px 0; }
+.admin-flow-step { padding: 7px 10px; border-radius: 8px; background: #f3f4f6; font-size: 12px; }
+.admin-flow-step.active { background: var(--brand-soft); color: var(--brand); font-weight: 600; }
+.admin-diagnosis { padding: 12px; border: 1px solid var(--line); border-radius: 9px; margin: 10px 0; }
+.admin-diagnosis p { white-space: pre-wrap; overflow-wrap: anywhere; }

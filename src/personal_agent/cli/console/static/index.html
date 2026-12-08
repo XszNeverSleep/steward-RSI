@@ -290,8 +290,8 @@
       <div class="hintline">Enter 发送 · Shift+Enter 换行 · 可直接用自然语言补充数字（如“月收入 2 万”）</div>
       <section id="accountOptions" aria-label="会话授权" hidden>
         <div class="account-options-row">
-          <label class="account-option"><input id="savedContext" type="checkbox" aria-describedby="contextDescription" disabled>本会话使用已保存的档案和记忆</label>
-          <label class="account-option"><input id="evaluateTask" type="checkbox" aria-describedby="evaluationDescription" disabled>允许采集本次任务的评测信息</label>
+          <label class="account-option"><input id="savedContext" type="checkbox" aria-describedby="contextDescription" checked disabled>本会话使用已保存的档案和记忆</label>
+          <label class="account-option"><input id="evaluateTask" type="checkbox" aria-describedby="evaluationDescription" checked disabled>允许采集本次任务的评测信息</label>
           <button class="small" id="submitReview" type="button" disabled>提交当前任务评测</button>
         </div>
         <div class="account-description" id="contextDescription">首次发送后锁定档案与记忆的使用选择；如需切换，请新建会话。</div>
@@ -618,12 +618,14 @@ async function post(path, body) {
   try {
     const resp = await fetch(path, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
     if (accountMode && resp.status === 401) { location.replace("/"); return; }
-    const data = await resp.json();
+    const isJSON = /^(application\/json)(\s*;|\s*$)/i.test(resp.headers.get("Content-Type") || "");
+    const data = isJSON ? await resp.json().catch(() => null) : null;
     if (!resp.ok) {
-      addMeta("出错了：" + (data.error || resp.status));
-      if (accountMode) await refreshAccount();
-      setBusy(false);
-      return;
+      const hint = resp.status === 413 ? "上传内容过大，请缩小图片或减少张数" : "请稍后重试";
+      throw new Error(`${data?.error || hint}（HTTP ${resp.status}）`);
+    }
+    if (typeof data?.request_id !== "string" || !data.request_id) {
+      throw new Error(`聊天接口未返回有效的请求编号（HTTP ${resp.status}），请检查访问地址或登录状态`);
     }
     if (accountMode) {
       setContextChoice(body.use_saved_context);
@@ -1051,7 +1053,8 @@ async function loadReviews() {
 function initAccountControls() {
   $("accountActions").hidden = $("accountOptions").hidden = false;
   $("accountName").textContent = "正在读取…";
-  $("savedContext").checked = $("evaluateTask").checked = false;
+  $("savedContext").checked = $("savedContext").defaultChecked;
+  $("evaluateTask").checked = $("evaluateTask").defaultChecked;
   updateAccountControls();
 
   const status = $("accountStatus");
@@ -1078,7 +1081,6 @@ function initAccountControls() {
     status.textContent = "正在提交任务评测…";
     const result = await accountJSON("/api/account/review", {});
     reviewAvailable = false;
-    $("evaluateTask").checked = false;
     status.textContent = `已提交任务评测：${reviewSummary(result)}`;
   }, "提交评测失败");
   $("logoutBtn").onclick = () => runAction(async () => {
@@ -1095,7 +1097,6 @@ function initAccountControls() {
       if (deleteExisting) {
         await accountJSON("/api/account/reviews/delete", {});
         reviewAvailable = false;
-        $("evaluateTask").checked = false;
         status.textContent = "已丢弃当前任务未提交的评测采集。";
       }
       await loadReviews();

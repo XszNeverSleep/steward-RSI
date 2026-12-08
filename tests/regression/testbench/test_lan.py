@@ -131,6 +131,7 @@ def test_shared_console_does_not_share_sessions_or_events(tmp_path):
 
         async def run_turn(self, turn, emit):
             assert turn.session_id == "demo"
+            assert turn.images == (("image/png", b"synthetic" * 5000),)
             self.value.append(turn.text)
             emit({"type": "result"})
             return {}
@@ -144,8 +145,11 @@ def test_shared_console_does_not_share_sessions_or_events(tmp_path):
         second = request("/")[1]["Set-Cookie"].split(";")[0]
         assert first != second
         assert request("/api/sessions/demo")[0] == 403
-        body = {"session_id": "other-session", "text": "sample chat"}
+        body = {"session_id": "other-session", "text": "sample chat",
+                "images": [{"mime": "image/png", "data_base64": b64encode(b"synthetic" * 5000).decode()}]}
         assert request("/api/chat", data=body, cookie=first, origin="null")[0] == 403
+        assert request("/api/chat", data=body, cookie=first, auth=False)[0] == 401
+        assert request("/api/answer", data=body, cookie=first)[0] == 413
         code, _, data = request("/api/chat", data=body, cookie=first)
         assert code == 202
         events = "/api/events/" + json.loads(data)["request_id"]

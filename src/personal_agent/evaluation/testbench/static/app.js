@@ -2,6 +2,7 @@
 // All dynamic content is rendered with textContent / DOM APIs (never innerHTML) to avoid XSS.
 
 const LAN_VIEWER = document.body.dataset.viewer === "true";
+const PUBLIC_VIEWER = document.body.dataset.publicViewer === "true";
 const LAN_OPERATIONS = LAN_VIEWER && document.body.dataset.lanOperations === "true";
 const LAN_SHARED = LAN_VIEWER || document.body.dataset.lan === "true";
 const state = {
@@ -285,7 +286,7 @@ async function refreshRun() {
     } else {
       loadRuns();
       // When a run we were watching finishes, auto-open its per-batch Verifier summary once.
-      if (wasRunning && curState === "done" && !state.autoSummaryShown.has(state.runId)) {
+      if (!PUBLIC_VIEWER && wasRunning && curState === "done" && !state.autoSummaryShown.has(state.runId)) {
         state.autoSummaryShown.add(state.runId);
         toast("运行完成，正在生成每批次 Verifier 总结…");
         window.RSI?.openSummary(state.runId);
@@ -318,7 +319,7 @@ function renderRun() {
     el("div", { class: "run-actions" },
       manifest.state === "running" && (!LAN_VIEWER || (LAN_OPERATIONS && manifest.can_cancel)) ? el("button", { class: "btn danger", onclick: cancelRun }, "取消运行") : null,
       LAN_SHARED ? null : el("button", { class: "btn", onclick: () => openCompare(manifest.run_id) }, "作为候选对比"),
-      el("button", { class: "btn", onclick: () => window.RSI?.openSummary(manifest.run_id) },
+      PUBLIC_VIEWER ? null : el("button", { class: "btn", onclick: () => window.RSI?.openSummary(manifest.run_id) },
         manifest.state === "running" ? "预览 Verifier 总结" : "Verifier 总结"),
       !LAN_SHARED && summary.supplementable ? el("button", { class: "btn", onclick: () => { state.filters.verdict = "need_info"; renderRun(); } }, `可补充 ${summary.supplementable}`) : null,
       LAN_SHARED ? null : el("button", {
@@ -364,6 +365,10 @@ function renderRun() {
   );
 
   const main = $("main");
+  if (PUBLIC_VIEWER) {
+    main.replaceChildren(head, progress, cards);
+    return;
+  }
   const overview = el("div", {}, head, progress, cards, el("div", { class: "panels" }, abilityPanel, typePanel, attrPanel));
   const table = renderTable(rows, running);
   if (table.parentNode === main) main.firstElementChild.replaceWith(overview);
@@ -833,10 +838,14 @@ async function makeBrief() {
 // ------------------------------------------------------------------ shared login (desensitised page only)
 async function renderLanIdentity() {
   const env = $("env");
-  env.replaceChildren(chip(LAN_OPERATIONS ? "免登录 · 共享评测" : "免登录 · 只读", "muted"));
+  env.replaceChildren(chip(PUBLIC_VIEWER ? "公网 · 只读摘要" : LAN_OPERATIONS ? "免登录 · 共享评测" : "免登录 · 只读", "muted"));
   try {
     const me = await api("/api/viewer/me");
-    if (me.role === "member") {
+    if (PUBLIC_VIEWER) {
+      if (me.role === "anonymous") return location.reload();
+      env.append(chip(`${me.role === "admin" ? "管理员" : "成员"}：${me.username}`, "pass"),
+        el("button", { class: "btn ghost", onclick: lanLogout }, "退出登录"));
+    } else if (me.role === "member") {
       env.append(chip(`成员：${me.username}`, "pass"),
         el("button", { class: "btn ghost", onclick: lanLogout }, "退出登录"));
     } else if (me.role === "admin") {
@@ -879,7 +888,8 @@ if (LAN_SHARED) {
   if (LAN_VIEWER && !LAN_OPERATIONS) hidden.push("btn-thinking", "btn-new");
   for (const id of hidden) $(id).style.display = "none";
   const readOnly = LAN_VIEWER && !LAN_OPERATIONS;
-  document.querySelector(".brand-sub").textContent = readOnly ? "局域网只读 · 训练用例与 Verifier 批次总结" : "局域网共享 · 独立训练评测 · HY4 Verifier";
+  document.querySelector(".brand-sub").textContent = PUBLIC_VIEWER ? "公网只读 · 训练评测摘要"
+    : readOnly ? "局域网只读 · 训练用例与 Verifier 批次总结" : "局域网共享 · 独立训练评测 · HY4 Verifier";
   document.querySelector("#main .empty p").textContent = readOnly ? "从左侧选择已共享的训练运行。" : "点击“新建测试”发起训练集评测。共享运行与本机运行相互隔离。";
   if (LAN_VIEWER) document.querySelector('[data-tab="raw"]').textContent = "共享 JSON";
 }

@@ -4,13 +4,18 @@ import asyncio
 import base64
 import json
 import time
+from threading import Event
 from types import SimpleNamespace
 
+import pytest
+
+from personal_agent.cli import testbench_app
 from personal_agent.cli.console.session import ConsoleRuntime, Turn
 from personal_agent.cli.conversation_log import ConversationLog
 from personal_agent.contracts.agent import AgentResult, AgentStatus
 from personal_agent.evaluation import candidate_gate
 from personal_agent.evaluation.testbench.admin_review import AdminReview
+from personal_agent.optimization.optimizer import OptimizerService
 from personal_agent.optimization.spec_builder import evidence_pack
 from personal_agent.verification.attribution.modules import MODULES as MODULE_LABELS
 
@@ -152,15 +157,100 @@ def test_human_verdict_overrules_the_judge_and_reaches_the_evidence(tmp_path, mo
     assert pack["clusters"][0]["examples"][0]["call_chain"], "证据样例要带上调用链"
 
 
+def test_data_goal_survives_reopen_and_can_be_optimized_after_reclassification(tmp_path, monkeypatch):
+    admin, review_id, unit_id = _review(tmp_path, monkeypatch)
+    extension = object.__new__(testbench_app.TestbenchExtension)
+    extension.admin = admin
+    extension.optimizer = _optimizer(tmp_path, admin)
+    route = f"/api/admin/reviews/{review_id}"
+    admin.set_unit(review_id, unit_id, {"verdict": "fail", "module": "data"})
+    blocked = extension.get(route, {})["clusters"][0]
+    assert not blocked["actionable"]
+    goal = "说明没看到图片，并请用户补交"
+    statement = "缺少必要的图片时不要继续解读"
+    old_id = blocked["cluster_id"]
+    saved = extension.post(route + "/target", {
+        "clusters": [old_id], "goals": {old_id: goal}, "problem_statement": statement,
+    })
+    reopened = extension.get(route, {})
+    assert reopened["target"] == saved["target"]
+    assert reopened["clusters"] == saved["clusters"] and reopened["clusters"][0]["goal"] == goal
+    for suffix in ("preview", "optimize"):
+        with pytest.raises(ValueError, match="没有可优化的问题簇"):
+            extension.post(route + "/" + suffix, {})
+    assert extension.get(route, {})["target"] == saved["target"]
+
+    extension.post(route + f"/units/{unit_id}", {"verdict": "fail", "module": "clarification"})
+    reopened = extension.get(route, {})
+    cluster = reopened["clusters"][0]
+    assert cluster["module"] == "clarification" and cluster["actionable"] and cluster["goal"] == goal
+    assert reopened["target"]["clusters"] == [cluster["cluster_id"]]
+    preview = extension.post(route + "/preview", {})
+    assert preview["spec"]["problem_statement"] == statement
+    assert preview["spec"]["baseline_version"] == "experimental-commit"
+    assert [c["cluster_id"] for c in preview["clusters"]] == [cluster["cluster_id"]]
+    assert preview["evidence"]["narrative"][0]["detail"] == goal
+
+    queued = Event()
+    captured = {}
+
+    def fake_worker(task, spec, clusters, evidence, scope):
+        captured.update(task=task, evidence=evidence)
+        queued.set()
+
+    monkeypatch.setattr(extension.optimizer, "_guarded", fake_worker)
+    started = extension.post(route + "/optimize", {})
+    assert queued.wait(2)
+    assert captured["task"]["clusters"] == [cluster["cluster_id"]]
+    assert captured["task"]["spec"]["baseline_version"] == preview["spec"]["baseline_version"]
+    assert captured["evidence"] == preview["evidence"]
+    assert extension.get(route, {})["task_ids"] == [started["task_id"]]
+
+
+def _optimizer(tmp_path, admin):
+    (tmp_path / "configs").mkdir()
+    (tmp_path / "configs" / "optimization_scope.yaml").write_text("{}", encoding="utf-8")
+    versions = SimpleNamespace(default_version=lambda mode: mode, version=lambda version: {"commit": f"{version}-commit"})
+    return OptimizerService(tmp_path, None, versions, backend_factory=object,
+                            default_dataset="test", review_loader=admin.summary_for)
+
+
+def test_optimizer_uses_exactly_the_selected_actionable_clusters(tmp_path, monkeypatch):
+    log = _log(tmp_path, monkeypatch)
+    admin = AdminReview(tmp_path, log, None, None)
+    monkeypatch.setattr(admin, "_start_judging", lambda _review_id: None)
+    modules = ("steward", "clarification", "expression", "data")
+    ids = [log.record_turn(owner="u1", label="测试用户", source="console", session_id="s1",
+                           unit_id=None, user_text=f"问题 {i}", answers={}, outcome={"status": "success"})
+           for i in range(len(modules))]
+    review_id = admin.create(ids)["review_id"]
+    admin._update(review_id, lambda record: record.update(state="reviewing"))
+    for unit_id, module in zip(ids, modules, strict=True):
+        admin.set_unit(review_id, unit_id, {"verdict": "fail", "module": module})
+    clusters = admin.readable(review_id)["clusters"]
+    eligible = [c["cluster_id"] for c in clusters if c["actionable"]]
+    blocked = [c["cluster_id"] for c in clusters if not c["actionable"]]
+    optimizer = _optimizer(tmp_path, admin)
+    for selection in ([], ["stale"], blocked):
+        admin.target(review_id, {"clusters": selection})
+        with pytest.raises(ValueError, match="请先勾选"):
+            optimizer.preview({"review_id": review_id})
+    for selection in ([eligible[0], blocked[0]], eligible):
+        admin.target(review_id, {"clusters": selection})
+        preview = optimizer.preview({"review_id": review_id})
+        assert [c["cluster_id"] for c in preview["clusters"]] == [cid for cid in eligible if cid in selection]
+    with pytest.raises(ValueError, match="最多选择"):
+        admin.target(review_id, {"clusters": eligible + blocked})
+    assert admin.readable(review_id)["target"]["clusters"] == eligible
+
+
 def test_excluded_questions_do_not_reach_the_optimizer(tmp_path, monkeypatch):
     admin, review_id, unit_id = _review(tmp_path, monkeypatch)
     admin.set_unit(review_id, unit_id, {"verdict": "fail", "module": "steward", "include": False})
-    try:
+    saved = admin.target(review_id, {"problem_statement": "暂不纳入优化"})
+    assert saved["clusters"] == [] and admin.readable(review_id)["target"] == saved["target"]
+    with pytest.raises(ValueError, match="没有勾选"):
         admin.summary_for(review_id)
-    except ValueError as exc:
-        assert "没有勾选" in str(exc)
-    else:
-        raise AssertionError("全部排除后不应还能生成规格")
 
 
 def _rows(verdicts: dict) -> list[dict]:
@@ -195,3 +285,119 @@ def test_human_review_gate_needs_a_replay_baseline_and_never_releases():
         candidate_summary={}, human_review=True,
     )
     assert not failed_tests["experimental_ok"]
+
+
+def test_saved_decisions_survive_database_reopen_and_archive(tmp_path, monkeypatch):
+    admin, review_id, unit_id = _review(tmp_path, monkeypatch)
+    admin.set_unit(review_id, unit_id, {"verdict": "fail", "module": "memory", "note": "应追问并保存"})
+    cluster = admin.readable(review_id)["clusters"][0]["cluster_id"]
+    admin.target(review_id, {"clusters": [cluster], "goals": {cluster: "先追问再记忆"}})
+    assert admin.create([unit_id]) == {"review_id": review_id, "reused": True}
+    reopened = AdminReview(tmp_path, _log(tmp_path, monkeypatch), admin.judge_factory, None)
+    assert reopened.readable(review_id) == admin.readable(review_id)
+    reopened.archive(review_id)
+    assert reopened.list() == []
+    assert reopened.list(include_archived=True)[0]["review_id"] == review_id
+    assert reopened.readable(review_id)["units"][0]["human"]["note"] == "应追问并保存"
+    assert reopened.unit(unit_id)
+    with pytest.raises(ValueError, match="归档"):
+        reopened.summary_for(review_id)
+    reopened.archive(review_id, archived=False)
+    assert reopened.summary_for(review_id)["narrative"]["issues"][0]["detail"] == "先追问再记忆"
+
+
+class SummaryJudge(FakeJudge):
+    def __init__(self):
+        self.calls = 0
+        self.payload = None
+
+    async def complete(self, request):
+        self.calls += 1
+        self.payload = json.loads(request.messages[-1].content)
+        issues = [{"cluster": c["cluster_id"], "case_ids": [c["examples"][0]["case_id"]],
+                   "title": "缺少追问", "cause": "没有采集必要信息", "fix_direction": "先追问再保存",
+                   "acceptance": "保存前确认", "keep": "保留安全边界"} for c in self.payload["clusters"]]
+        return SimpleNamespace(content=json.dumps({"overall": "人工审定发现漏追问", "issues": issues}))
+
+
+def _wait_diagnosis(admin, review_id):
+    for _ in range(100):
+        result = admin.readable(review_id).get("diagnosis") or {}
+        if result.get("state") != "running":
+            return result
+        time.sleep(0.02)
+    pytest.fail("diagnosis did not complete")
+
+
+def test_verifier_summary_keeps_human_goals_and_invalidates_after_edits(tmp_path, monkeypatch):
+    admin, review_id, unit_id = _review(tmp_path, monkeypatch)
+    admin.set_unit(review_id, unit_id, {"verdict": "fail", "module": "memory", "note": "应该追问身高体重"})
+    cluster = admin.readable(review_id)["clusters"][0]["cluster_id"]
+    admin.target(review_id, {"clusters": [cluster], "goals": {cluster: "尊重人工目标"}})
+    judge = SummaryJudge()
+    admin.judge_factory = lambda: (judge, {})
+    admin.diagnose(review_id)
+    result = _wait_diagnosis(admin, review_id)
+    assert result["state"] == "done"
+    assert judge.payload["human_review"]["decisions"][0]["human"]["note"] == "应该追问身高体重"
+    issue = evidence_pack(admin.summary_for(review_id)["clusters"], admin.summary_for(review_id))["narrative"][0]
+    assert issue["detail"] == "尊重人工目标" and issue["cause"] == "没有采集必要信息"
+    assert admin.diagnose(review_id)["state"] == "done" and judge.calls == 1
+    reopened = AdminReview(tmp_path, _log(tmp_path, monkeypatch), admin.judge_factory, None)
+    assert reopened.readable(review_id)["diagnosis"] == result
+    reopened.set_unit(review_id, unit_id, {"verdict": "fail", "module": "memory", "note": "改变原因"})
+    assert reopened.readable(review_id)["diagnosis"]["state"] == "stale"
+    assert "cause" not in reopened.summary_for(review_id)["narrative"]["issues"][0]
+
+
+def test_bad_diagnosis_is_retryable_and_does_not_erase_human_review(tmp_path, monkeypatch):
+    admin, review_id, unit_id = _review(tmp_path, monkeypatch)
+    admin.set_unit(review_id, unit_id, {"verdict": "fail", "module": "memory", "note": "人工备注"})
+    cluster = admin.readable(review_id)["clusters"][0]["cluster_id"]
+    admin.target(review_id, {"clusters": [cluster]})
+    admin.diagnose(review_id)
+    result = _wait_diagnosis(admin, review_id)
+    assert result["state"] == "error"
+    assert admin.readable(review_id)["units"][0]["human"]["note"] == "人工备注"
+
+
+def test_same_verdict_note_reaches_evidence_and_stale_submission_is_rejected(tmp_path, monkeypatch):
+    admin, review_id, unit_id = _review(tmp_path, monkeypatch)
+    admin._update(review_id, lambda r: r["units"][unit_id]["machine"].update(verdict="fail"))
+    admin.set_unit(review_id, unit_id, {"verdict": "fail", "module": "memory", "note": "人工指出具体缺失"})
+    cluster = admin.readable(review_id)["clusters"][0]["cluster_id"]
+    admin.target(review_id, {"clusters": [cluster]})
+    checks = admin.summary_for(review_id)["clusters"][0]["examples"][0]["failed_checks"]
+    assert any(c.get("detail") == "人工指出具体缺失" for c in checks)
+    extension = object.__new__(testbench_app.TestbenchExtension)
+    extension.admin = admin
+    extension.optimizer = _optimizer(tmp_path, admin)
+    with pytest.raises(ValueError, match="Verifier 总结未完成"):
+        extension.post(f"/api/admin/reviews/{review_id}/optimize", {"diagnosis_fingerprint": "stale"})
+    assert not admin.get(review_id)["task_ids"]
+
+
+def test_diagnosis_started_before_an_edit_cannot_overwrite_it(tmp_path, monkeypatch):
+    admin, review_id, unit_id = _review(tmp_path, monkeypatch)
+    admin.set_unit(review_id, unit_id, {"verdict": "fail", "module": "memory", "note": "原备注"})
+    cluster = admin.readable(review_id)["clusters"][0]["cluster_id"]
+    admin.target(review_id, {"clusters": [cluster]})
+    entered, release = Event(), Event()
+
+    class SlowJudge(SummaryJudge):
+        async def complete(self, request):
+            entered.set()
+            assert await asyncio.to_thread(release.wait, 3)
+            return await super().complete(request)
+
+    admin.judge_factory = lambda: (SlowJudge(), {})
+    admin.diagnose(review_id)
+    assert entered.wait(2)
+    admin.set_unit(review_id, unit_id, {"verdict": "fail", "module": "memory", "note": "新备注"})
+    release.set()
+    for _ in range(100):
+        if admin.get(review_id)["diagnosis"].get("state") != "running":
+            break
+        time.sleep(0.02)
+    assert admin.get(review_id)["diagnosis"]["state"] == "stale"
+    assert admin.readable(review_id)["units"][0]["human"]["note"] == "新备注"

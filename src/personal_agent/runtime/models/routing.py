@@ -6,6 +6,7 @@ The Steward runs on the `steward` role (hy4) while delegating atomic work to `su
 
 from __future__ import annotations
 
+from personal_agent.runtime.media.store import MediaStore
 from personal_agent.runtime.models.client import ModelRequest, ModelResponse
 from personal_agent.runtime.models.openai_compat import OpenAICompatClient
 from personal_agent.runtime.models.roles import ModelRoleConfig, ProviderConfig
@@ -17,6 +18,11 @@ class RoleRoutedClient:
         self._clients: dict[str, OpenAICompatClient] = {
             name: OpenAICompatClient(provider, roles, **client_kwargs) for name, provider in providers.items()
         }
+
+    def with_media(self, media: MediaStore) -> RoleRoutedClient:
+        bound = RoleRoutedClient({}, self.roles)
+        bound._clients = {name: client.with_media(media) for name, client in self._clients.items()}
+        return bound
 
     def provider_for(self, role: str) -> str:
         if role not in self.roles:

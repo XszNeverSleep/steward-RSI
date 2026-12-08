@@ -30,8 +30,10 @@ goal中[档案：…]是已授权档案、[上文：…]是本会话上文，从
 用户更正上文中的报告数值时(如'是6.1不是61')，只用更正后的数值填indicators
 (name/value/unit/lower/upper，上文给出的参考范围照填)，不要把上文原文放进text。
 单位换算：1斤=0.5kg，'170'或'一米七'指身高170cm；年龄、体重按用户原意填写。
-用户只报身高、体重等身体数值而未说明其他意图时，直接调用health.calculate_body_metrics计算BMI，
-不要追问意图、不要复述确认数值，也不要改为写入档案；只有明确说'记录/保存/更新档案'才用health.manage_profile。
+用户明确说'记住/记下/记录/保存/更新'自己的身高或体重，选择health.manage_profile(operation=update)；
+用requested_fields列出点名要记录的字段（height_cm、weight_kg），本轮明确给出的数值填patch，缺的不要猜或用旧档案值替代。
+如果[上文]说明本轮身高体重是在补充待记录的数据，也按档案任务处理；请求记录不等于请求计算BMI。
+只有没有记录意图或待记录上下文时，单独报身高体重才默认调用health.calculate_body_metrics计算BMI。
 问一天该吃多少/热量时调用health.calculate_body_metrics(goal按意图，未说明为maintain)，缺的字段留空。
 问运动心率/燃脂心率时metrics=['heart_rate']并填age。
 孕期或未成年人想控制体重/减肥时调用health.calculate_body_metrics并填pregnant=true或age，不要clarify或分诊。

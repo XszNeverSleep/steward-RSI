@@ -142,6 +142,7 @@ class LanRequestPolicy:
     """Verify HTTP framing, origin and Host before dispatching LAN requests."""
 
     server: LanTransport
+    chat_body_limit = MAX_BODY
 
     def parse_request(self) -> bool:
         if not super().parse_request():
@@ -159,11 +160,14 @@ class LanRequestPolicy:
             self.send_error(HTTPStatus.FORBIDDEN)
             return False
         if self.command == "POST":
+            limit = self.chat_body_limit if self.path == "/api/chat" else MAX_BODY
+            digits = max(6, len(str(limit)))
             lengths = self.headers.get_all("Content-Length", [])
-            if len(lengths) != 1 or not re.fullmatch(r"[0-9]{1,6}", lengths[0]) or "Transfer-Encoding" in self.headers:
+            if (len(lengths) != 1 or not re.fullmatch(rf"[0-9]{{1,{digits}}}", lengths[0])
+                    or "Transfer-Encoding" in self.headers):
                 self.send_error(HTTPStatus.BAD_REQUEST)
                 return False
-            if not 0 < int(lengths[0]) <= MAX_BODY:
+            if not 0 < int(lengths[0]) <= limit:
                 self.send_error(HTTPStatus.REQUEST_ENTITY_TOO_LARGE)
                 return False
             if len(self.headers.get_all("Content-Type", [])) != 1 or self.headers.get_content_type() != "application/json":

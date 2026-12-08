@@ -18,7 +18,7 @@ from personal_agent.cli.console.account_runtime import (
     review_evidence,
     validate_answers,
 )
-from personal_agent.cli.console.server import STATIC_DIR, Handler, health_section
+from personal_agent.cli.console.server import MAX_REQUEST_BYTES, STATIC_DIR, Handler, health_section
 from personal_agent.cli.console.session import Turn
 from personal_agent.cli.lan_security import LanRequestPolicy
 from personal_agent.runtime.storage.encrypted import StoreError
@@ -53,9 +53,11 @@ def account_handler(accounts, store, models, judge, transcript=None):
     lock = threading.Lock()
     quota = RequestLimits()
     model_slots = threading.BoundedSemaphore(3)
+    uploads = threading.BoundedSemaphore(3)
     reviews = AccountReviews(store)
 
     class AccountHandler(LanRequestPolicy, Handler):
+        chat_body_limit = MAX_REQUEST_BYTES
         browser_cookie: str | None = None
 
         def _error(self, http, text):
@@ -166,15 +168,26 @@ def account_handler(accounts, store, models, judge, transcript=None):
                 quota.working.release()
 
         def do_POST(self):
+            auth_route = self.path in {"/api/account/login", "/api/account/register"}
+            if not auth_route and not self._identity():
+                return self._error(HTTP.UNAUTHORIZED, "请先登录个人账号")
+            if self.path != "/api/chat":
+                return self._post(auth_route)
+            if not uploads.acquire(blocking=False):
+                return self._error(HTTP.TOO_MANY_REQUESTS, "上传繁忙，请稍后再试")
+            try:
+                return self._post(auth_route)
+            finally:
+                uploads.release()
+
+        def _post(self, auth_route):
             try:
                 payload = self._read_json()
             except (ValueError, RecursionError, TypeError):
                 return self._error(HTTP.BAD_REQUEST, "请求体格式无效")
             path = self.path
-            if path in {"/api/account/login", "/api/account/register"}:
+            if auth_route:
                 return self._login(payload, register=path.endswith("/register"))
-            if not self._identity():
-                return self._error(HTTP.UNAUTHORIZED, "请先登录个人账号")
             if path == "/api/account/logout":
                 accounts.revoke(self.token)
                 with lock:
@@ -213,8 +226,11 @@ def account_handler(accounts, store, models, judge, transcript=None):
 
         def _chat_turn(self, chat, data, *, continuation):
             text = data.get("text", "")
-            if not isinstance(text, str) or len(text) > 4000 or (not continuation and not text.strip()):
+            if not isinstance(text, str) or len(text) > 4000:
                 raise ValueError("请输入不超过 4000 字的消息")
+            images = () if continuation else self._read_images(data.get("images"))
+            if not continuation and not text.strip() and not images:
+                raise ValueError("请输入消息或添加图片")
             flags = {key: data.get(key, False) for key in ("use_saved_context", "evaluate", "thinking_enabled")}
             if any(type(value) is not bool for value in flags.values()):
                 raise ValueError("无效的会话选项")
@@ -226,7 +242,7 @@ def account_handler(accounts, store, models, judge, transcript=None):
                 return self._error(HTTP.TOO_MANY_REQUESTS, "服务繁忙，请稍后再试")
             try:
                 turn = Turn("account", text=text, ask_id=ask, answers=answers,
-                            thinking_enabled=flags["thinking_enabled"])
+                            thinking_enabled=flags["thinking_enabled"], images=images)
                 request_id = chat.start(turn, use_saved=flags["use_saved_context"], evaluate=flags["evaluate"],
                                         continuation=continuation, on_done=model_slots.release)
             except BaseException:

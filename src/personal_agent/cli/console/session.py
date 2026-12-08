@@ -152,10 +152,8 @@ class ConsoleRuntime:
             task_id=request.task_id, on_event=_trace_emitter(collector or emit)
         )
         calls_path = TRACE_DIR / f"{trace_id}.calls.jsonl"
-        # The media store is created per turn, so the client is rebuilt per turn with it: the one
-        # made at start-up has no store and answers every picture with "unsupported modality".
-        # Every wrapper below must be built on this client, not on self.models.
-        base = self.models if not turn.images else build_models(media=media)
+        bind_media = getattr(self.models, "with_media", None)
+        base = bind_media(media) if parts and callable(bind_media) else self.models
         models = base
         tools = RetryingToolExecutor(tools=None if self.persist_traces else {})
         recorder = None

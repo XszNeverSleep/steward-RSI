@@ -1,9 +1,15 @@
 import ipaddress
 import json
 import ssl
+import struct
 import threading
+import zlib
+from base64 import b64encode
 from contextlib import contextmanager
 from http.client import HTTPSConnection
+
+import httpx
+import pytest
 
 from personal_agent.agents.health.storage import SQLiteHealthStore
 from personal_agent.agents.steward.memory import EncryptedMemoryStore
@@ -146,3 +152,97 @@ def test_account_identity_and_three_contexts(tmp_path, monkeypatch):
         assert status == 200
         new_a = headers["Set-Cookie"].split(";", 1)[0]
         assert request("/api/memory", {}, new_a)[2]["view"]["facts"]["monthly_income"]["value"] == 11111
+
+
+def red_png() -> bytes:
+    def chunk(kind, data):
+        content = kind + data
+        return struct.pack(">I", len(data)) + content + struct.pack(">I", zlib.crc32(content))
+
+    width = height = 120
+    row = b"\x00" + b"\xff\x00\x00" * width
+    return (b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">2I5B", width, height, 8, 2, 0, 0, 0))
+            + chunk(b"IDAT", zlib.compress(row * height, level=0)) + chunk(b"IEND", b""))
+
+
+@pytest.mark.parametrize("question", ["图中是什么颜色？", ""])
+def test_account_image_reaches_vision_model(tmp_path, monkeypatch, question):
+    from personal_agent.runtime.models.roles import ModelRoleConfig, ProviderConfig
+    from personal_agent.runtime.models.routing import RoleRoutedClient
+
+    accounts = Accounts(tmp_path / "auth.sqlite3")
+    store = SQLiteHealthStore(tmp_path / "data.sqlite3", b"x" * 32)
+    provider = ProviderConfig(name="test", kind="openai_compat", base_url="https://example.test/v1",
+                              api_key_env="CONSOLE_TEST_KEY")
+    role = ModelRoleConfig(role="steward", provider="test", model="hy4", modalities=["text", "image"])
+    monkeypatch.setenv("CONSOLE_TEST_KEY", "synthetic")
+    encoded = b64encode(red_png()).decode("ascii")
+    assert len(encoded) > 32 * 1024
+    seen = []
+
+    def complete(request):
+        payload = json.loads(request.content)
+        assert payload["model"] == "hy4"
+        assert payload["messages"][-1]["content"][1] == {
+            "type": "image_url", "image_url": {"url": f"data:image/png;base64,{encoded}"},
+        }
+        is_route = "response_format" in payload
+        seen.append(is_route)
+        answer = json.dumps({"intent": "chitchat"}) if is_route else "图中是红色。"
+        return httpx.Response(200, json={"choices": [{"message": {"content": answer}}]})
+
+    models = RoleRoutedClient({"test": provider}, {"steward": role}, transport=httpx.MockTransport(complete))
+    payload = {"text": question, "images": [{"mime": "image/png", "data_base64": encoded}]}
+    with running(tmp_path, account_handler(accounts, store, models, None)) as request:
+        assert request("/api/chat", payload)[0] == 401
+        login = {"username": "tester", "password": "example-password-for-test",
+                 "invite": accounts.create_invite()}
+        status, headers, _ = request("/api/account/register", login)
+        assert status == 200
+        cookie = headers["Set-Cookie"].split(";", 1)[0]
+        assert request("/api/chat", {"images": [123]}, cookie)[0] == 400
+        assert request("/api/chat", {"images": [{"mime": "image/png", "data_base64": "!!"}]}, cookie)[0] == 400
+        assert request("/api/reset", payload, cookie)[0] == 413
+        assert not seen
+        status, _, body = request("/api/chat", payload, cookie)
+        assert status == 202, body
+        status, _, events = request(f"/api/events/{body['request_id']}", cookie=cookie)
+        assert status == 200 and "图中是红色。" in events.decode()
+        assert seen == [True, False]
+
+
+@pytest.mark.parametrize("use_saved, confirmed", [(True, True), (True, False), (False, True)])
+async def test_account_profile_request_keeps_intent_across_plain_text_followup(tmp_path, use_saved, confirmed):
+    from personal_agent.cli.console.account_runtime import AccountRuntime
+    from personal_agent.cli.console.session import Turn
+
+    class UnexpectedModel:
+        async def complete(self, request):
+            pytest.fail("A plain profile request and its matching data must not need model routing")
+
+    store = SQLiteHealthStore(tmp_path / "profile.sqlite3", b"x" * 32)
+    runtime = AccountRuntime(owner="fixture", models=UnexpectedModel(), database=store, use_saved=use_saved)
+    first = await runtime.run_turn(Turn("account", text="记住我的身高体重"), lambda _: None)
+    assert first["status"] == "needs_input"
+    assert [q["field"] for q in first["ask"]["questions"]] == ["patch.height_cm", "patch.weight_kg"]
+    if not confirmed:
+        partial = await runtime.run_turn(Turn("account", text="身高1.72米"), lambda _: None)
+        assert [q["field"] for q in partial["ask"]["questions"]] == ["patch.weight_kg"]
+        answer = "体重120斤"
+    else:
+        answer = "身高172cm，体重60公斤"
+    draft = await runtime.run_turn(Turn("account", text=answer), lambda _: None)
+    assert draft["status"] == "needs_input" and draft["ask"]["source"]["kind"] == "consent"
+    assert "172 cm" in draft["text"] and "60 kg" in draft["text"] and "BMI" not in draft["text"]
+    assert store.read_profile("fixture") == ({}, 0)
+
+    turn = Turn("account", ask_id=draft["ask"]["ask_id"], answers={"confirm": "确认" if confirmed else "拒绝"})
+    done = await runtime.run_turn(turn, lambda _: None)
+    assert done["status"] == "success"
+    if use_saved and confirmed:
+        assert store.read_profile("fixture") == ({"height_cm": 172, "weight_kg": 60}, 1)
+    else:
+        assert store.read_profile("fixture") == ({}, 0)
+    if confirmed and not use_saved:
+        assert "仅在本会话" in done["text"] and "可跨会话" not in done["text"]
+        assert runtime.store.read_profile("fixture")[0] == {"height_cm": 172, "weight_kg": 60}

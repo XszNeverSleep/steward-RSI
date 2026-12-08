@@ -106,7 +106,8 @@ def _new_token() -> tuple[str, bytes]:
 class Accounts:
     """SQLite-backed accounts with single-use and shared invites, and revocable sessions."""
 
-    def __init__(self, path: str | Path) -> None:
+    def __init__(self, path: str | Path, *, session_scope: str = "") -> None:
+        self._session_scope = session_scope
         target = Path(path).expanduser()
         parent = target.parent.resolve()
         parent.mkdir(mode=0o700, parents=True, exist_ok=True)
@@ -267,8 +268,15 @@ class Accounts:
             return Account(row["id"], row["username"], bool(row["reviewer"]), bool(row["admin"]))
         return None
 
+    def _session_digest(self, token: str) -> bytes | None:
+        digest = _token_hash(token)
+        if digest is not None and self._session_scope:
+            return hashlib.sha256(self._session_scope.encode() + b"\0" + digest).digest()
+        return digest
+
     def issue_session(self, account: Account) -> str:
-        token, digest = _new_token()
+        token, _ = _new_token()
+        digest = self._session_digest(token)
         now = time.time()
         with self._connect() as db:
             db.execute("DELETE FROM sessions WHERE expires_at <= ?", (now,))
@@ -279,7 +287,7 @@ class Accounts:
         return token
 
     def session(self, token: str) -> Account | None:
-        digest = _token_hash(token)
+        digest = self._session_digest(token)
         if digest is None:
             return None
         with self._connect() as db:
@@ -294,7 +302,7 @@ class Accounts:
         return Account(row["id"], row["username"], bool(row["reviewer"]), bool(row["admin"]))
 
     def revoke(self, token: str) -> None:
-        digest = _token_hash(token)
+        digest = self._session_digest(token)
         if digest is not None:
             with self._connect() as db:
                 db.execute("DELETE FROM sessions WHERE token_hash = ?", (digest,))

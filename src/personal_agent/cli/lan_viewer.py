@@ -1,5 +1,4 @@
-"""Shared LAN testbench: anonymous/member desensitised evaluation plus an authenticated
-admin gateway that proxies the full local testbench engine over HTTPS."""
+"""LAN testbench and login-only public training summaries behind an HTTPS proxy."""
 
 from __future__ import annotations
 
@@ -12,7 +11,7 @@ import threading
 from collections import Counter
 from http import HTTPStatus as HTTP
 from http.server import BaseHTTPRequestHandler
-from ipaddress import IPv4Address, IPv4Network
+from ipaddress import IPv4Address, IPv4Network, ip_address
 from pathlib import Path
 from time import monotonic
 from typing import cast
@@ -48,7 +47,35 @@ CSP = ("default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'se
 PROXY_CSP = ("default-src 'self'; img-src 'self' data:; style-src 'self'; script-src 'self'; "
              "connect-src 'self'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'")
 COOKIE = "__Host-steward_lan"
+PUBLIC_COOKIE = "__Host-steward_viewer"
 COOKIE_AGE = 12 * 60 * 60
+PUBLIC_HOST = re.compile(r"(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z](?:[a-z0-9-]{0,61}[a-z0-9])?")
+LOGIN_PAGE = """<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>登录 · 大内总管测试台</title>
+  <link rel="stylesheet" href="/static/app.css">
+  <script src="/static/viewer-login.js" defer></script>
+</head>
+<body class="viewer-login">
+  <main class="viewer-login-card">
+    <h1>大内总管 · 测试台</h1>
+    <p>请使用已有的用户名和密码登录。</p>
+    <form id="viewer-login" method="post">
+      <label for="username">用户名</label>
+      <input id="username" autocomplete="username" maxlength="64" required>
+      <label for="password">密码</label>
+      <input id="password" type="password" autocomplete="current-password" maxlength="256" required>
+      <button class="btn primary" type="submit" disabled>登录</button>
+      <p id="login-status" role="status"></p>
+    </form>
+    <noscript>请启用 JavaScript 后再登录。</noscript>
+  </main>
+</body>
+</html>
+""".encode()
 # Hints shown to an admin on the proxied full UI so they can end the privileged session.
 LOGOUT_LINK = ('<a href="/__logout" class="btn ghost" id="lan-admin-logout">退出管理员</a>'
                '</body>').encode()
@@ -86,8 +113,21 @@ class LoginThrottle:
             return True
 
 
+class PublicViewerTransport(ViewerTransport):
+    def __init__(self, port, handler, *, hostname: str):
+        if len(hostname) > 253 or not PUBLIC_HOST.fullmatch(hostname):
+            raise ValueError("公网入口须指定 HTTPS 域名，不含协议、路径及端口")
+        super().__init__("127.0.0.1", port, handler, networks=(IPv4Network("127.0.0.1/32"),))
+        self.authority = hostname
+        self.scheme = "https"
+
+
 def viewer_handler(selected: list[str], *, repo: Path = ROOT, manager: RunManager | None = None,
-                   accounts: Accounts | None = None, backend: tuple[str, int] = ("127.0.0.1", 8765)):
+                   accounts: Accounts | None = None, backend: tuple[str, int] = ("127.0.0.1", 8765),
+                   public: bool = False):
+    if public and (accounts is None or manager is not None):
+        raise ValueError("公网入口必须启用登录，且只允许读取评测摘要")
+    cookie_name = PUBLIC_COOKIE if public else COOKIE
     if (not selected and manager is None) or any(not re.fullmatch(RUN_ID, run_id) for run_id in selected):
         raise ValueError("请指定有效的共享运行 ID")
     check = verify_dataset(repo, "cases_v4", acceptance=True)
@@ -109,10 +149,17 @@ def viewer_handler(selected: list[str], *, repo: Path = ROOT, manager: RunManage
         runs.update({p.name: SharedRun(p, cases, check["sha256"]) for p in manager.root.iterdir()
                      if re.fullmatch(RUN_ID, p.name) and p.is_dir() and not p.is_symlink() and p.name not in runs})
     page_flags = '<body data-viewer="true" data-lan-operations="true">' if manager is not None else '<body data-viewer="true">'
+    if public:
+        page_flags = '<body data-viewer="true" data-public-viewer="true">'
     page = (STATIC / "index.html").read_text(encoding="utf-8").replace("<body>", page_flags, 1)
     page = page.replace('  <script src="/static/chat.js"></script>\n', '').replace(
         '  <link rel="stylesheet" href="/static/chat.css">\n', '')
-    page = re.sub(r'  <section id="chat-panel".*?</section>\n', '', page, flags=re.DOTALL).encode()
+    page = re.sub(r'  <section id="chat-panel".*?</section>\n', '', page, flags=re.DOTALL)
+    if public:
+        page = page.replace('  <script src="/static/admin.js"></script>\n', '').replace(
+            '  <link rel="stylesheet" href="/static/admin.css">\n', '')
+    page = page.encode()
+    auth_slots = threading.BoundedSemaphore(2)
 
     class Viewer(LanRequestPolicy, BaseHTTPRequestHandler):
         browser_cookie: str | None = None
@@ -123,6 +170,15 @@ def viewer_handler(selected: list[str], *, repo: Path = ROOT, manager: RunManage
             if not super().parse_request():
                 return False
             if cast(ViewerTransport, self.server).allowed_client(self.client_address[0]):
+                if public and self.headers.get_all("X-Forwarded-Proto", []) != ["https"]:
+                    if self.command == "GET" and self.headers.get_all("X-Forwarded-Proto", []) == ["http"]:
+                        self.send_response(HTTP.PERMANENT_REDIRECT)
+                        self.send_header("Location", f"https://{self.server.authority}{self.path}")
+                        self.send_header("Content-Length", "0")
+                        self.end_headers()
+                    else:
+                        self.send_error(HTTP.FORBIDDEN)
+                    return False
                 return True
             self._body(
                 "text/plain",
@@ -135,9 +191,12 @@ def viewer_handler(selected: list[str], *, repo: Path = ROOT, manager: RunManage
         def end_headers(self):
             if self.browser_cookie is not None:
                 age = COOKIE_AGE if self.browser_cookie else 0
-                self.send_header("Set-Cookie", f"{COOKIE}={self.browser_cookie}; Path=/; Max-Age={age}; "
+                self.send_header("Set-Cookie", f"{cookie_name}={self.browser_cookie}; Path=/; Max-Age={age}; "
                                  "Secure; HttpOnly; SameSite=Strict")
                 self.browser_cookie = None
+            if public:
+                self.send_header("Strict-Transport-Security", "max-age=86400")
+                self.send_header("X-Robots-Tag", "noindex, nofollow")
             super().end_headers()
 
         def _raw(self, mime, content, status=HTTP.OK, *, csp=CSP):
@@ -157,7 +216,7 @@ def viewer_handler(selected: list[str], *, repo: Path = ROOT, manager: RunManage
         # ------------------------------------------------------------ identity
         def _identity(self):
             cookies = ";".join(self.headers.get_all("Cookie", []))
-            options = re.findall(rf"(?:^|;)\s*{COOKIE}=([A-Za-z0-9_-]{{43}})(?=;|$)", cookies)
+            options = re.findall(rf"(?:^|;)\s*{cookie_name}=([A-Za-z0-9_-]{{43}})(?=;|$)", cookies)
             self.token = options[0] if len(options) == 1 else ""
             self.account = accounts.session(self.token) if (accounts and self.token) else None
             return self.account
@@ -176,14 +235,22 @@ def viewer_handler(selected: list[str], *, repo: Path = ROOT, manager: RunManage
             self.end_headers()
 
         def _auth(self, *, register: bool):
-            if accounts is None:
-                return self._json({"error": "此入口未开启账号登录"}, HTTP.NOT_FOUND)
-            if not throttle.allow(self.client_address[0]):
+            if accounts is None or (public and register):
+                return self._json({"error": "此入口未开放该操作"}, HTTP.NOT_FOUND)
+            client = self.client_address[0]
+            if public:
+                forwarded = self.headers.get_all("CF-Connecting-IP", [])
+                if len(forwarded) == 1:
+                    try:
+                        client = str(ip_address(forwarded[0].split("%", 1)[0]))
+                    except ValueError:
+                        pass
+            if not throttle.allow(client):
                 return self._json({"error": "请求过多，请稍后再试"}, HTTP.TOO_MANY_REQUESTS)
             length = int(self.headers.get("Content-Length") or 0)
             try:
                 payload = json.loads(self.rfile.read(length) or b"{}")
-            except ValueError:
+            except (ValueError, RecursionError):
                 return self._json({"error": "请求体格式无效"}, HTTP.BAD_REQUEST)
             if not isinstance(payload, dict):
                 return self._json({"error": "请求体格式无效"}, HTTP.BAD_REQUEST)
@@ -196,7 +263,13 @@ def viewer_handler(selected: list[str], *, repo: Path = ROOT, manager: RunManage
                 except ValueError:
                     return self._json({"error": "注册未完成：请核对用户名、密码和邀请码"}, HTTP.BAD_REQUEST)
             else:
-                account = accounts.authenticate(username, password)
+                if public and not auth_slots.acquire(blocking=False):
+                    return self._json({"error": "登录繁忙，请稍后再试"}, HTTP.TOO_MANY_REQUESTS)
+                try:
+                    account = accounts.authenticate(username, password)
+                finally:
+                    if public:
+                        auth_slots.release()
                 if account is None:
                     return self._json({"error": "用户名或密码不正确"}, HTTP.UNAUTHORIZED)
             if self._identity() is not None:
@@ -237,11 +310,19 @@ def viewer_handler(selected: list[str], *, repo: Path = ROOT, manager: RunManage
         def do_GET(self):
             try:
                 self._identity()
-                if self.path == "/__logout":
+                if public:
+                    if self.path == "/static/viewer-login.js":
+                        return self._body("text/javascript", (STATIC / "viewer-login.js").read_bytes())
+                    if self.account is None:
+                        if self.path == "/":
+                            return self._raw("text/html; charset=utf-8", LOGIN_PAGE)
+                        if self.path != "/static/app.css":
+                            return self._json({"error": "请先登录"}, HTTP.UNAUTHORIZED)
+                elif self.path == "/__logout":
                     return self._logout_redirect()
                 if self.path == "/api/viewer/me":
                     return self._member_identity()
-                if self._is_admin:
+                if not public and self._is_admin:
                     return self._proxy("GET")
                 if self.path == "/":
                     self._raw("text/html; charset=utf-8", page)
@@ -255,7 +336,8 @@ def viewer_handler(selected: list[str], *, repo: Path = ROOT, manager: RunManage
                     self._json({"abilities": abilities, "types": types})
                 elif self.path == "/api/runs":
                     self._run_list()
-                elif (match := RUN_ROUTE.fullmatch(self.path)) and (run := runs.get(match[1])):
+                elif ((match := RUN_ROUTE.fullmatch(self.path)) and (run := runs.get(match[1]))
+                      and not (public and (match[2] or match[3]))):
                     self._run_detail(run, match)
                 else:
                     self._json({"error": "此入口不开放该操作"}, HTTP.NOT_FOUND)
@@ -294,7 +376,13 @@ def viewer_handler(selected: list[str], *, repo: Path = ROOT, manager: RunManage
                     data = None
                 else:
                     run.update()
-                    if match[2] and manifest["state"] == "running":
+                    if public:
+                        summary = summarize(run.rows(), manifest["planned"])
+                        keys = ("planned", "done", "counted", "verdicts", "pass_clarify", "pass_answer",
+                                "revised", "pass_rate", "safety", "timr", "tool_calls", "latency_ms", "tokens")
+                        data = {"manifest": manifest, "summary": {key: summary[key] for key in keys},
+                                "rows": [], "running": []}
+                    elif match[2] and manifest["state"] == "running":
                         status, data = HTTP.CONFLICT, {"error": "运行尚未结束，完成后可查看批次总结"}
                     elif match[2]:
                         data = run.verifier_summary()
@@ -330,6 +418,9 @@ def viewer_handler(selected: list[str], *, repo: Path = ROOT, manager: RunManage
                         accounts.revoke(self.token)
                     self.browser_cookie = ""
                     return self._json({"ok": True})
+                if public:
+                    status = HTTP.UNAUTHORIZED if self.account is None else HTTP.METHOD_NOT_ALLOWED
+                    return self._json({"error": "请先登录" if self.account is None else "公网入口仅提供只读摘要"}, status)
                 if self._is_admin:
                     return self._proxy("POST")
                 if manager is None:
@@ -388,19 +479,40 @@ def viewer_handler(selected: list[str], *, repo: Path = ROOT, manager: RunManage
 
 
 def main(argv=None):
-    parser = argparse.ArgumentParser(description="启动局域网共享 RSI 测试台（HTTPS + 登录）")
-    parser.add_argument("--host", required=True)
-    parser.add_argument("--subnet", required=True, help="本机所在私有网段")
+    parser = argparse.ArgumentParser(description="启动局域网测试台或公网登录摘要入口")
+    parser.add_argument("--host", help="局域网监听地址")
+    parser.add_argument("--subnet", help="本机所在私有网段")
     parser.add_argument("--allow-subnet", action="append", default=[], help="额外允许的已确认私有网段，可重复指定")
-    parser.add_argument("--port", type=int, default=8885)
-    parser.add_argument("--backend-port", type=int, default=8765, help="本机测试台引擎端口（管理员全功能来源）")
+    parser.add_argument("--public-host", help="公网 HTTPS 域名；Cloudflare 隧道转发至 127.0.0.1:8895，保留 Host")
+    parser.add_argument("--port", type=int, help="监听端口（局域网默认 8885，公网源站默认 8895）")
+    parser.add_argument("--backend-port", type=int, help="本机测试台引擎端口，默认 8765（仅局域网）")
     parser.add_argument("--run", action="append", default=[], help="允许查看的本机训练运行 ID，可重复指定")
     parser.add_argument("--enable-runs", action="store_true", help="允许网段内发起和取消隔离训练评测")
     args = parser.parse_args(argv)
+    public = args.public_host is not None
+    port = args.port if args.port is not None else (8895 if public else 8885)
+    backend_port = args.backend_port if args.backend_port is not None else 8765
+    account_path = ROOT / "artifacts" / "personal-console" / "accounts.sqlite3"
     try:
-        address, network = lan_binding(args.host, args.subnet)
-        if not 1024 <= args.port <= 65535 or not 1 <= args.backend_port <= 65535:
+        if not 1024 <= port <= 65535 or not 1 <= backend_port <= 65535:
             raise ValueError("端口须在有效范围内")
+        if public:
+            if any((args.host, args.subnet, args.allow_subnet, args.enable_runs)) or args.backend_port is not None:
+                parser.error("--public-host 不能与局域网选项、--enable-runs 或 --backend-port 同用")
+            if not account_path.is_file():
+                raise ValueError("未找到现有账号库，请先在局域网创建账号")
+            accounts = Accounts(account_path, session_scope=f"public-viewer:{args.public_host}")
+            handler = viewer_handler(args.run, accounts=accounts, public=True)
+            with PublicViewerTransport(port, handler, hostname=args.public_host) as server:
+                print(f"公网登录摘要源站已监听 127.0.0.1:{server.server_port}，预期地址 https://{server.authority}/", flush=True)
+                try:
+                    server.serve_forever()
+                except KeyboardInterrupt:
+                    pass
+            return 0
+        if not args.host or not args.subnet:
+            parser.error("局域网模式必须指定 --host 和 --subnet")
+        address, network = lan_binding(args.host, args.subnet)
         extra = tuple(IPv4Network(value) for value in args.allow_subnet)
         if any(not any(isinstance(private, IPv4Network) and item.subnet_of(private) for private in PRIVATE_NETWORKS)
                for item in extra):
@@ -409,7 +521,7 @@ def main(argv=None):
         root.mkdir(mode=0o700, parents=True, exist_ok=True)
         if root.is_symlink():
             raise ValueError("共享测试台数据目录不能是符号链接")
-        accounts = Accounts(ROOT / "artifacts" / "personal-console" / "accounts.sqlite3")
+        accounts = Accounts(account_path)
         manager = None
         if args.enable_runs:
             load_env_file(ROOT / ".env")
@@ -423,18 +535,19 @@ def main(argv=None):
         cert_path = root / "certificate.pem"
         context, fingerprint = tls_context(address, cert_path)
         handler = viewer_handler(args.run, manager=manager, accounts=accounts,
-                                 backend=("127.0.0.1", args.backend_port))
-        with ViewerTransport(address, args.port, handler, networks=(network, *extra), context=context) as server:
+                                 backend=("127.0.0.1", backend_port))
+        with ViewerTransport(address, port, handler, networks=(network, *extra), context=context) as server:
             mode = "可发起评测" if args.enable_runs else "只读"
             print(f"局域网共享测试台（{mode}）：https://{server.authority}/", flush=True)
-            print(f"管理员登录后经 127.0.0.1:{args.backend_port} 获得本机全功能", flush=True)
+            print(f"管理员登录后经 127.0.0.1:{backend_port} 获得本机全功能", flush=True)
             print(f"公开证书：{cert_path}\nSHA-256：{fingerprint}", flush=True)
             try:
                 server.serve_forever()
             except KeyboardInterrupt:
                 pass
     except (OSError, ValueError) as exc:
-        parser.exit(1, f"未启动局域网测试台：{exc}\n")
+        mode = "公网登录摘要源站" if public else "局域网测试台"
+        parser.exit(1, f"未启动{mode}：{exc}\n")
     return 0
 
 

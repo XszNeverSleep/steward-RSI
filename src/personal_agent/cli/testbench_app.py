@@ -173,7 +173,7 @@ class TestbenchExtension:
         if m := re.fullmatch(r"/api/admin/units/(q-[a-f0-9]+)", route):
             return self._admin().unit(m.group(1))
         if route == "/api/admin/reviews":
-            return self._admin().list()
+            return self._admin().list(include_archived=query.get("archived") == ["1"])
         if m := re.fullmatch(r"/api/admin/reviews/(r-[a-f0-9]+)", route):
             return self._admin().readable(m.group(1))
         return None
@@ -223,11 +223,21 @@ class TestbenchExtension:
             return self._admin().set_unit(m.group(1), m.group(2), body)
         if m := re.fullmatch(r"/api/admin/reviews/(r-[a-f0-9]+)/target", route):
             return self._admin().target(m.group(1), body)
+        if m := re.fullmatch(r"/api/admin/reviews/(r-[a-f0-9]+)/archive", route):
+            if body.get("confirm") is not True:
+                raise ValueError("归档审定单需要确认")
+            return self._admin().archive(m.group(1), archived=body.get("archived") is not False)
+        if m := re.fullmatch(r"/api/admin/reviews/(r-[a-f0-9]+)/diagnose", route):
+            return self._admin().diagnose(m.group(1))
         if m := re.fullmatch(r"/api/admin/reviews/(r-[a-f0-9]+)/preview", route):
-            return self.optimizer.preview({"review_id": m.group(1)} | body)
+            return self.optimizer.preview(body | {"review_id": m.group(1), "from_experimental": True})
         if m := re.fullmatch(r"/api/admin/reviews/(r-[a-f0-9]+)/optimize", route):
             review_id = m.group(1)
-            started = self.optimizer.start({"review_id": review_id, "from_experimental": True} | body)
+            if "diagnosis_fingerprint" in body:
+                diagnosis = self._admin().readable(review_id).get("diagnosis") or {}
+                if diagnosis.get("state") != "done" or diagnosis.get("fingerprint") != body["diagnosis_fingerprint"]:
+                    raise ValueError("审定内容已变更或 Verifier 总结未完成，请返回上一步重新总结")
+            started = self.optimizer.start(body | {"review_id": review_id, "from_experimental": True})
             self._admin().mark_task(review_id, started["task_id"])
             return started
         return None

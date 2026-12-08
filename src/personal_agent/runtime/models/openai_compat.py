@@ -32,6 +32,9 @@ class OpenAICompatClient(ModelClient):
         self.media = media
         self._transport = transport
 
+    def with_media(self, media: MediaStore) -> "OpenAICompatClient":
+        return OpenAICompatClient(self.provider, self.roles, media=media, transport=self._transport)
+
     def _api_key(self) -> str:
         key = os.getenv(self.provider.api_key_env)
         if not key:
