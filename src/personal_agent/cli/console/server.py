@@ -134,7 +134,11 @@ def health_section(store: Any, owner: str, *, include_values: bool = True) -> di
             fields.append({"key": key, "label": label})
     observations = profile.get("observations") or []
     if observations:
-        fields.append({"key": "observations", "label": "指标记录", "value": f"{len(observations)} 条"})
+        entry = {"key": "observations", "label": "指标记录", "value": f"{len(observations)} 条"}
+        if include_values:
+            entry["details"] = [_observation_line(item) for item in observations
+                                if isinstance(item, dict)][:200]
+        fields.append(entry)
     daily = profile.get("daily_records") or {}
     if isinstance(daily, dict):
         for day in sorted(daily, reverse=True)[:MAX_DAILY_ROWS]:
@@ -146,6 +150,26 @@ def health_section(store: Any, owner: str, *, include_values: bool = True) -> di
                 entry["value"] = _daily_value(record)
             fields.append(entry)
     return {"storage": storage, "version": version, "has_profile": bool(profile), "fields": fields}
+
+
+def _observation_line(item: dict[str, Any]) -> str:
+    name = str(item.get("name") or "指标")
+    value = item.get("value")
+    if value is None:
+        shown = str(item.get("result_text") or "")
+    else:
+        shown = f"{value:g}" if isinstance(value, int | float) and not isinstance(value, bool) else str(value)
+        shown = f"{shown} {item.get('unit') or ''}".strip()
+    reference = str(item.get("reference_text") or "")
+    if not reference and item.get("lower") is not None and item.get("upper") is not None:
+        reference = f"{item['lower']}–{item['upper']}"
+    line = f"{name} {shown}".strip()
+    if reference:
+        line += f"（参考 {reference}）"
+    flag = item.get("report_flag")
+    if flag in ("↑", "↓"):
+        line += f" {flag}"
+    return line
 
 
 def _display_field(key: str, value: Any) -> str:
@@ -270,10 +294,12 @@ class Handler(BaseHTTPRequestHandler):
             return self._send_json(HTTPStatus.OK, {"ok": True, "has_key": bool(ensure_api_key()), "catalog": catalog})
         if path.startswith("/api/events/"):
             return self._stream(path.rsplit("/", 1)[-1])
+        if path == "/api/sessions":
+            return self._send_json(HTTPStatus.OK, {"items": self.app.runtime.list_sessions()})
         if path.startswith("/api/sessions/"):
-            session = self.app.runtime.sessions.get(path.rsplit("/", 1)[-1])
+            session_id = path.rsplit("/", 1)[-1]
             return self._send_json(
-                HTTPStatus.OK, session.snapshot() if session else {"messages": [], "has_state": False}
+                HTTPStatus.OK, self.app.runtime.session(session_id).snapshot()
             )
         return self._send_json(HTTPStatus.NOT_FOUND, {"error": "not found"})
 
@@ -350,7 +376,7 @@ class Handler(BaseHTTPRequestHandler):
     def _memory(self, session_id: str, payload: dict[str, Any]) -> None:
         """Memory view/delete runs through the Steward and answers as plain JSON (no chat turn)."""
         action = str(payload.get("action") or "view")
-        if action in {"forget", "forget_health"} and self.app.runtime.session(session_id).busy:
+        if action in {"forget", "forget_health", "forget_risk"} and self.app.runtime.session(session_id).busy:
             return self._send_json(HTTPStatus.CONFLICT, {"error": "正在处理上一条消息，稍后再删除"})
         turn = Turn(
             session_id=session_id,

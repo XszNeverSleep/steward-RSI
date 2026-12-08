@@ -1440,3 +1440,22 @@ def test_resolve_stock_searches_a_shares_first_then_hong_kong(monkeypatch):
     assert [(s.name, s.market) for s in stocks_module.resolve_stock("00700")] == [("腾讯控股", "HK")]
     assert [(s.name, s.market) for s in stocks_module.resolve_stock("腾讯")] == [("腾讯控股", "HK")]
     assert [(s.name, s.market) for s in stocks_module.resolve_stock("贵州茅台")] == [("贵州茅台", "A")]
+
+
+async def test_each_named_stock_is_answered_not_just_the_first(
+    request_factory, ctx_factory, model_factory, monkeypatch
+):
+    _patch_stocks(monkeypatch, _MAOTAI)
+    result, _, _ = await _agent(
+        request_factory, ctx_factory, model_factory,
+        f7_extract(metrics=["return"], stocks=["贵州茅台", "平安银行"]),
+    )
+    out = result.structured_output
+    assert out["status"] == "success"
+    assert "贵州茅台（A股 600519）" in out["explanation"]
+    assert "平安银行（A股 000001）" in out["explanation"]
+    assert out["explanation"].count("不构成投资建议") == 1
+    titles = [item["title"] for item in out["data"]["tables"]]
+    assert any("贵州茅台" in title for title in titles)
+    assert any("平安银行" in title for title in titles)
+    assert len(out["data"]["charts"]) == 2

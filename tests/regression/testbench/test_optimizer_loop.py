@@ -214,6 +214,14 @@ def test_context_files_keep_ability_prompts_of_the_cluster(tmp_path):
     assert "src/personal_agent/agents/financial/prompts/f4_extract.md" in files
     assert len(files) <= MAX_CONTEXT_FILES
 
+    # 具体能力目录优先于整个 financial 根目录：F7 的实现文件必须进上下文。
+    market = base / "market"
+    market.mkdir()
+    (market / "service.py").write_text("z = 3\n", encoding="utf-8")
+    f7 = context_files(tmp_path, [{"module": "financial", "ability": "F7"}])
+    assert "src/personal_agent/agents/financial/market/service.py" in f7
+    assert len(f7) <= MAX_CONTEXT_FILES
+
     # 其他能力簇仍按自己的能力取模板，不会互相挤占。
     other = context_files(tmp_path, [{"module": "financial", "ability": "F2"}])
     assert "src/personal_agent/agents/financial/prompts/f2_extract.md" in other
@@ -505,3 +513,55 @@ def test_human_review_compares_the_replayed_conversations(repo, monkeypatch):
     assert task["replay"]["fixed"] == ["q-1"]
     assert task["gate"]["replay"]["fixed"] == ["q-1"], "门禁要拿到重放的对比行，而不是判成没有基线"
     assert task["gate"]["experimental_ok"] and not task["gate"]["release_ok"]
+
+
+def test_failing_tests_are_fed_back_to_tclaude_for_a_retry(repo, monkeypatch):
+    rel = "src/personal_agent/agents/health/a.py"
+    (repo / "configs" / "optimization_scope.yaml").write_text(yaml.safe_dump(SCOPE), encoding="utf-8")
+    versions = VersionCenter(repo)
+    versions.ensure_baseline()
+
+    def review_loader(review_id):
+        from personal_agent.verification.summary import summarize_batch
+
+        record = {
+            "case": {"case_id": "q-1", "family_id": "q-1", "ability": "H2", "case_type": "用户问题",
+                     "user_input": "我这个月结余多少", "goal_text": "我这个月结余多少", "split": "user"},
+            "outcome": {"status": "success", "reply": "结余 1000 元", "sub_function": "H2"},
+            "verification": {"verdict": "fail", "primary_attribution": "health",
+                             "dimensions": {"content": "fail"},
+                             "checks": [{"dimension": "content", "item": "完成了用户的目标",
+                                         "method": "judge", "passed": False, "detail": "算错了"}]},
+        }
+        summary = summarize_batch([record], batch_id=review_id, source="user")
+        summary.update(complete=True, low_sample=False, optimizer_visible=True,
+                       problem_statement="结余算错", narrative={"issues": []})
+        return summary
+
+    def review_replay(review_id, version_id):
+        return [{"case_id": "q-1", "ability": "H2",
+                 "verdict": "fail" if version_id == "v0" else "pass", "dimensions": {}}]
+
+    def act(cwd, data):
+        if (data.get("evidence") or {}).get("test_feedback"):
+            (cwd / rel).write_text("X = 4\n", encoding="utf-8")
+            return tclaude_result({"hypothesis": "按测试失败修正", "claimed_edits": [{"path": rel}]})
+        (cwd / rel).write_text("X = 3\n", encoding="utf-8")
+        return tclaude_result({"hypothesis": "第一次尝试", "claimed_edits": [{"path": rel}]})
+
+    runner = FakeTClaude(act)
+    service = OptimizerService(
+        repo, None, versions, backend_factory=lambda: TClaudeBackend(runner=runner),
+        review_loader=review_loader, review_replay=review_replay,
+        checks=lambda root: {"unit": {"ok": "X = 4" in (root / rel).read_text(encoding="utf-8")}},
+    )
+    task_id = service.start({"review_id": "r-test"})["task_id"]
+    deadline = time.monotonic() + 30
+    while service.running and time.monotonic() < deadline:
+        time.sleep(0.02)
+    task = service.get(task_id)
+    assert task["state"] == "evaluated", task.get("error")
+    assert len(task["attempts"]) == 2
+    assert task["attempts"][0]["tests"][0]["suite"] == "unit"
+    assert "test_feedback" in runner.calls[1]["brief"]
+    assert "+X = 4" in versions.diff(task["candidate_version"])

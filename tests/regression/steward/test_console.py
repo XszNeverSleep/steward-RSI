@@ -1,3 +1,5 @@
+import asyncio
+import base64
 import json
 import threading
 from http.client import HTTPConnection
@@ -9,7 +11,8 @@ from personal_agent.agents.registry import AgentRegistry
 from personal_agent.agents.steward.agent import StewardAgent
 from personal_agent.agents.steward.memory import JsonMemoryStore
 from personal_agent.cli.console.server import STATIC_DIR, make_server
-from personal_agent.cli.console.session import ConsoleRuntime
+from personal_agent.cli.console.session import ConsoleRuntime, Turn
+from personal_agent.cli.conversation_log import ConversationLog
 from personal_agent.contracts.agent import AgentResult, AgentStatus, Usage
 from personal_agent.contracts.capability import CapabilitySpec
 from personal_agent.runtime.models.client import ModelResponse
@@ -50,7 +53,7 @@ class FakeAgent:
         )
 
 
-def _serve(tmp_path: Path, *, record_models: bool = True, store=None):
+def _components(tmp_path: Path):
     model = RouteModel([
         {"intent": "task", "steps": [{"id": "s1", "domain": "financial", "goal": "算预算"}]},
         {"intent": "memory", "memory_op": "view"},
@@ -59,9 +62,15 @@ def _serve(tmp_path: Path, *, record_models: bool = True, store=None):
     registry.register(FakeAgent())
     steward = StewardAgent(registry, memory=JsonMemoryStore(tmp_path, owner="local"))
     registry.register(steward)
+    return model, registry
+
+
+def _serve(tmp_path: Path, *, record_models: bool = True, store=None, transcript=None):
+    model, registry = _components(tmp_path)
     server = make_server(
         "127.0.0.1", 0,
-        ConsoleRuntime(models=model, registry=registry, store=store, record_models=record_models),
+        ConsoleRuntime(models=model, registry=registry, store=store, record_models=record_models,
+                       transcript=transcript),
     )
     threading.Thread(target=server.serve_forever, daemon=True).start()
     return server
@@ -395,3 +404,24 @@ def test_save_consent_dialog_is_wired_to_the_answer_endpoint():
     assert "syncConsentDialog(payload.ask)" in html
     assert 'answers: { confirm: approved ? "确认" : "拒绝" }' in html
     assert 'post("/api/answer", { ask_id: ask.ask_id' in html
+
+
+def test_sessions_survive_a_console_restart(tmp_path, monkeypatch):
+    monkeypatch.setenv("HEALTH_ENCRYPTION_KEY", base64.b64encode(b"a" * 32).decode())
+    log = ConversationLog.open_default(tmp_path / "log.sqlite3")
+    assert log is not None
+
+    model, registry = _components(tmp_path)
+    runtime = ConsoleRuntime(models=model, registry=registry, store=None, record_models=False,
+                             persist_traces=False, transcript=log)
+    asyncio.run(runtime.run_turn(Turn(session_id="s1", text="帮我算预算"), lambda item: None))
+
+    model, registry = _components(tmp_path)
+    restarted = ConsoleRuntime(models=model, registry=registry, store=None, record_models=False,
+                               persist_traces=False, transcript=log)
+    restored = restarted.session("s1")
+    assert [m["text"] for m in restored.messages] == ["帮我算预算", "预算 900 元。"]
+    items = restarted.list_sessions()
+    assert items[0]["session_id"] == "s1"
+    assert items[0]["last_user"] == "帮我算预算"
+    assert items[0]["messages"] == 2

@@ -22,6 +22,7 @@ from personal_agent.runtime.storage.encrypted import EncryptedJsonStore, StoreEr
 
 LOG_PATH = REPO_ROOT / "artifacts/conversation-log/log.sqlite3"
 UNIT = "unit"
+SESSION = "session"
 CHAIN_LIMIT = 80
 TEXT_LIMIT = 200
 SECTION_LIMIT = 300
@@ -56,6 +57,23 @@ class ConversationLog(EncryptedJsonStore):
     def count_units(self) -> int:
         """Row count without decrypting: the sidebar badge asks for this every few seconds."""
         return len(self.list_ids(UNIT))
+
+    def save_session(self, owner: str, record: dict) -> None:
+        """Persist one console conversation so the sidebar survives a restart."""
+        self.mutate(owner, SESSION, lambda _old: record, record_id=str(record["session_id"]))
+
+    def session(self, owner: str, session_id: str) -> dict | None:
+        return self.read(owner, SESSION, session_id)[0]
+
+    def sessions(self, owner: str) -> list[dict]:
+        out = []
+        for found_owner, session_id in self.list_ids(SESSION):
+            if found_owner != owner:
+                continue
+            record, _version = self.read(owner, SESSION, session_id)
+            if record is not None:
+                out.append(record)
+        return out
 
     def units(self) -> list[dict]:
         out = []

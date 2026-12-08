@@ -1085,3 +1085,62 @@ async def test_chitchat_sees_recent_history(tmp_path):
     done = await turn(steward, make_ctx("嗯", model, constraints={"steward_session": session}))
     assert done.structured_output["explanation"] == "好的，我记着呢。"
     assert "昨天我的睡眠怎么样" in model.requests[-1].messages[-2].content
+
+
+RISK_ASSESSMENT_DATA = {
+    "steps": [{
+        "capability": "F5",
+        "status": "need_info",
+        "data": {
+            "assessment": {"level": "balanced", "level_cn": "平衡型", "total_score": 24,
+                           "assessed_at": "2026-12-08", "expires_on": "2027-12-08"},
+            "state": {"answers": {"1": "B", "2": "E", "3": "C"}},
+        },
+    }]
+}
+
+
+async def test_completed_risk_assessment_is_remembered_and_reused(tmp_path):
+    model = FakeModel(routes=[plan(step("s1", "financial", "我有 20 万闲钱怎么理财")),
+                              plan(step("s1", "financial", "我有 20 万闲钱怎么理财"))])
+    financial = FakeAgent("financial", [product(data=RISK_ASSESSMENT_DATA), product(explanation="配置如下。")])
+    _, steward = build(tmp_path, model, financial=financial)
+
+    await turn(steward, make_ctx("我有 20 万闲钱怎么理财", model))
+    store = JsonMemoryStore(tmp_path, owner="tester")
+    saved = store.load().domain_state["financial"]["risk_assessment"]
+    assert saved["level"] == "balanced" and saved["score"] == 24
+    assert saved["level_cn"] == "平衡型" and saved["answers"] == {"1": "B", "2": "E", "3": "C"}
+
+    await turn(steward, make_ctx("我有 20 万闲钱怎么理财", model))
+    seeded = financial.requests[1].constraints["risk_assessment"]
+    assert seeded["level"] == "balanced" and seeded["assessed_at"] == "2026-12-08"
+    assert seeded["answers"] == {"1": "B", "2": "E", "3": "C"}
+
+
+async def test_risk_assessment_can_be_cleared_from_the_drawer(tmp_path):
+    store = JsonMemoryStore(tmp_path, owner="tester")
+    store.set_domain_state("financial", {"risk_assessment": {"level": "balanced", "assessed_at": "2026-12-08"}})
+    model = FakeModel()
+    _, steward = build(tmp_path, model, financial=FakeAgent("financial", []))
+
+    await turn(steward, make_ctx("", model, constraints={"ui_action": {"action": "forget_risk"}}))
+    assert store.load().domain_state["financial"]["risk_assessment"] is None
+
+
+def test_long_session_keeps_recent_turns_and_digests_older():
+    from personal_agent.agents.steward.agent import _history_text
+    from personal_agent.agents.steward.models import SessionState
+
+    session = SessionState()
+    for index in range(45):
+        session.remember("user", f"第 {index} 轮问题")
+        session.remember("steward", f"第 {index} 轮回答")
+
+    assert len(session.messages) == 40
+    assert session.history_digest and "第 0 轮问题" in session.history_digest[0]
+
+    text = _history_text(session)
+    assert "[更早对话摘要]" in text
+    assert "第 44 轮问题" in text and "第 44 轮回答" in text
+    assert "第 0 轮问题" in text  # folded, not forgotten

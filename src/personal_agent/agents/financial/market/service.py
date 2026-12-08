@@ -411,11 +411,11 @@ def _stock_period(extraction: ExtractionResult, today: date) -> date | None:
 async def _run_stocks(
     ctx: ExecutionContext, extraction: ExtractionResult, today: date, usages: list[Usage]
 ) -> AgentResult | None:
-    """Answer a question about the individual A-shares the extractor marked as ``stocks``.
+    """Answer questions about the individual stocks the extractor marked as ``stocks``.
 
-    One match is answered; several matches are put to the user as a choice; a name that is not
-    an A-share is reported as out of scope. Asking whether to buy or sell keeps the index
-    flow's L2 rule and never gives a recommendation.
+    Every named stock is loaded and explained; a short name that means several stocks is put to
+    the user as a choice; a name that is not an A-share/HK stock is reported as out of scope.
+    Asking whether to buy or sell keeps the index flow's L2 rule and never gives a recommendation.
     """
     asked = [name for name in dict.fromkeys(extraction.stocks) if name]
     flags = set(extraction.flags)
@@ -466,29 +466,52 @@ async def _run_stocks(
             missing_fields=["stock"], notes=notes,
         )
 
-    stock = stocks[0]
-    try:
-        series = await asyncio.to_thread(stock_history, stock)
-    except MarketStockUnavailable as exc:
+    unique: list[Stock] = []
+    seen_codes: set[str] = set()
+    for stock in stocks:
+        if stock.code not in seen_codes:
+            seen_codes.add(stock.code)
+            unique.append(stock)
+
+    start = _stock_period(extraction, today) or minus_months(today, STOCK_DEFAULT_MONTHS)
+    explanations: list[str] = []
+    charts: list[Chart] = []
+    tables: list[dict] = []
+    loaded = 0
+    for stock in unique:
+        try:
+            series = await asyncio.to_thread(stock_history, stock)
+        except MarketStockUnavailable as exc:
+            notes.append(f"{stock.label} 行情暂时不可用（{exc}），本次没有返回。")
+            continue
+        rows = series["rows"]
+        # The user's period, or the last three months when none was given. A-share and Hong Kong
+        # trading calendars differ, so the window is cut by date, not by a number of trading days.
+        window = [r for r in rows if r["date"] >= start.isoformat()] or rows[:1]
+        explanations.append(_stock_explanation(stock, window, series, extraction, "", include_risk_note=False))
+        stock_charts, stock_tables = _stock_visuals(stock, window, series)
+        charts.extend(stock_charts)
+        tables.extend(stock_tables)
+        _emit(
+            ctx, "market_stock_loaded",
+            {"code": stock.code, "name": stock.name, "rows": len(window), "source": series["source"]}, "retrieve",
+        )
+        usages.append(Usage(tool_calls=1))
+        loaded += 1
+        if series["source"] == "cache":
+            notes.append(f"{stock.label}：数据源暂时不可用，显示的是 {series['as_of']} 的缓存数据。")
+    if not loaded:
         return _failure(
-            ctx, ErrorCode.MODEL_API_ERROR, f"stock data unavailable: {exc}",
+            ctx, ErrorCode.MODEL_API_ERROR, "stock data unavailable",
             retryable=True, usage=_sum_usage(usages),
         )
-    rows = series["rows"]
-    start = _stock_period(extraction, today) or minus_months(today, STOCK_DEFAULT_MONTHS)
-    # The user's period, or the last three months when none was given. A-share and Hong Kong
-    # trading calendars differ, so the window is cut by date, not by a number of trading days.
-    window = [r for r in rows if r["date"] >= start.isoformat()] or rows[:1]
-    explanation = _stock_explanation(stock, window, series, extraction, advice_note)
-    charts, tables = _stock_visuals(stock, window, series)
-    _emit(
-        ctx, "market_stock_loaded",
-        {"code": stock.code, "name": stock.name, "rows": len(window), "source": series["source"]}, "retrieve",
+    if advice_note:
+        explanations.append(advice_note)
+    explanations.append(STOCK_RISK_NOTE)
+    return _stock_result(
+        ctx, status, safety, "\n\n".join(explanations), usages,
+        notes=notes, charts=charts, tables=tables,
     )
-    usages.append(Usage(tool_calls=1))
-    if series["source"] == "cache":
-        notes.append(f"数据源暂时不可用，显示的是 {series['as_of']} 的缓存数据。")
-    return _stock_result(ctx, status, safety, explanation, usages, notes=notes, charts=charts, tables=tables)
 
 
 def _stock_visuals(stock: Stock, window: list[dict], series: dict) -> tuple[list[Chart], list[dict]]:
@@ -567,7 +590,8 @@ def _stock_result(
 
 
 def _stock_explanation(
-    stock: Stock, window: list[dict], series: dict, extraction: ExtractionResult, advice_note: str
+    stock: Stock, window: list[dict], series: dict, extraction: ExtractionResult, advice_note: str,
+    *, include_risk_note: bool = True,
 ) -> str:
     """Historical facts only; every number comes from the fetched series.
 
@@ -602,7 +626,8 @@ def _stock_explanation(
         lines.append(f"- 总市值约 {last['market_cap'] / 1e8:.0f} 亿元。")
     if advice_note:
         lines.append(advice_note)
-    lines.append(STOCK_RISK_NOTE)
+    if include_risk_note:
+        lines.append(STOCK_RISK_NOTE)
     return "\n".join(lines)
 
 

@@ -367,6 +367,24 @@ class StewardAgent:
             return False
         return True
 
+    def _remember_risk_assessment(
+        self, ctx: ExecutionContext, outcomes: list[StepOutcome], store: MemoryStore,
+    ) -> bool:
+        """Keep the last completed F5 questionnaire; F5 reuses it for a year via constraints."""
+        record = _risk_assessment_record(outcomes)
+        if record is None:
+            return False
+        try:
+            store.set_domain_state("financial", {"risk_assessment": record})
+        except StoreError as exc:
+            ctx.tracer.emit(
+                "memory_write_failed",
+                {"what": "risk_assessment", "error": str(exc)[:200]},
+                agent_id=self.agent_id,
+            )
+            return False
+        return True
+
     async def _finish(
         self, ctx: ExecutionContext, session: SessionState, outcomes: list[StepOutcome],
         usage: Usage, store: JsonMemoryStore, doc: MemoryDoc, stored: list[MemoryFact],
@@ -380,7 +398,9 @@ class StewardAgent:
             pendings, payloads, _, more_used, _ = self._collect_asks(outcomes, doc)
             used = {**used, **more_used}
 
-        if self._remember_diagnosis(ctx, outcomes, store):
+        changed = self._remember_diagnosis(ctx, outcomes, store)
+        changed = self._remember_risk_assessment(ctx, outcomes, store) or changed
+        if changed:
             doc = store.load()
 
         l3 = [o for o in outcomes if o.safety_level == "L3"]
@@ -476,12 +496,16 @@ class StewardAgent:
         capability_id = None
         passed = self._passed_text(step, prior, consent)
         if step.domain == adapters.FINANCIAL:
+            seed = dict(ctx.request.constraints or {})
+            saved_assessment = _saved_risk_assessment(doc)
+            if saved_assessment and "risk_assessment" not in seed:
+                seed["risk_assessment"] = saved_assessment
             handoff = adapters.build_handoff(
                 step,
                 profile=_profile(doc),
                 financial_state=session.financial_state,
                 today=date.today().isoformat(),
-                seed=ctx.request.constraints,
+                seed=seed,
             )
             goal = goal or handoff.goal
             constraints = handoff.constraints
@@ -685,6 +709,11 @@ class StewardAgent:
         elif ui.get("action") == "forget_health":
             try:
                 store.set_domain_state("health", {"fields": {}, "updated_at": date.today().isoformat()})
+            except StoreError:
+                pass
+        elif ui.get("action") == "forget_risk":
+            try:
+                store.set_domain_state("financial", {"risk_assessment": None})
             except StoreError:
                 pass
         doc = store.load()
@@ -996,12 +1025,19 @@ def _memory_text(doc: MemoryDoc, *, include_insights: bool = False) -> str:
         insight = _diagnosis_line(doc)
         if insight:
             lines.append(insight)
+        risk = _saved_risk_assessment(doc)
+        if risk:
+            level = risk.get("level_cn") or RISK_LEVEL_CN.get(str(risk.get("level")), str(risk.get("level")))
+            until = f"，有效期至 {risk['expires_on']}" if risk.get("expires_on") else ""
+            lines.append(f"- 风险测评：{level}（{risk.get('assessed_at', '')}{until}）")
     if not lines:
         return "我还没有记住任何信息。你告诉我的收入、支出、存款，我可以记下来，下次直接用。"
     return "我记住了这些：\n" + "\n".join(lines)
 
 
 RATING_CN = {"healthy": "健康", "watch": "关注", "risk": "风险", "na": "N/A"}
+RISK_LEVEL_CN = {"conservative": "保守型", "moderate": "稳健型", "balanced": "平衡型",
+                 "growth": "成长型", "aggressive": "进取型"}
 
 
 def _diagnosis_line(doc: MemoryDoc) -> str:
@@ -1074,6 +1110,39 @@ def _diagnosis_summary(outcomes: list[StepOutcome]) -> dict[str, Any] | None:
     return None
 
 
+def _saved_risk_assessment(doc: MemoryDoc) -> dict[str, Any] | None:
+    """The completed F5 assessment kept in memory, passed back through constraints."""
+    financial = doc.domain_state.get("financial") or {}
+    record = financial.get("risk_assessment")
+    return record if isinstance(record, dict) and record.get("level") else None
+
+
+def _risk_assessment_record(outcomes: list[StepOutcome]) -> dict[str, Any] | None:
+    """A completed F5 questionnaire in this turn, reduced to the Assessment shape F5 reads back."""
+    for outcome in reversed(outcomes):
+        if outcome.step.domain != adapters.FINANCIAL:
+            continue
+        data = (outcome.result.structured_output or {}).get("data") or {}
+        steps = data.get("steps") if isinstance(data.get("steps"), list) else [data]
+        for step in reversed(steps):
+            if not isinstance(step, dict) or step.get("capability") not in (None, "F5"):
+                continue
+            step_data = step.get("data") or {}
+            assessment = step_data.get("assessment")
+            if not isinstance(assessment, dict) or not assessment.get("level"):
+                continue
+            answers = (step_data.get("state") or {}).get("answers") or assessment.get("answers") or {}
+            return {
+                "level": assessment["level"],
+                "score": assessment.get("total_score", assessment.get("score")),
+                "assessed_at": assessment.get("assessed_at"),
+                "answers": answers,
+                "level_cn": assessment.get("level_cn", ""),
+                "expires_on": assessment.get("expires_on", ""),
+            }
+    return None
+
+
 def _number(value: Any) -> float | None:
     if isinstance(value, bool):
         return None
@@ -1137,7 +1206,36 @@ def _pending_text(session: SessionState) -> str:
 
 
 def _history_text(session: SessionState) -> str:
-    return "\n".join(f"{m.get('role')}: {m.get('text')}" for m in session.messages[-6:]) or "无"
+    """Recent turns verbatim, older ones as a short digest so long sessions keep continuity."""
+    messages = session.messages
+    recent = messages[-HISTORY_RECENT:]
+    older = messages[:-HISTORY_RECENT]
+    digest = list(session.history_digest)
+    digest += [
+        f"{m.get('role')}: {_clip_line(m.get('text'), HISTORY_DIGEST_CHARS)}" for m in older
+    ]
+    parts: list[str] = []
+    if digest:
+        parts.append("[更早对话摘要]\n" + "\n".join(digest[-HISTORY_DIGEST_MESSAGES:]))
+    parts.append("\n".join(
+        f"{m.get('role')}: {_clip_line(m.get('text'), HISTORY_MESSAGE_CHARS)}" for m in recent
+    ))
+    text = "\n".join(parts)
+    if not text:
+        return "无"
+    return text[-HISTORY_TEXT_LIMIT:] if len(text) > HISTORY_TEXT_LIMIT else text
+
+
+HISTORY_RECENT = 20
+HISTORY_DIGEST_MESSAGES = 80
+HISTORY_MESSAGE_CHARS = 600
+HISTORY_DIGEST_CHARS = 80
+HISTORY_TEXT_LIMIT = 6000
+
+
+def _clip_line(value: Any, limit: int) -> str:
+    text = str(value or "").replace("\n", " ").strip()
+    return text[:limit] + ("…" if len(text) > limit else "")
 
 
 def _last_failed_text(session: SessionState) -> str:
