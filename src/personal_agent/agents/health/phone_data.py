@@ -10,6 +10,7 @@ from typing import Literal, Protocol
 from pydantic import Field, PrivateAttr, model_validator
 
 from personal_agent.agents.health.context import HealthContext, HealthError
+from personal_agent.agents.health.daily_archive import archive_daily_phone_data
 from personal_agent.agents.health.schemas import HealthAbilityResult, HealthModel
 
 PHONE_METRICS = {
@@ -219,6 +220,27 @@ def normalize_sample(sample):
     return row
 
 
+def _with_daily_archive(
+    ctx: HealthContext, responses: dict, result: HealthAbilityResult, *, stale: bool, complete: bool
+) -> HealthAbilityResult:
+    """Attach the local archive outcome to a successful cache query."""
+    days, error = archive_daily_phone_data(ctx, responses, stale=stale, complete=complete)
+    data = dict(result.data)
+    if days:
+        data["stored_in_profile"] = True
+        data["archived_days"] = days
+        text = (
+            f" 已按Mac自然日归档到本机加密健康档案：{'、'.join(days)}；"
+            "档案只保留聚合摘要，逐条样本仍在独立加密缓存。"
+        )
+    elif error and ctx.auto_archive_daily:
+        data["archive_error"] = error
+        text = f" {error}。"
+    else:
+        return result
+    return result.model_copy(update={"data": data, "explanation": result.explanation + text})
+
+
 async def query_phone_health_data(
     ctx: HealthContext, request: PhoneDataRequest
 ) -> HealthAbilityResult:
@@ -270,9 +292,19 @@ async def query_phone_health_data(
         responses[metric] = data
         stale |= old
         complete &= bool(data.get("rangeComplete")) and not data.get("truncated", False)
+    if ctx.synthetic_data and getattr(provider, "delivery_mode", "pull") == "synthetic":
+        for data in responses.values():
+            data["stale"] = False
+        return HealthAbilityResult(
+            sub_function="HEALTH_DATA", safety_level="L0",
+            data={"metrics": responses, "stale": False, "complete": complete,
+                  "source": "synthetic_demo", "synthetic": True, "sync_completed": False,
+                  "external_model_sent": False, "stored_in_profile": False},
+            explanation="已读取当前演示身份的合成健康记录；不来自真实用户、未连接手机，也未自动保存到档案。",
+        )
     if getattr(provider, "delivery_mode", "pull") == "push":
         waiting = stale or not complete
-        return HealthAbilityResult(
+        result = HealthAbilityResult(
             status="need_info" if waiting else "success",
             sub_function="HEALTH_DATA",
             safety_level="L0",
@@ -293,6 +325,9 @@ async def query_phone_health_data(
                 else "已读取手机最近一次主动上传的加密缓存，保留采样/上传时间；没有反向拉取或上传外部模型。"
             ),
         )
+        if waiting:
+            return result
+        return _with_daily_archive(ctx, responses, result, stale=stale, complete=complete)
     sync_error = None
     want_sync = request.sync_mode == "sync_now" or (request.sync_mode == "sync_if_stale" and stale)
     if want_sync:
@@ -341,7 +376,7 @@ async def query_phone_health_data(
                 explanation="本次要求先同步再回答，但同步未完成；不把旧缓存当作最新数据。"
                 + sync_error,
             )
-    return HealthAbilityResult(
+    result = HealthAbilityResult(
         sub_function="HEALTH_DATA",
         safety_level="L0",
         data={
@@ -354,8 +389,9 @@ async def query_phone_health_data(
             "stored_in_profile": False,
             "external_model_sent": False,
         },
-        explanation="已按需查询加密手机缓存，未发送到外部模型或自动写入健康档案。过期/截断/覆盖不足需先核对，不作实时或诊断依据。",
+        explanation="已按需查询加密手机缓存，未发送到外部模型。过期/截断/覆盖不足需先核对，不作实时或诊断依据。",
     )
+    return _with_daily_archive(ctx, responses, result, stale=stale, complete=complete)
 
 
 async def sync_phone_health_data(

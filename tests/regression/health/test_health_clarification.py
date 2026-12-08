@@ -4,6 +4,7 @@ from contextlib import asynccontextmanager
 from types import SimpleNamespace
 
 import pytest
+from conftest import ScreeningModel
 
 from personal_agent.agents.health.agent import HealthAgent
 from personal_agent.agents.health.context import ClarificationVault, HealthContext, HealthError
@@ -28,11 +29,11 @@ class Tracer:
         self.events.append((event_type, payload))
 
 
-class Planner:
+class Planner(ScreeningModel):
     def __init__(self):
         self.calls = 0
 
-    async def complete(self, request):
+    async def complete_inner(self, request):
         self.calls += 1
         return ModelResponse(
             content=json.dumps(
@@ -71,6 +72,15 @@ def setup(tmp_path):
     return agent, runtime, charges
 
 
+def free_text(agent, runtime, **scripting):
+    """Reading pasted text / symptom answers goes through the model, as in production."""
+    agent.allow_model_data = True
+    runtime.models = Planner()
+    for name, value in scripting.items():
+        setattr(runtime.models, name, value)
+    return runtime.models
+
+
 async def answer(agent, runtime, result, values):
     runtime.request = runtime.request.model_copy(
         update={
@@ -101,7 +111,8 @@ async def test_free_text_only_plans_once(setup):
     first = await agent.run(runtime)
     done = await answer(agent, runtime, first, {"weight_kg": 80})
     assert done.status == AgentStatus.SUCCESS and runtime.models.calls == 1
-    assert charges[0].model_calls == 1 and charges[1].model_calls == 0
+    # The free-text turn is screened once and planned once; the resume turn does neither again.
+    assert charges[0].model_calls == 2 and charges[1].model_calls == 0
     assert charges[1].input_tokens == 0
 
 
@@ -140,6 +151,48 @@ async def test_h6_partial_answers_and_rotation(setup):
     assert all(sum(b["minutes"] for b in s["blocks"]) == 40 for s in sessions)
     runtime.request.clarification_answers = {"resume_token": old, "venue": "home"}
     assert (await agent.run(runtime)).status == AgentStatus.BLOCKED
+
+
+async def test_h6_success_is_expanded_into_a_week_by_the_reply_stage(tmp_path):
+    store = SQLiteHealthStore(tmp_path / "exercise.db", os.urandom(32))
+    agent = HealthAgent(owner="synthetic-owner", store=store, allow_model_data=True)
+    prompts = []
+
+    class Writer:
+        async def complete(self, request):
+            prompts.append(str(request.messages[0].content))
+            return ModelResponse(
+                content="周一：快走热身 5 分钟，快走 20 分钟，拉伸 5 分钟。\n周三：同样安排。",
+                model="synthetic-model",
+                usage=Usage(model_calls=1, input_tokens=20, output_tokens=20),
+            )
+
+    charges = []
+    runtime = ExecutionContext(
+        request=AgentRequest(
+            task_id="task",
+            trace_id="trace",
+            invocation_id="inv",
+            goal="给我个运动计划",
+            capability_id="H6",
+            constraints={"arguments": {
+                "goal": "fat_loss", "sessions_per_week": 2, "minutes_per_session": 30,
+                "venue": "outdoor", "limitations": [],
+            }},
+        ),
+        models=Writer(),
+        tools=None,
+        tracer=Tracer(),
+        budget=SimpleNamespace(charge=lambda usage: charges.append(usage)),
+        media=None,
+        profiles=None,
+        policy=None,
+    )
+    done = await agent.run(runtime)
+    assert done.status == AgentStatus.SUCCESS
+    assert done.summary.startswith("周一")
+    assert len(done.structured_output["data"]["sessions"]) == 2
+    assert prompts and "一周安排" in prompts[0]
 
 
 @pytest.mark.parametrize(
@@ -217,12 +270,17 @@ async def test_current_tool_permission_is_rechecked(setup):
 async def test_red_flag_interrupts_and_invalidates_old_task(setup, in_goal):
     agent, runtime, _ = setup
     first = await agent.run(runtime)
+    free_text(agent, runtime).verdicts = {
+        "胸痛": {"emergency": True, "emergency_code": "chest"},
+        "呼吸困难": {"emergency": True, "emergency_code": "breathing"},
+    }
     if in_goal:
         runtime.request.goal = "运动时胸痛，持续半小时，冷汗"
         result = await answer(agent, runtime, first, {"weight_kg": 80})
     else:
         result = await answer(agent, runtime, first, {"symptoms": "呼吸困难，嘴唇发紫"})
     assert result.structured_output["safety_level"] == "L3"
+    # The emergency is found by screening; the planner is never reached.
     assert runtime.models.calls == 0
     runtime.request.goal = "计算BMI"
     assert (await answer(agent, runtime, first, {"weight_kg": 80})).status == AgentStatus.BLOCKED
@@ -254,7 +312,7 @@ async def test_delete_clears_resume_payloads_and_generation(setup):
 async def test_external_delete_invalidates_separate_vault(setup):
     agent, runtime, _ = setup
     first = await agent.run(runtime)
-    agent.store.delete_all(agent.owner, agent.store.generation(agent.owner))
+    agent.store.delete_all(agent.owner, agent.store.generation(agent.owner), agent.store.read_profile(agent.owner)[1])
     assert (await answer(agent, runtime, first, {"weight_kg": 80})).status == AgentStatus.BLOCKED
 
 
@@ -277,6 +335,11 @@ async def test_report_missing_text_can_complete_k1(setup):
     agent, runtime, _ = setup
     runtime.request.capability_id = "health.k1"
     runtime.request.constraints = {}
+    free_text(agent, runtime).reports = {
+        "尿酸 486": [
+            {"row_id": "1", "name": "尿酸", "value": 486, "unit": "μmol/L", "lower": 208, "upper": 428}
+        ]
+    }
     first = await agent.run(runtime)
     draft = await answer(agent, runtime, first, {"text": "尿酸 486 μmol/L (208-428)"})
     assert draft.status == AgentStatus.NEEDS_INPUT
@@ -318,7 +381,7 @@ async def test_k2_nested_body_and_exercise_completion(setup):
     assert agent.store.read_profile(agent.owner) == ({}, 0)
 
 
-async def test_diet_missing_allergy_and_unknown_breakfast(setup):
+async def test_diet_optional_allergy_then_consumed_breakfast(setup):
     agent, runtime, _ = setup
     runtime.request.capability_id = "H5"
     runtime.request.constraints = {
@@ -326,13 +389,13 @@ async def test_diet_missing_allergy_and_unknown_breakfast(setup):
             "mode": "estimate_then_plan",
             "items": [{"name": "米饭", "grams": 200}],
             "target_kcal": 1918,
+            "allergies": ["牛奶"],
         }
     }
     first = await agent.run(runtime)
-    assert first.clarification.missing_fields == ["allergies"]
-    second = await answer(agent, runtime, first, {"allergies": ["牛奶"]})
-    assert second.clarification.missing_fields == ["consumed_kcal"]
-    done = await answer(agent, runtime, second, {"consumed_kcal": 300})
+    # Allergies no longer block planning; only the already-eaten calories are still required.
+    assert first.clarification.missing_fields == ["consumed_kcal"]
+    done = await answer(agent, runtime, first, {"consumed_kcal": 300})
     assert done.structured_output["data"]["remaining_kcal"] == 1386
     assert not any(x["name"] == "牛奶" for x in done.structured_output["data"]["plan"]["items"])
 
@@ -417,6 +480,8 @@ async def test_k4_image_redirect_can_resume_text(setup):
     agent, runtime, _ = setup
     runtime.request.capability_id = "health.k4"
     runtime.request.constraints = {"arguments": {"has_image": True}}
+    free_text(agent, runtime, verdicts={
+        "鼻塞": {"symptom_present": True, "triage_departments": ["耳鼻喉科"]}})
     first = await agent.run(runtime)
     done = await answer(
         agent,
@@ -426,6 +491,7 @@ async def test_k4_image_redirect_can_resume_text(setup):
     )
     assert done.status == AgentStatus.SUCCESS
     assert done.structured_output["safety_level"] == "L1"
+    assert done.structured_output["data"]["steps"][-1]["data"]["departments"] == ["耳鼻喉科"]
 
 
 def test_pending_capacity_and_copy_isolation():
@@ -498,6 +564,9 @@ def test_confirmation_action_and_payload_are_independent():
 async def test_long_clarification_red_flag_is_not_blocked_by_schema(setup):
     agent, runtime, _ = setup
     first = await agent.run(runtime)
+    free_text(agent, runtime, verdicts={
+        "呼吸困难": {"emergency": True, "emergency_code": "breathing"}})
     result = await answer(agent, runtime, first, {"symptoms": "描述" * 3000 + "呼吸困难"})
     assert result.structured_output["safety_level"] == "L3"
+    # The emergency keyword only forces screening of the answer; the planner is never reached.
     assert runtime.models.calls == 0

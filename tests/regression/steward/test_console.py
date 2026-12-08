@@ -3,6 +3,8 @@ import threading
 from http.client import HTTPConnection
 from pathlib import Path
 
+import pytest
+
 from personal_agent.agents.registry import AgentRegistry
 from personal_agent.agents.steward.agent import StewardAgent
 from personal_agent.agents.steward.memory import JsonMemoryStore
@@ -129,6 +131,138 @@ def test_console_rejects_a_second_turn_while_busy(tmp_path):
         server.server_close()
 
 
+@pytest.mark.parametrize("enabled", [True, False])
+@pytest.mark.parametrize("record_models", [True, False])
+def test_console_thinking_applies_to_steward_and_child_and_answer(tmp_path, monkeypatch, enabled, record_models):
+    import personal_agent.cli.console.session as session_module
+    from personal_agent.agents.financial.models_policy import without_reasoning
+    from personal_agent.runtime.models.client import Message, ModelRequest
+
+    monkeypatch.setattr(session_module, "TRACE_DIR", tmp_path / "traces")
+    server = _serve(tmp_path, record_models=record_models)
+    runtime = server.RequestHandlerClass.app.runtime
+    model = runtime.models
+    captured = []
+    original = model.complete
+
+    async def record(request):
+        captured.append(request)
+        if request.role == "sub_agent":
+            return ModelResponse(content="合成子模型回复", model="fake")
+        return await original(request)
+
+    async def child(ctx):
+        from personal_agent.contracts.agent import ClarificationRequest
+
+        await without_reasoning(ctx.models).complete(ModelRequest(
+            role="sub_agent", messages=[Message(role="user", content="合成预算说明")], params={"reasoning_effort": "none"}
+        ))
+        if not ctx.request.clarification_answers:
+            clarification = {"question": "需要月收入", "missing_fields": ["monthly_income"], "resume_token": "synthetic-resume",
+                             "questions": [{"id": "f1", "field": "monthly_income", "label": "月收入", "kind": "number"}]}
+            return AgentResult(status=AgentStatus.NEEDS_INPUT, summary="请补充收入", trace_id=ctx.request.trace_id,
+                               structured_output={"status": "need_info", "safety_level": "L1", "clarification": clarification},
+                               clarification=ClarificationRequest.model_validate(clarification))
+        return AgentResult(status=AgentStatus.SUCCESS, summary="合成子任务", trace_id=ctx.request.trace_id)
+
+    monkeypatch.setattr(model, "complete", record)
+    monkeypatch.setattr(runtime.registry.get("financial"), "run", child)
+    port = server.server_address[1]
+    try:
+        accepted = _post(port, "/api/chat", {"session_id": "thinking", "text": "帮我算预算", "thinking_enabled": enabled})
+        result = next(item["payload"] for item in _stream(port, accepted["request_id"]) if item["type"] == "result")
+        assert result["thinking_enabled"] is enabled
+        assert {r.role for r in captured} == {"steward", "sub_agent"}
+        effort = "high" if enabled else "no_think"
+        assert all(r.params["reasoning_effort"] == effort for r in captured)
+        if record_models:
+            entries = [json.loads(line) for line in Path(result["calls_file"]).read_text().splitlines()]
+            calls = [e for e in entries if e["type"] == "model_call"]
+            assert {e["role"] for e in calls} == {"steward", "sub_agent"}
+            assert all(e["request"]["params"]["reasoning_effort"] == effort for e in calls)
+        else:
+            assert result["calls_file"] is None
+        captured.clear()
+        accepted = _post(port, "/api/answer", {"session_id": "thinking", "ask_id": result["ask"]["ask_id"],
+                          "answers": {"f1": 20000}, "thinking_enabled": not enabled})
+        answered = next(item["payload"] for item in _stream(port, accepted["request_id"]) if item["type"] == "result")
+        assert answered["thinking_enabled"] is not enabled and answered["status"] == "success"
+        assert captured and all(r.params["reasoning_effort"] == ("no_think" if enabled else "high") for r in captured)
+        captured.clear()
+        _post(port, "/api/memory", {"session_id": "thinking", "action": "view", "thinking_enabled": not enabled})
+        accepted = _post(port, "/api/chat", {"session_id": "thinking", "text": "查看记忆", "thinking_enabled": not enabled})
+        following = next(item["payload"] for item in _stream(port, accepted["request_id"]) if item["type"] == "result")
+        assert following["thinking_enabled"] is not enabled
+        assert all(r.params["reasoning_effort"] == ("no_think" if enabled else "high") for r in captured)
+        assert len(runtime.session("thinking").messages) == 6
+    finally:
+        server.shutdown()
+        server.server_close()
+
+
+@pytest.mark.parametrize("path", ["/api/chat", "/api/answer", "/api/memory"])
+@pytest.mark.parametrize("invalid", ["false", 0, 1, None])
+def test_console_rejects_invalid_thinking_before_start(tmp_path, path, invalid):
+    server = _serve(tmp_path)
+    try:
+        conn = HTTPConnection("127.0.0.1", server.server_address[1], timeout=10)
+        conn.request("POST", path, body=json.dumps({"session_id": "bad", "text": "test", "thinking_enabled": invalid}),
+                     headers={"Content-Type": "application/json"})
+        response = conn.getresponse()
+        assert response.status == 400
+        response.read()
+        assert server.RequestHandlerClass.app.runtime.sessions == {}
+    finally:
+        server.shutdown()
+        server.server_close()
+
+
+async def test_console_parallel_turns_have_independent_fixed_thinking(tmp_path, monkeypatch):
+    import asyncio
+    from dataclasses import FrozenInstanceError
+
+    import personal_agent.cli.console.session as session_module
+    from personal_agent.cli.console.session import Turn
+    from personal_agent.runtime.models.client import Message, ModelRequest
+
+    monkeypatch.setattr(session_module, "TRACE_DIR", tmp_path / "traces")
+    barrier = asyncio.Event()
+    arrived = 0
+    captured = []
+
+    class Model:
+        async def complete(self, request):
+            nonlocal arrived
+            captured.append((request.messages[0].content, request.params["reasoning_effort"]))
+            arrived += 1
+            if arrived == 2:
+                barrier.set()
+            await asyncio.wait_for(barrier.wait(), 2)
+            return ModelResponse(content="合成回复", model="fake")
+
+    class Steward:
+        agent_id = "steward"
+
+        def capabilities(self):
+            return []
+
+        async def run(self, ctx):
+            for role in ["steward", "sub_agent"]:
+                await ctx.models.complete(ModelRequest(role=role, messages=[Message(role="user", content=ctx.request.goal)]))
+            return AgentResult(status=AgentStatus.SUCCESS, summary="合成结果", trace_id=ctx.request.trace_id)
+
+    registry = AgentRegistry()
+    registry.register(Steward())
+    runtime = ConsoleRuntime(models=Model(), registry=registry, record_models=False)
+    a, b = Turn("a", text="a", thinking_enabled=True), Turn("b", text="b", thinking_enabled=False)
+    with pytest.raises(FrozenInstanceError):
+        a.thinking_enabled = False
+    results = await asyncio.gather(runtime.run_turn(a, lambda _: None), runtime.run_turn(b, lambda _: None))
+    assert results[0]["thinking_enabled"] is True and results[1]["thinking_enabled"] is False
+    assert [effort for identity, effort in captured if identity == "a"] == ["high", "high"]
+    assert [effort for identity, effort in captured if identity == "b"] == ["no_think", "no_think"]
+
+
 def test_console_can_turn_off_model_logging(tmp_path):
     server = _serve(tmp_path, record_models=False)
     port = server.server_address[1]
@@ -220,3 +354,35 @@ def test_console_memory_view_is_allowed_while_a_turn_is_busy(tmp_path):
     finally:
         server.shutdown()
         server.server_close()
+
+
+async def test_isolated_console_injects_market_tools(tmp_path, monkeypatch):
+    import personal_agent.cli.console.session as session_module
+    from personal_agent.agents.financial.tools.market import TOOLS
+    from personal_agent.cli.console.session import Turn
+
+    monkeypatch.setattr(session_module, "TRACE_DIR", tmp_path / "traces")
+    captured = []
+    build = session_module.build_context
+
+    def record(request, **kwargs):
+        captured.append(kwargs["tools"])
+        return build(request, **kwargs)
+
+    monkeypatch.setattr(session_module, "build_context", record)
+
+    class Steward:
+        agent_id = "steward"
+
+        def capabilities(self):
+            return []
+
+        async def run(self, ctx):
+            return AgentResult(status=AgentStatus.SUCCESS, summary="ok", trace_id=ctx.request.trace_id)
+
+    registry = AgentRegistry()
+    registry.register(Steward())
+    runtime = ConsoleRuntime(models=object(), registry=registry, persist_traces=False)
+    await runtime.run_turn(Turn("account", text="最近半年全球主要指数涨幅排序"), lambda _: None)
+    assert len(captured) == 1
+    assert set(TOOLS).issubset(captured[0].tools)

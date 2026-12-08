@@ -112,6 +112,9 @@ class ExtractionResult(BaseModel):
     countries: list[str] = Field(default_factory=list)
     instrument_mode: str = Field(default="replace", pattern="^(replace|add)$")
     unsupported: list[str] = Field(default_factory=list)
+    # Names the user gives as individual A-share stocks ("贵州茅台", "600519", "平安银行").
+    # Industries, commodities and indices are NOT stocks: "黄金" is gold, "银行" is a sector.
+    stocks: list[str] = Field(default_factory=list)
     period: PeriodSpec = Field(default_factory=PeriodSpec)
     sort: str = Field(default="desc", pattern="^(desc|asc)$")
     valuation_metric: ValuationMetric = ValuationMetric.PE

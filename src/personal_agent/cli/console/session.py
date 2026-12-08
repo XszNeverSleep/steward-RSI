@@ -9,6 +9,13 @@ from typing import Any
 
 from personal_agent.agents.financial.tools.executor import RetryingToolExecutor
 from personal_agent.agents.registry import AgentRegistry
+from personal_agent.cli.conversation_log import (
+    CONTINUING_INTENTS,
+    ChainCollector,
+    ConversationLog,
+    outcome_of,
+    safe_record,
+)
 from personal_agent.cli.wiring import (
     DEFAULT_OWNER,
     TRACE_DIR,
@@ -19,6 +26,9 @@ from personal_agent.cli.wiring import (
     migrate_legacy_memory,
 )
 from personal_agent.contracts.agent import AgentRequest, Budget
+from personal_agent.contracts.media import MediaPart, TextPart
+from personal_agent.runtime.media.store import InMemoryMediaStore
+from personal_agent.runtime.models.client import ThinkingModelClient
 from personal_agent.runtime.models.recording import (
     JsonlCallRecorder,
     RecordingModelClient,
@@ -30,15 +40,21 @@ from personal_agent.runtime.tracing.sinks.jsonl import JsonlSink
 from personal_agent.runtime.tracing.tracer import EventTracer
 
 TURN_BUDGET = Budget(max_steps=20, timeout_s=300)
+# Agents that may read a picture the user uploaded in the console.
+MEDIA_READERS = ["steward", "financial", "health"]
+# Agent status -> the product status used everywhere else, for turns whose output has none.
+STATUS_TEXT = {"needs_input": "need_info", "failed": "fail", "blocked": "fail"}
 
-
-@dataclass
+@dataclass(frozen=True)
 class Turn:
     session_id: str
     text: str = ""
     ask_id: str | None = None
     answers: dict[str, Any] = field(default_factory=dict)
     ui_action: dict[str, Any] | None = None
+    thinking_enabled: bool = False
+    # Uploaded pictures as (mime type, raw bytes); kept in memory only, never written to disk.
+    images: tuple[tuple[str, bytes], ...] = ()
 
 
 @dataclass
@@ -47,6 +63,7 @@ class Session:
     state: dict[str, Any] = field(default_factory=dict)  # Steward's structured_output.session
     messages: list[dict[str, Any]] = field(default_factory=list)
     busy: bool = False
+    unit_id: str | None = None  # the logged question the next answer belongs to
 
     def snapshot(self) -> dict[str, Any]:
         return {"session_id": self.session_id, "messages": self.messages, "has_state": bool(self.state)}
@@ -61,8 +78,18 @@ class ConsoleRuntime:
         registry: AgentRegistry | None = None,
         store: Any = None,
         record_models: bool | None = None,
+        persist_traces: bool = True,
+        transcript: ConversationLog | None = None,
+        source: str = "console",
+        label: str | None = None,
     ):
-        self.record_models = logging_enabled() if record_models is None else record_models
+        self.persist_traces = persist_traces
+        self.transcript = transcript
+        self.source = source
+        self.label = label or owner
+        # Account consoles reuse the session id "account" on every login; this keeps them apart.
+        self.log_prefix = uuid.uuid4().hex[:6]
+        self.record_models = persist_traces and (logging_enabled() if record_models is None else record_models)
         self.models = models if models is not None else build_models()
         self.owner = owner
         self.store = store
@@ -87,7 +114,7 @@ class ConsoleRuntime:
 
     async def run_turn(self, turn: Turn, emit) -> dict[str, Any]:
         session = self.session(turn.session_id)
-        if turn.ui_action is None and not turn.text.strip() and not turn.ask_id:
+        if turn.ui_action is None and not turn.text.strip() and not turn.ask_id and not turn.images:
             raise ValueError("消息为空")
         trace_id = uuid.uuid4().hex
         constraints: dict[str, Any] = {"steward_session": session.state, "owner": self.owner}
@@ -96,43 +123,74 @@ class ConsoleRuntime:
         answers: dict[str, Any] = {}
         if turn.ask_id:
             answers = {"ask_id": turn.ask_id, "answers": turn.answers}
+        media = InMemoryMediaStore()
+        inputs: list[TextPart | MediaPart] = []
+        parts = [MediaPart(kind="media", media=media.put(data, mime, source="user")) for mime, data in turn.images]
+        # Reading a picture needs a grant per agent. The Steward hands the turn to one of the two
+        # sub-agents, and each reads pictures under its own name, so all three are granted.
+        media_ids = [part.media.media_id for part in parts]
+        for reader in MEDIA_READERS:
+            media.policy.grant(reader, media_ids)
+        if turn.text.strip():
+            inputs.append(TextPart(kind="text", text=turn.text))
+        inputs.extend(parts)
         request = AgentRequest(
             task_id=uuid.uuid4().hex,
             trace_id=trace_id,
             invocation_id=uuid.uuid4().hex,
             goal=turn.text,
+            inputs=inputs,
+            media_scope=[part.media.media_id for part in parts],
             constraints=constraints,
             clarification_answers=answers,
             budget=TURN_BUDGET,
         )
         trace_path = TRACE_DIR / f"{trace_id}.jsonl"
+        collector = ChainCollector(emit) if self.transcript is not None and turn.ui_action is None else None
         tracer = EventTracer(
-            trace_id, [JsonlSink(trace_path)], task_id=request.task_id, on_event=_trace_emitter(emit)
+            trace_id, [JsonlSink(trace_path)] if self.persist_traces else [],
+            task_id=request.task_id, on_event=_trace_emitter(collector or emit)
         )
         calls_path = TRACE_DIR / f"{trace_id}.calls.jsonl"
-        models = self.models
+        bind_media = getattr(self.models, "with_media", None)
+        base = bind_media(media) if parts and callable(bind_media) else self.models
+        models = base
+        # Experience/account modes only disable trace and model-log persistence. Tools must stay
+        # wired here too: an empty tool table makes F7 report every instrument as "no data".
         tools = RetryingToolExecutor()
         recorder = None
         if self.record_models:
             recorder = JsonlCallRecorder(calls_path, trace_id=trace_id, tracer=tracer)
-            models = RecordingModelClient(self.models, recorder)
+            models = RecordingModelClient(models, recorder)
             tools.bind(
                 lambda item: recorder.record_tool(
                     item.get("event_type", "tool_event"), item.get("payload") or {}, agent="financial"
                 )
             )
+        roles = getattr(base, "roles", None)
+        models = ThinkingModelClient(
+            models, turn.thinking_enabled,
+            models_by_role={name: role.model for name, role in roles.items()} if roles is not None else None,
+        )
         token = activate(recorder)
         try:
-            ctx = build_context(request, models=models, tracer=tracer, tools=tools)
+            ctx = build_context(request, models=models, tracer=tracer, tools=tools, media=media)
             try:
                 result = await self.registry.get("steward").run(ctx)
             except Exception as exc:
-                tracer.emit("turn_error", {"type": type(exc).__name__, "message": str(exc)[:500]})
+                tracer.emit("turn_error", {"type": type(exc).__name__,
+                                           "message": str(exc)[:500] if self.persist_traces else "体验请求未完成"})
+                if collector is not None:
+                    outcome = outcome_of({}, "fail", collector.chain({}), trace_id)
+                    self._log(turn, session, collector, outcome | {"error_kind": "infra"})
                 raise
         finally:
             deactivate(token)
 
         output = result.structured_output or {}
+        if collector is not None:
+            status = STATUS_TEXT.get(result.status.value, result.status.value)
+            self._log(turn, session, collector, outcome_of(output, status, collector.chain(output), trace_id))
         if turn.ui_action is None:
             # Drawer requests must not overwrite state or pollute chat history while a turn runs.
             session.state = output.get("session") or session.state
@@ -149,12 +207,23 @@ class ConsoleRuntime:
             "steps": output.get("steps"),
             "clarification": result.clarification.model_dump(mode="json") if result.clarification else None,
             "trace_id": trace_id,
-            "trace_file": str(trace_path),
+            "trace_file": str(trace_path) if self.persist_traces else None,
             "calls_file": str(calls_path) if recorder is not None else None,
             "model_calls": recorder.counts.get("model_call", 0) if recorder else result.usage.model_calls,
+            "thinking_enabled": turn.thinking_enabled,
         }
         emit({"type": "result", "payload": payload})
         return payload
+
+    def _log(self, turn: Turn, session: Session, collector: ChainCollector, outcome: dict[str, Any]) -> None:
+        """Log the turn; an answer to the pending clarification stays in the same question."""
+        continuing = bool(turn.ask_id) or collector.intent in CONTINUING_INTENTS
+        session.unit_id = safe_record(
+            self.transcript, owner=self.owner, label=self.label, source=self.source,
+            session_id=f"{self.log_prefix}-{session.session_id}",
+            unit_id=session.unit_id if continuing else None,
+            user_text=turn.text or _answers_text(turn), answers=dict(turn.answers), outcome=outcome,
+        )
 
 
 def _answers_text(turn: Turn) -> str:

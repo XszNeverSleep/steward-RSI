@@ -1,6 +1,6 @@
 from typing import Any, Literal
 
-from pydantic import BaseModel, ConfigDict, Field, model_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 
 class HealthModel(BaseModel):
@@ -29,6 +29,10 @@ class Indicator(HealthModel):
     report_flag: Literal["", "↑", "↓"] = Field(default="", description="报告单上自带的异常箭头")
     source: str = Field(default="user_text", max_length=100)
     confidence: float = Field(default=1, ge=0, le=1)
+    # Qualitative rows: whether the result is positive. Set by the extraction model, so no
+    # keyword matching on result_text is needed downstream.
+    positive: bool | None = None
+    strong_positive: bool | None = None
 
     @model_validator(mode="after")
     def ordered_range(self):
@@ -40,6 +44,27 @@ class Indicator(HealthModel):
 
 
 Activity = Literal["sedentary", "light", "moderate", "active", "very_active"]
+
+
+class DailyMetricSummary(HealthModel):
+    """One metric on one Mac calendar day, derived from the encrypted phone cache."""
+
+    count: int = Field(default=0, ge=0)
+    unit: str = Field(default="", max_length=40)
+    raw_sample_sum: float | None = None  # additive metrics only; sources may overlap
+    average: float | None = None
+    minimum: float | None = None
+    maximum: float | None = None
+    categories: dict[str, int] = Field(default_factory=dict)  # sleep categories are not hours
+
+
+class DailyHealthRecord(HealthModel):
+    day: str = Field(pattern=r"^\d{4}-\d{2}-\d{2}$")
+    source: str = Field(default="paired_iphone_healthkit_cache", max_length=100)
+    archived_at: str = Field(default="", max_length=40)
+    stale: bool = False
+    complete: bool = False
+    metrics: dict[str, DailyMetricSummary] = Field(default_factory=dict)
 
 
 class ProfilePatch(HealthModel):
@@ -55,11 +80,14 @@ class ProfilePatch(HealthModel):
     medications: list[str] | None = Field(default=None, max_length=50)
     exercise_limits: list[str] | None = Field(default=None, max_length=50)
     observations: list[Indicator] | None = Field(default=None, max_length=200)
+    # Local-only daily archive of the phone cache; never sent to the model.
+    daily_records: dict[str, DailyHealthRecord] | None = None
 
 
 class ProfileRequest(HealthModel):
     operation: Literal["preview", "read", "commit", "update", "delete"] = "preview"
     patch: ProfilePatch = Field(default_factory=ProfilePatch)
+    requested_fields: list[Literal["height_cm", "weight_kg"]] = Field(default_factory=list, max_length=2)
     confirmation_id: str | None = Field(default=None, max_length=100)
     expected_version: int | None = Field(default=None, ge=0)
     replace_lists: bool = False
@@ -85,6 +113,16 @@ class BodyMetricsRequest(HealthModel):
         max_length=10,
         description="用户自述的慢病/心血管等疾病（如冠心病、高血压），仅用于安全分级",
     )
+
+    # The planner is told to "leave empty" fields it cannot fill; models express that as "".
+    # Normalise "" at the boundary so a missing optional value becomes a clarification
+    # (need_info) instead of a hard validation error.
+    @field_validator("sex", "activity", "goal", mode="before")
+    @classmethod
+    def _blank_to_default(cls, value, info):
+        if isinstance(value, str) and not value.strip():
+            return "maintain" if info.field_name == "goal" else None
+        return value
 
 
 class ReportRequest(HealthModel):
@@ -137,6 +175,10 @@ class FoodItem(HealthModel):
     confidence: float = Field(default=1, ge=0, le=1)
 
 
+# User-typed "no allergy" answers that mean "asked and declared none" -> [].
+_NONE_DECLARED = {"无", "没有", "没", "不知道", "不清楚", "没有过敏", "无过敏", "none", "no", "n/a", "na"}
+
+
 class DietRequest(HealthModel):
     mode: Literal["estimate", "plan", "estimate_then_plan"] = "estimate"
     items: list[FoodItem] = Field(default_factory=list, max_length=100)
@@ -149,10 +191,31 @@ class DietRequest(HealthModel):
     vegetarian: bool = False
     excluded_foods: list[str] = Field(default_factory=list, max_length=50)
     budget_yuan: float | None = Field(default=None, ge=0, le=10000)
+    # Body facts used to derive a daily calorie target instead of asking the user for kcal.
+    height_cm: float | None = Field(default=None, gt=0, le=260)
+    weight_kg: float | None = Field(default=None, gt=0, le=500)
+    activity: Activity | None = None
     sex: Literal["male", "female"] | None = None
     age: int | None = Field(default=None, ge=0, le=120)
     pregnant: bool = False
-    goal: Literal["fat_loss", "muscle_gain", "maintain"] = "maintain"
+    # None = intent not stated yet -> ask the user (减脂/维持/增肌); set = compute directly.
+    goal: Literal["fat_loss", "muscle_gain", "maintain"] | None = None
+
+    # Clarification answers arrive as free text ("花生,虾" / "无" / "不知道"). Coerce to a list;
+    # map the "none declared / don't know" answers to [] so the plan can proceed without allergy
+    # info instead of hard-blocking. None (never asked) stays None.
+    @field_validator("allergies", "conditions", "excluded_foods", mode="before")
+    @classmethod
+    def _as_list(cls, value):
+        if value is None or isinstance(value, list):
+            return value
+        if isinstance(value, str):
+            text = value.strip()
+            if not text or text.lower() in _NONE_DECLARED:
+                return []
+            return [p for p in text.replace("，", ",").replace("、", ",").replace(";", ",")
+                    .replace("；", ",").replace("/", ",").replace(" ", ",").split(",") if p]
+        return value
 
     @model_validator(mode="after")
     def one_source(self):
@@ -255,6 +318,7 @@ class HealthAction(HealthModel):
     tool: Literal[
         "health.clarify",
         "health.out_of_scope",
+        "health.phone_data_unavailable",
         "health.manage_profile",
         "health.calculate_body_metrics",
         "health.read_device_data",

@@ -81,11 +81,6 @@ final class AppState {
             }
         )
 
-        // Pre-warm TLS identity on a background thread to avoid first-run UI stalls.
-        Task.detached(priority: .utility) {
-            _ = try? CertificateService.loadOrCreateIdentity()
-        }
-
         let context = modelContainer.mainContext
         do {
             if let existing = try context.fetch(FetchDescriptor<SyncConfiguration>()).first {
@@ -112,6 +107,13 @@ final class AppState {
     }
 
     deinit {}
+
+    func prewarmTLSIdentity() {
+        // Deferred until the app is on screen, so Keychain access never happens during @main init.
+        Task.detached(priority: .utility) {
+            _ = try? CertificateService.loadOrCreateIdentity()
+        }
+    }
 
     func startNotificationObservers() {
         guard notificationTask == nil else { return }

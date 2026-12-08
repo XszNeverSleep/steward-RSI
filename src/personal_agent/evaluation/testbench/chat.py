@@ -30,6 +30,14 @@ from personal_agent.agents.health.service import (
 from personal_agent.agents.health.storage import SQLiteHealthStore
 from personal_agent.contracts.agent import Usage
 from personal_agent.evaluation.testbench.adapters import MemoryHealthStore
+from personal_agent.evaluation.testbench.demo import (
+    DEMO_IDENTITIES,
+    DemoPhone,
+    DemoProfiles,
+    demo_enabled,
+    demo_identity,
+    demo_owner,
+)
 
 
 class ChatError(Exception):
@@ -47,6 +55,14 @@ class ChatCreate(BaseModel):
     persistent_profile: StrictBool = False
     allow_health_values_to_model: StrictBool = False
     health_value_metrics: list[str] = Field(default_factory=list, max_length=len(PHONE_METRICS))
+    identity_id: str = Field(default="self", max_length=64)
+    demo_mode: StrictBool = False
+
+
+class DemoPreview(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    identity_id: str = Field(max_length=64)
+    demo_mode: StrictBool
 
 
 class ChatTurn(BaseModel):
@@ -57,6 +73,7 @@ class ChatTurn(BaseModel):
     action: Literal["message", "resume", "confirm", "reject"] = "message"
     message: str = Field(default="", max_length=4000)
     answers: dict[str, Any] = Field(default_factory=dict, max_length=3)
+    pending_id: str | None = Field(default=None, pattern=r"^[A-Za-z0-9_-]{40,64}$")
 
 
 class CacheOnlyPhone:
@@ -79,6 +96,8 @@ class CacheOnlyPhone:
 class ChatSession:
     context: HealthContext
     persistent_profile: bool = False
+    identity_id: str = "self"
+    identity_label: str = "本人 · 真实数据"
     lock: threading.Lock = field(default_factory=threading.Lock)
     touched: float = field(default_factory=time.monotonic)
     history: list[dict[str, str]] = field(default_factory=list)
@@ -112,6 +131,26 @@ class ChatManager:
         self.sessions: dict[str, ChatSession] = {}
         self.lock = threading.RLock()
         self.slots = threading.BoundedSemaphore(4)
+        self.demo_profiles = DemoProfiles(repo)
+
+    def identities(self) -> dict:
+        demo_only = os.environ.get("HEALTH_TESTBENCH_DEMO_ONLY") == "yes"
+        return {"demo_available": demo_enabled(), "demo_only": demo_only, "identities": [
+            *([] if demo_only else [{"id": "self", "label": "本人 · 真实数据", "synthetic": False,
+             "description": "仅使用本机当前用户的真实缓存与加密档案，不生成真实健康记录"}]),
+            *[{"id": identity_id, "label": info["label"], "synthetic": True,
+               "description": info["description"]}
+              for identity_id, info in DEMO_IDENTITIES.items() if demo_enabled()],
+        ]}
+
+    def preview_demo(self, body: dict) -> dict:
+        request = DemoPreview.model_validate(body)
+        if not request.demo_mode:
+            raise ChatError(403, "请先开启模拟数据展示")
+        try:
+            return self.demo_profiles.preview(request.identity_id)
+        except (HealthError, OSError, ValueError) as exc:
+            raise ChatError(503, "演示档案不可用，请检查 HEALTH_ENCRYPTION_KEY 与演示存储配置。") from exc
 
     def _context(self, phone_access: bool) -> HealthContext:
         owner = os.environ.get("HEALTH_USER_ID", f"local-os-user:{os.getuid()}")
@@ -154,9 +193,22 @@ class ChatManager:
         request = ChatCreate.model_validate(body)
         if not request.allow_model_data:
             raise ChatError(403, "请先明确同意把本次输入、会话上下文和必要结果发送给配置的模型。")
+        if request.demo_mode:
+            try:
+                demo_identity(request.identity_id)
+            except HealthError as exc:
+                raise ChatError(403, "模拟模式下请选择有效的演示身份。") from exc
+            if request.read_phone_cache:
+                raise ChatError(403, "模拟模式不能同时读取真实手机缓存。")
+            if not request.persistent_profile:
+                raise ChatError(403, "请同意使用该演示身份的独立加密档案。")
+        elif os.environ.get("HEALTH_TESTBENCH_DEMO_ONLY") == "yes":
+            raise ChatError(403, "当前入口只提供模拟身份，不开放本人真实数据。")
+        elif request.identity_id != "self":
+            raise ChatError(403, "真实数据仅限本机本人身份，不能选择其他用户。")
         selected = frozenset(request.health_value_metrics)
         if request.allow_health_values_to_model:
-            if not request.read_phone_cache or not selected or not selected <= PHONE_METRICS:
+            if not (request.read_phone_cache or request.demo_mode) or not selected or not selected <= PHONE_METRICS:
                 raise ChatError(403, "请先允许读取健康数据，并至少选择一项；也可以全选。")
         elif selected:
             raise ChatError(403, "未同意发送健康数值，不能指定外发指标。")
@@ -165,25 +217,36 @@ class ChatManager:
             if len(self.sessions) >= self.max_sessions:
                 raise ChatError(429, "聊天会话已达上限，请结束旧会话或等待15分钟后再试。")
             try:
-                context = self.context_factory(request.read_phone_cache)
+                context = self.context_factory(False if request.demo_mode else request.read_phone_cache)
+                if request.demo_mode:
+                    context.owner = demo_owner(request.identity_id)
+                    context.synthetic_data = True
+                    context.health_data = DemoPhone(request.identity_id)
+                    context.phone_metrics = context.health_data.allowed_metrics
+                    context.allow_phone_sync = False
+                elif context.owner.startswith("testbench-synthetic:"):
+                    raise HealthError("真实身份不能使用演示档案命名空间")
             except HealthError as exc:
                 raise ChatError(503, "健康聊天配置不可用，请检查本机模型与缓存授权配置。") from exc
             if not selected <= context.phone_metrics:
-                raise ChatError(403, "所选指标不在本机手机缓存授权白名单内，请先调整可信配置。")
+                raise ChatError(403, "所选指标不在当前身份的授权白名单内，请先调整可信配置。")
             if request.persistent_profile:
                 try:
-                    context.store = SQLiteHealthStore.from_env()
+                    context.store = self.demo_profiles.store() if request.demo_mode else SQLiteHealthStore.from_env()
                     context.profile()
                 except (HealthError, OSError, ValueError) as exc:
-                    raise ChatError(503, "健康档案暂不可用，请检查本机加密存储配置；未降级为临时保存。") from exc
+                    raise ChatError(503, "健康档案暂不可用，请检查环境加密存储配置；未降级为临时保存。") from exc
             context.thinking_enabled = request.thinking_enabled
             context.allow_phone_values_to_model = request.allow_health_values_to_model
             context.model_phone_metrics = selected
             if selected:
                 context.phone_metrics = selected
             token = secrets.token_urlsafe(32)
-            self.sessions[token] = ChatSession(context, persistent_profile=request.persistent_profile)
+            label = demo_identity(request.identity_id)["label"] if request.demo_mode else "本人 · 真实数据"
+            self.sessions[token] = ChatSession(context, persistent_profile=request.persistent_profile,
+                                               identity_id=request.identity_id, identity_label=label)
         return {"session_id": token, "model": "hy4-flash", "ttl_seconds": self.ttl,
+                "identity_id": request.identity_id, "identity_label": label, "synthetic": request.demo_mode,
                 "thinking_enabled": context.thinking_enabled,
                 "phone_cache": request.read_phone_cache, "persistent_profile": request.persistent_profile,
                 "health_values_to_model": request.allow_health_values_to_model,
@@ -226,6 +289,16 @@ class ChatManager:
         try:
             if request.allow_health_values_to_model != session.context.allow_phone_values_to_model:
                 raise ChatError(403, "健康数值发送授权已变更；请结束并清空旧会话后重新选择，未发起模型请求。")
+            if request.action == "message":
+                if request.pending_id is not None:
+                    raise ChatError(400, "新问题不能携带旧待办引用。")
+            else:
+                data = session.result.data if session.result else {}
+                keys = {"confirm": ("confirmation_id",), "resume": ("resume_token",),
+                        "reject": ("confirmation_id", "resume_token")}[request.action]
+                current = next((data[key] for key in keys if data.get(key)), None)
+                if not current or not request.pending_id or not secrets.compare_digest(request.pending_id, current):
+                    raise ChatError(409, "待办已变化或未展示，请重新提问并核对；未执行确认、删除或补全。")
             if session.turns >= 24 or session.model_calls >= 48:
                 raise ChatError(429, "本会话已达调用上限，请结束会话后重新开始。")
             if request.thinking_enabled is not None:
@@ -286,10 +359,17 @@ class ChatManager:
                     if token := previous.data.get("resume_token"):
                         ctx.clarifications.discard(token, ctx)
                 session.result = None
-                return {"reply": "已取消待办，未执行未确认操作。你可以继续提问。", "pending": None}
+                return {"reply": (f"【模拟数据 · {session.identity_label}】\n" if ctx.synthetic_data else "")
+                        + "已取消待办，未执行未确认操作。你可以继续提问。", "pending": None,
+                        "identity_id": session.identity_id, "identity_label": session.identity_label,
+                        "synthetic": ctx.synthetic_data, "persistent_profile": session.persistent_profile}
             result.data["profile_storage"] = "persistent" if session.persistent_profile else "session"
+            result.data["identity_label"] = session.identity_label
+            result.data["synthetic"] = ctx.synthetic_data
             session.result = result
             reply = await service.compose_reply(ctx, session.goal, result)
+            if ctx.synthetic_data:
+                reply = f"【模拟数据 · {session.identity_label}】\n" + reply
             if not session.persistent_profile and (result.data.get("saved") or result.data.get("deleted")):
                 reply += "\n此处为本次会话的临时档案，结束会话后不会保留。"
             session.history.append({"role": "assistant", "content": reply[:4000]})
@@ -305,10 +385,13 @@ class ChatManager:
                 "result": safe_result,
                 "pending": "confirm" if result.data.get("confirmation_id") else (
                     "resume" if result.data.get("resume_token") else None),
+                "pending_id": result.data.get("confirmation_id") or result.data.get("resume_token"),
                 "missing_fields": result.data.get("missing_fields", []),
                 "usage": ctx.usage.model_dump(mode="json"),
                 "persistent_profile": session.persistent_profile,
                 "thinking_enabled": ctx.thinking_enabled,
+                "identity_id": session.identity_id, "identity_label": session.identity_label,
+                "synthetic": ctx.synthetic_data,
             }
 
     @staticmethod

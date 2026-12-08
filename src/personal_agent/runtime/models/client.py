@@ -52,3 +52,23 @@ class ModelClient(Protocol):
     """Agents call models only through this; tracing/budget/retry are applied underneath."""
 
     async def complete(self, request: ModelRequest) -> ModelResponse: ...
+
+
+class ThinkingModelClient:
+    """An immutable per-turn thinking policy, overriding agent-specific defaults."""
+
+    def __init__(
+        self, inner: ModelClient, thinking_enabled: bool, *, models_by_role: dict[str, str] | None = None
+    ) -> None:
+        if type(thinking_enabled) is not bool:
+            raise ValueError("思考开关必须为布尔值")
+        self.inner = inner
+        self._effort = "high" if thinking_enabled else "no_think"
+        self._models_by_role = dict(models_by_role) if models_by_role is not None else None
+
+    async def complete(self, request: ModelRequest) -> ModelResponse:
+        if self._models_by_role is not None:
+            model = self._models_by_role[request.role]
+            completion_params(model, {"reasoning_effort": self._effort})
+        updated = request.model_copy(update={"params": request.params | {"reasoning_effort": self._effort}})
+        return await self.inner.complete(updated)

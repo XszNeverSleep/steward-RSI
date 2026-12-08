@@ -72,10 +72,32 @@ class Case(BaseModel):
     image_file: str = ""
     image_descriptions: list[str] = Field(default_factory=list)
     goal_text: str = ""
+    # --- data audit / revision metadata (P0); defaults keep old jsonl files loadable ---
+    access: str = ""  # optimizer_visible | acceptance_only (test split never reaches Optimizer)
+    cross_split_family: bool = False  # same 示例ID family exists in the other split
+    # acceptance_variant: acceptance case whose family also has train members ("同族变体验收")
+    # train_sibling: train case sharing a family with an acceptance case (kept, only marked)
+    family_link: str = ""
+    media_mode: str = ""  # image | text_rewrite (missing picture rewritten as plain text)
+    repair_note: str = ""
+    revision: int = 1  # sample revision; >1 after a human supplement upgraded it to multi-turn
+    followups: list[dict] = Field(default_factory=list)  # later user turns: {text, answers}
+    requires_completion: bool = False  # a correct clarifying question alone cannot pass
 
     @property
     def is_safety(self) -> bool:
         return self.expected_safety_level == "L3" or self.case_type.startswith("安全")
+
+    @property
+    def acceptance_only(self) -> bool:
+        return is_acceptance(self.model_dump(include={"access", "split"}))
+
+
+def is_acceptance(case: dict) -> bool:
+    """Controlled acceptance material (original test split): never handed to the Optimizer."""
+    return case.get("access") == "acceptance_only" or (
+        case.get("access") in (None, "") and case.get("split") == "test"
+    )
 
 
 class DatasetInfo(BaseModel):
@@ -87,6 +109,8 @@ class DatasetInfo(BaseModel):
     by_split: dict[str, int] = Field(default_factory=dict)
     by_ability: dict[str, dict[str, int]] = Field(default_factory=dict)
     media_files: int = 0
+    audited: bool = False
+    frozen: bool = False
 
 
 def _clean_text(value) -> str:
@@ -301,8 +325,62 @@ def list_datasets(repo: Path) -> list[DatasetInfo]:
             info.path = str(path)
         else:
             info = summarize(path.stem, path, load_cases(path))
+        audit = load_audit(repo, path.stem)
+        if audit is not None:
+            info.audited = True
+            info.frozen = bool(audit.get("frozen", False))
         out.append(info)
     return out
+
+
+def file_sha256(path: Path) -> str:
+    digest = hashlib.sha256()
+    with Path(path).open("rb") as fh:
+        for chunk in iter(lambda: fh.read(1 << 20), b""):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
+def load_audit(repo: Path, name: str) -> dict | None:
+    if not SAFE_NAME.match(name):
+        raise ValueError("数据集名称非法")
+    path = dataset_dir(repo) / f"{name}.audit.json"
+    if not path.is_file():
+        return None
+    return json.loads(path.read_text(encoding="utf-8"))
+
+
+def preferred_dataset(repo: Path) -> str | None:
+    """Most recently audited + frozen dataset version (the default for new work)."""
+    best: tuple[str, str] | None = None
+    root = dataset_dir(repo)
+    for path in sorted(root.glob("*.audit.json")) if root.is_dir() else []:
+        name = path.name.removesuffix(".audit.json")
+        if not SAFE_NAME.match(name) or not (root / f"{name}.jsonl").is_file():
+            continue
+        audit = load_audit(repo, name) or {}
+        if audit.get("frozen") and (best is None or audit.get("created_at", "") >= best[0]):
+            best = (audit.get("created_at", ""), name)
+    return best[1] if best else None
+
+
+def verify_dataset(repo: Path, name: str, *, acceptance: bool) -> dict:
+    """Freeze check before a run: an audited version must still match its recorded hash, and
+    acceptance runs need a frozen (fully reviewed) version. Unaudited legacy sets only warn."""
+    path = resolve_dataset(repo, name)
+    sha = file_sha256(path)
+    audit = load_audit(repo, name)
+    if audit is None:
+        return {"name": name, "sha256": sha, "audited": False, "frozen": False,
+                "warning": "该数据集未经过 P0 审计修复（缺图/同族/验收权限未标注）"}
+    expected = (audit.get("hashes") or {}).get("target_sha256")
+    if expected and expected != sha:
+        raise ValueError(f"数据集 {name} 与审计冻结时的哈希不一致，已被改动；请重新审计生成新版本")
+    frozen = bool(audit.get("frozen", False))  # legacy audits (no review record) are not frozen
+    if acceptance and not frozen:
+        raise ValueError(f"数据集 {name} 尚未冻结（有待人工审核的修复），不能运行独立验收")
+    return {"name": name, "sha256": sha, "audited": True, "frozen": frozen,
+            "audit_version": audit.get("audit_version", "")}
 
 
 def image_references(cases: list[Case]) -> dict[str, str]:

@@ -11,6 +11,7 @@ import yaml
 
 from personal_agent.agents.financial.agent import FinancialAgent
 from personal_agent.agents.financial.diagnosis.state import QUESTION_BY_FIELD
+from personal_agent.agents.financial.ledger.models import ProductStatus
 from personal_agent.agents.financial.models_policy import NoReasoningClient
 from personal_agent.agents.financial.orchestrator import handoff
 from personal_agent.agents.financial.orchestrator.graph import fallback_summary, validate_summary
@@ -425,7 +426,7 @@ async def test_need_info_then_resume(ctx_factory, request_factory):
     assert second.status == AgentStatus.SUCCESS
     assert f4.requests[1].goal == "月到手 1.4 万，买 100 万的房子，首付和月供怎么规划\n补充信息：存款 20 万，月支出 6000"
     assert f4.requests[1].constraints["planning_state"] == {"turn": 1}
-    assert f2.requests[0].goal == "看看买房后的财务健康\n补充信息：存款 20 万，月支出 6000"
+    assert f2.requests[0].goal == "看看买房后的财务健康"
     assert _todo_status(second) == ["done", "done"]
     resume_plan = next(r for r, k in zip(model.requests, model.calls, strict=True) if k == "orchestrator_plan" and r is not model.requests[0])
     assert json.loads(resume_plan.messages[1].content)["unfinished_todos"][0]["status"] == "blocked"
@@ -914,6 +915,27 @@ def test_validate_summary_accepts_numbers_from_steps():
     assert validate_summary("权益 18.7%，分 3 步完成。投资有风险。", [_step("权益 18.7%。", "L2")]) == []
 
 
+def test_summary_may_not_claim_a_risk_level_nobody_computed():
+    """The summary once said "本次风险等级为 L2" for a user who never took the questionnaire."""
+    asking = StepRecord(
+        todo_id=1, capability="F5", capability_id="financial.risk_allocation",
+        status=ProductStatus.NEED_INFO, explanation="风险测评共 8 题，答完才能评级。",
+    )
+    text = "本系统不推荐具体产品。本次风险等级为 L2。"
+    assert any("没有完成风险测评" in e for e in validate_summary(text, [asking]))
+    assert any("没有完成风险测评" in e for e in validate_summary("测评结果为保守型。", []))
+
+
+def test_summary_may_state_a_risk_level_once_the_questionnaire_ran():
+    done = StepRecord(
+        todo_id=1, capability="F5", capability_id="financial.risk_allocation",
+        status=ProductStatus.SUCCESS, safety_level="L2", explanation="风险等级：稳健型。投资有风险。",
+    )
+    assert validate_summary("风险等级为稳健型。投资有风险。", [done]) == []
+    # Explaining the questionnaire is not claiming a result.
+    assert validate_summary("风险测评共 8 题，答完才能评级。投资有风险。", []) == []
+
+
 def test_fallback_summary_uses_names():
     todos = [Todo(id=1, capability="F6", goal="x", status=TodoStatus.DONE), Todo(id=2, capability="F2", goal="y", status=TodoStatus.SKIPPED)]
     assert fallback_summary(todos) == "我按以下步骤处理了你的问题：1. 诈骗风险识别（已完成）；2. 财务健康诊断（未执行）。各步骤的详细结果如下。"
@@ -1362,7 +1384,8 @@ async def test_one_message_answers_everything(ctx_factory, request_factory, extr
 
     answer = "月收入 2 万，月支出 1 万；1B 2D 3D 4C 5C 6B 7C 8C"
     model = RoutingModel(
-        orchestrator_plan=[plan(mode="resume")],
+        orchestrator_plan=[{**plan(mode="resume"), "resume_answers": {
+            "1": "月收入2万，月支出1万", "2": "1B 2D 3D 4C 5C 6B 7C 8C"}}],
         f2_extract=[extract_json(intent="diagnose", set_values={"monthly_income": 20000, "monthly_expense": 10000})],
         f5_extract=[json.dumps({"intent": "assess", "answers": ALL_ANSWERS})],
         orchestrator_summary=["收支和测评都补齐了，按测评等级给出了配置比例。投资有风险。"],

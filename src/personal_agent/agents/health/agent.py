@@ -11,10 +11,14 @@ from personal_agent.agents.health.context import (
 )
 from personal_agent.agents.health.schemas import HealthAbilityResult, HealthAction
 from personal_agent.agents.health.service import ABILITIES, HealthService
-from personal_agent.agents.health.tools.triage import red_flag
-from personal_agent.contracts.agent import AgentResult, AgentStatus, ClarificationRequest
+from personal_agent.contracts.agent import AgentResult, AgentStatus, ClarificationRequest, Usage
 from personal_agent.contracts.capability import CapabilitySpec, StageSpec
 from personal_agent.runtime.context.execution_context import ExecutionContext
+
+REPLY_TIMEOUT_S = 45
+# Sub-functions whose result is too dense to leave as the tool's short explanation: a report's
+# per-item reading and an exercise plan's week. The finalize stage turns them into prose.
+REPLY_SUBFUNCTIONS = {"H6", "H3.2", "K1"}
 
 
 class HealthAgent:
@@ -33,6 +37,7 @@ class HealthAgent:
         health_data=None,
         phone_metrics: frozenset[str] = frozenset(),
         allow_phone_sync: bool = False,
+        auto_archive_daily: bool = False,
         native_tools: bool = False,
         observer=None,
     ):
@@ -45,6 +50,7 @@ class HealthAgent:
         self.health_data = health_data
         self.phone_metrics = phone_metrics
         self.allow_phone_sync = allow_phone_sync
+        self.auto_archive_daily = auto_archive_daily
         self.native_tools = native_tools
         self.observer = observer  # optional event sink (tool args/results) for trace logs
 
@@ -118,6 +124,7 @@ class HealthAgent:
             health_data=self.health_data,
             phone_metrics=self.phone_metrics,
             allow_phone_sync=self.allow_phone_sync,
+            auto_archive_daily=self.auto_archive_daily,
             native_tools=self.native_tools,
             media_parser=self.media_parser,
             media={
@@ -134,11 +141,7 @@ class HealthAgent:
                 async with ctx.tracer.span("health.run", agent_id="health", stage="health.execute"):
                     answers = request.clarification_answers
                     token = answers.get("confirmation_id")
-                    if red_flag(request.goal):
-                        if answers.get("resume_token"):
-                            health.clarifications.discard(answers["resume_token"], health)
-                        result = await service.run_goal(health, request.goal)
-                    elif token:
+                    if token:
                         if answers.get("approved") is not True:
                             health.confirmations.reject(token, health)
                             result = HealthAbilityResult(
@@ -162,6 +165,7 @@ class HealthAgent:
                             health,
                             answers["resume_token"],
                             {k: v for k, v in answers.items() if k != "resume_token"},
+                            goal=request.goal,
                         )
                     elif answers:
                         raise HealthError("补充答案必须携带当前任务的恢复凭据")
@@ -200,6 +204,49 @@ class HealthAgent:
             }[result.status]
             if token and status == AgentStatus.SUCCESS:
                 status = AgentStatus.NEEDS_INPUT
+            # A pending question the user still has to answer. Only the step that owns it is kept
+            # verbatim — appending the whole explanation duplicated the report interpretation.
+            pending_question = ""
+            if status == AgentStatus.NEEDS_INPUT:
+                owner = next(
+                    (step for step in (result.data.get("steps") or [])
+                     if (step.get("data") or {}).get("confirmation_id")),
+                    None,
+                )
+                pending_question = (owner or {}).get("explanation") or ("" if token else result.explanation)
+            wants_reply = (status == AgentStatus.SUCCESS and result.sub_function in REPLY_SUBFUNCTIONS) or (
+                status == AgentStatus.NEEDS_INPUT and result.sub_function == "K1" and token
+            )
+            if wants_reply:
+                # The result is computed deterministically; the finalize stage writes it out in
+                # detail (prompt: reply.md, plus reply_exercise.md for a plan). Without it a
+                # report reads as one sentence and exercises as a skeleton.
+                before = health.usage.model_copy()
+                try:
+                    async with asyncio.timeout(REPLY_TIMEOUT_S):
+                        text = await service.compose_reply(health, request.goal, result)
+                except (HealthError, TimeoutError):
+                    text = ""
+                if text:
+                    # The model often restates the pending save question in its own words; only
+                    # append it when the reply does not mention saving at all.
+                    if pending_question and "保存" not in text and pending_question not in text:
+                        text = f"{text}\n\n{pending_question}"
+                    result = result.model_copy(update={"explanation": text})
+                spent = Usage(
+                    input_tokens=health.usage.input_tokens - before.input_tokens,
+                    output_tokens=health.usage.output_tokens - before.output_tokens,
+                    cost_usd=health.usage.cost_usd - before.cost_usd,
+                    model_calls=health.usage.model_calls - before.model_calls,
+                )
+                if spent.model_calls:
+                    ctx.budget.charge(spent)
+                    usage = usage.model_copy(update={
+                        "input_tokens": usage.input_tokens + spent.input_tokens,
+                        "output_tokens": usage.output_tokens + spent.output_tokens,
+                        "cost_usd": usage.cost_usd + spent.cost_usd,
+                        "model_calls": usage.model_calls + spent.model_calls,
+                    })
             clarification = None
             if status == AgentStatus.NEEDS_INPUT:
                 clarification = ClarificationRequest(

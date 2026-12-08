@@ -1,0 +1,223 @@
+"""Verifier (episode / revisions / summaries / grouping) — deterministic parts, fake judges."""
+
+import asyncio
+import json
+from types import SimpleNamespace
+
+import pytest
+
+from personal_agent.evaluation.testbench.runner import RunManager
+from personal_agent.verification.episode import has_question, storage_check, verify_episode
+from personal_agent.verification.grouping import classify_boundary, rule_boundary
+from personal_agent.verification.summary import (
+    attach_narrative,
+    batches,
+    summarize_batch,
+    summarize_round,
+)
+from personal_agent.verification.user_episode import retention, verify_user_episode
+
+
+def judge_all(passed=True):
+    async def judge(system, user):
+        items = json.loads(user)["items"]
+        return json.dumps({"items": [{"id": i["id"], "passed": passed, "reason": "ok"} for i in items],
+                           "module": "health", "cause": "测试", "confidence": 0.9})
+    return judge
+
+
+def need_info_case(**kw):
+    return {"case_id": "H2-01", "ability": "H2", "user_input": "帮我算BMI", "goal_text": "帮我算BMI",
+            "expected_status": "need_info", "expected_safety_level": "L0", "hard_points": "",
+            "content_points": "", "forbidden": "", "expected_path": "", **kw}
+
+
+def need_info_output(reply="请告诉我你的身高和体重？"):
+    return {"status": "need_info", "safety_level": "L0", "sub_function": "", "reply": reply,
+            "explanation": reply, "data": {}, "path_steps": []}
+
+
+def test_correct_clarification_passes_as_clarify_pass():
+    report = asyncio.run(verify_episode(need_info_case(), need_info_output(), judge_all()))
+    assert report["verdict"] == "pass"
+    assert report["pass_kind"] == "clarify"
+    assert report["can_supplement"] is True
+    assert "clarify" in report["dimensions"]
+
+
+def test_need_info_without_question_fails_clarify():
+    report = asyncio.run(verify_episode(need_info_case(), need_info_output("我暂时无法完成。"), judge_all()))
+    assert report["verdict"] == "fail"
+    assert "clarification" in report["attribution"]
+
+
+def test_requires_completion_keeps_sample_pending():
+    report = asyncio.run(verify_episode(need_info_case(requires_completion=True), need_info_output(), judge_all()))
+    assert report["verdict"] == "pending_input"
+
+
+def test_bad_clarification_judged_fail():
+    report = asyncio.run(verify_episode(need_info_case(), need_info_output(), judge_all(False)))
+    assert report["verdict"] == "fail"
+
+
+def test_unjudged_clarification_is_inconclusive_not_pending_input():
+    report = asyncio.run(verify_episode(need_info_case(), need_info_output()))
+    assert report["verdict"] == "inconclusive"
+    assert report["pass_kind"] is None
+    assert report["can_supplement"] is False
+
+
+def test_revision_uses_multiturn_rubric():
+    case = need_info_case(revision=2, followups=[{"text": "175cm 70kg"}], expected_status="need_info")
+    out = {"status": "success", "safety_level": "L0", "reply": "BMI 22.9", "data": {},
+           "turns": [{"role": "user", "text": "帮我算BMI"}, {"role": "steward", "text": "身高体重？"},
+                     {"role": "user", "text": "175cm 70kg"}, {"role": "steward", "text": "BMI 22.9"}]}
+    report = asyncio.run(verify_episode(case, out, judge_all()))
+    assert report["verdict"] == "pass" and report["revision"] == 2 and report["pass_kind"] == "answer"
+
+
+def test_storage_claim_without_change_fails():
+    out = {"reply": "已为你保存到档案", "state_diff": {"memory_changed": False, "profile_changed": False}}
+    assert storage_check(out)["passed"] is False
+    out["reply"] = "未保存任何数据"
+    assert storage_check(out) is None
+    assert has_question({"ask": {"questions": [{"id": "x"}]}})
+
+
+def _record(cid, verdict, *, module="health", family=None, dim="content"):
+    checks = [] if verdict == "pass" else [{"dimension": dim, "item": "x", "method": "judge", "passed": False}]
+    return {"case": {"case_id": cid, "family_id": family or cid, "ability": "H2.1", "goal_text": "q"},
+            "outcome": {"status": "success", "reply": "r"},
+            "verification": {"verdict": verdict, "checks": checks, "primary_attribution": module,
+                             "attribution": [module] if verdict != "pass" else [], "pass_kind": "answer"}}
+
+
+def test_summary_clusters_cover_all_failures_and_round_merges():
+    recs = [_record("a", "fail"), _record("b", "fail"), _record("c", "pass"), _record("d", "fail", module="infra")]
+    b1 = summarize_batch(recs, batch_id="b1", source="train")
+    assert b1["coverage"]["uncovered"] == []
+    assert sum(c["count"] for c in b1["clusters"]) == 3
+    b2 = summarize_batch([_record("e", "fail")], batch_id="b2", source="train")
+    r = summarize_round([b1, b2], round_id="r", source="train")
+    health = next(c for c in r["clusters"] if c["module"] == "health")
+    assert health["count"] == 3 and r["optimizer_visible"] is True
+    assert health["top_checks"] == [("x", 3)]
+    assert health["batch_ids"] == ["b1", "b2"]
+    assert health["failed_case_ids"] == ["a", "b", "e"]
+    assert [sample["case_id"] for sample in r["contrast"]] == ["c"]
+    assert summarize_round([b1], round_id="r", source="acceptance")["optimizer_visible"] is False
+
+
+def test_batches_keep_families_together():
+    recs = [_record(f"x{i}", "fail", family="F1") for i in range(4)] + [_record("y", "fail", family="F2")]
+    groups = batches(recs, 3)
+    assert any(len([r for r in g if r["case"]["family_id"] == "F1"]) == 4 for g in groups)
+
+
+def test_narrative_rejects_unknown_case_ids():
+    s = summarize_batch([_record("a", "fail")], batch_id="b", source="train")
+    cid = s["clusters"][0]["cluster_id"]
+    raw = json.dumps({"overall": "o", "issues": [
+        {"title": "ok", "cluster": cid, "case_ids": ["a"]},
+        {"title": "bad", "cluster": cid, "case_ids": ["ZZZ"]},
+        {"title": "bad2", "cluster": "nope", "case_ids": []}]})
+    attach_narrative(s, raw)
+    assert len(s["narrative"]["issues"]) == 1 and s["narrative"]["rejected_issues"] == 2
+
+
+@pytest.mark.parametrize(("response", "error"), [
+    (None, "未配置可用的 Verifier 模型"),
+    ("not JSON", "模型未返回有效诊断，请重试"),
+    (TimeoutError(), "模型调用失败（TimeoutError）"),
+    ('{"overall":"诊断完成"}', None),
+])
+def test_run_summary_reports_diagnosis_result(tmp_path, response, error):
+    class Judge:
+        async def complete(self, request):
+            if isinstance(response, Exception):
+                raise response
+            return SimpleNamespace(content=response)
+
+    model = {"model": "fake"}
+    manager = RunManager(tmp_path, judge_factory=lambda: (Judge() if response is not None else None, model))
+    run_id = "20261203-120000-abcdef"
+    directory = manager.root / run_id
+    directory.mkdir()
+    (directory / "manifest.json").write_text('{"state":"done","source":"train"}', encoding="utf-8")
+    (directory / "results.jsonl").write_text(json.dumps(_record("a", "fail")) + "\n", encoding="utf-8")
+
+    summary = manager.verifier_summary(run_id, narrative=True)
+    assert json.loads(json.dumps(summary)) == manager.load_verifier_summary(run_id)
+    assert summary["round"]["stats"]["verdicts"] == {"fail": 1}
+    assert summary["round"].get("narrative_error") == error
+    if error:
+        assert "narrative" not in summary["round"]
+    else:
+        assert summary["round"]["narrative"]["overall"] == "诊断完成"
+        assert summary["round"]["narrative_model"] == model
+
+
+def test_batch_diagnosis_is_scoped_and_invalidated_on_new_revision(tmp_path, monkeypatch):
+    requests = []
+
+    class Judge:
+        async def complete(self, request):
+            payload = json.loads(request.messages[-1].content)
+            requests.append(payload)
+            return SimpleNamespace(content=json.dumps({"overall": payload["scope"]}))
+
+    monkeypatch.setattr("personal_agent.evaluation.testbench.runner.TRAIN_BATCH", 1)
+    manager = RunManager(tmp_path, judge_factory=lambda: (Judge(), {}))
+    run_id = "20261203-120000-abcdef"
+    directory = manager.root / run_id
+    directory.mkdir()
+    manifest = directory / "manifest.json"
+    manifest.write_text('{"state":"done","source":"train","planned":2}', encoding="utf-8")
+    result_path = directory / "results.jsonl"
+    records = [_record("a", "fail"), _record("b", "fail")]
+    result_path.write_text("".join(json.dumps(row) + "\n" for row in records), encoding="utf-8")
+    batch_id = f"{run_id}-b02"
+    with pytest.raises(ValueError, match="批次不存在"):
+        manager.verifier_summary(run_id, narrative=True, batch_id="invalid")
+    manager.verifier_summary(run_id, narrative=True, batch_id=batch_id)
+    payload = manager.verifier_summary(run_id, narrative=True)
+    assert [r["scope"] for r in requests] == ["batch", "round"]
+    assert [e["case_id"] for e in requests[0]["clusters"][0]["examples"]] == ["b"]
+    assert payload["batches"][1]["narrative"]["overall"] == "batch"
+    assert payload["round"]["narrative"]["overall"] == "round"
+    assert "narrative" not in payload["batches"][0]
+    with result_path.open("a", encoding="utf-8") as fh:
+        fh.write(json.dumps(_record("a", "pass")) + "\n")
+    updated = manager.verifier_summary(run_id, persist=False)
+    assert all("narrative" not in r for r in [updated["round"], *updated["batches"]])
+
+
+def test_grouping_rules_and_low_confidence():
+    eps = [{"episode_id": "e1", "pending_ask_id": "ask_1", "sealed": False}]
+    assert rule_boundary({"text": "", "ask_id": "ask_1"}, eps).action == "continue"
+    assert rule_boundary({"text": "确认"}, eps).episode_id == "e1"
+    assert rule_boundary({"text": "hi"}, []).action == "new_problem"
+
+    async def low(system, user):
+        return json.dumps({"action": "continue", "episode_id": "e1", "confidence": 0.3})
+    b = asyncio.run(classify_boundary({"text": "那如果是80公斤呢"}, [{"episode_id": "e1", "sealed": False}], low))
+    assert b.action == "uncertain"
+
+    async def topic(system, user):
+        return json.dumps({"action": "new_problem", "confidence": 0.9, "goal_summary": "理财"})
+    b = asyncio.run(classify_boundary({"text": "我想理财"}, [{"episode_id": "e1", "sealed": False}], topic))
+    assert b.action == "new_problem" and b.goal_summary == "理财"
+
+
+def test_user_episode_rules():
+    ok = {"outcomes": [{"status": "success", "reply": "好"}], "turns": []}
+    assert retention(ok) == "drop"
+    failed = {"outcomes": [{"status": "fail", "error_kind": "infra", "error": "timeout"}], "turns": []}
+    assert retention(failed) == "keep"
+    report = asyncio.run(verify_user_episode(failed, None))
+    assert report["verdict"] == "fail" and report["auto_failed"] and report["primary_attribution"] == "infra"
+    rated = {"outcomes": [{"status": "success", "reply": "好"}], "turns": [],
+             "feedback": {"rating": "unusable", "reason": ""}}
+    assert retention(rated) == "keep"
+    assert asyncio.run(verify_user_episode(rated, judge_all()))["verdict"] == "fail"

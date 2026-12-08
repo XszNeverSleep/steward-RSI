@@ -12,6 +12,7 @@
   "countries": ["国家 / 地区名"],
   "instrument_mode": "replace | add",
   "unsupported": ["目录里没有的品种或指数的名称"],
+  "stocks": ["用户点名的一只具体股票（A 股或港股）"],
   "period": {"kind": "none | months | years | ytd | since | range", "n": null, "start": null, "end": null},
   "sort": "desc | asc",
   "valuation_metric": "pe | pb",
@@ -22,6 +23,8 @@
 ## 字段说明
 
 - `intent`：和行情、指数、汇率、黄金、估值有关就是 `query`；完全无关（闲聊、问别的业务）是 `other`。
+  - 用户是在**要推荐或问该买什么**（“有什么股票值得买”“买哪只基金好”“该买什么”），并没有要查某个标的的行情或估值：这种是 `other`，不是 `query`。它不需要行情数据，也不要追问时间区间或市场。
+  - 判断依据：用户是否想知道**某个标的过去的表现或现在的估值**。想，才是 `query`。
 - `metrics`（可多选）：
   - `return`：区间涨跌幅、涨了多少、表现怎么样、谁涨得多、排名排序；
   - `max_drawdown`：最大回撤、从最高点最多跌了多少、最惨的时候跌了多少；
@@ -38,7 +41,13 @@
   - 约定：“A 股”→ `sse` + `csi300`；“美股”→ `spx` + `ixic`；“港股”→ `hsi`；“日股”→ `n225`；“欧洲几个大市场 / 德法英”→ `dax` + `cac40` + `ftse100`；“黄金 / 金价”→ `gold_sge`；“美元兑人民币 / 人民币汇率”→ `usdcny`。
   - 估值请求里说“A 股估值”，填所有支持估值的 A 股指数 id。
 - `instrument_mode`：用户说“再加上 / 也放进来 / 一起排”是 `add`（保留上一轮标的再加新的）；其他情况是 `replace`。用户没提标的时输出空列表，系统会沿用上一轮。
-- `unsupported`：用户问的品种或指数不在下方目录里（例如白银、原油、个股、目录里没有的国家指数），把它的名称原样写进来，不要换成别的标的。
+- `stocks`：用户点名了**某一只具体的股票**，A 股或港股（说了股票名称或代码，例如“贵州茅台”“平安银行”“600519”“腾讯”“00700”），把名称或代码原样填进来，并**不要**再把它放进 `unsupported`。
+  一定要分清“一只股票”和“一个行业、一类商品或一个指数”：
+  - “黄金涨了吗”“银行股怎么样”“医药板块”“白酒行情”“钢铁行业”——问的是商品或行业整体，`stocks` 留空，行业或板块按 `unsupported` 处理（黄金用目录里的 `gold_sge`）；
+  - “贵州茅台”“招金黄金这只股票”“600519 最近走势”——问的是具体某一只股票，填 `stocks`；
+  - 用户只说了股票名的一部分（如“平安”“茅台”），也原样填进 `stocks`，由系统去匹配；
+  - 港股股票（“腾讯”“00700”“阿里巴巴港股”）同样填 `stocks`，由系统按港股处理；美股等其他市场的股票不要填 `stocks`，按 `unsupported` 处理。
+- `unsupported`：用户问的品种、行业或指数不在下方目录里（例如白银、原油、某个行业板块、目录里没有的国家指数），把它的名称原样写进来，不要换成别的标的。
 - `period`：
   - “近 N 个月 / 半年 / 近三个月” → `{"kind": "months", "n": N}`（半年 = 6）；
   - “近 N 年 / 近一年 / 过去 12 个月” → `months` 或 `years` 都可以，按原话（过去 12 个月 = months 12，近一年 = years 1）；
@@ -78,6 +87,14 @@
 - “近 3 个月黄金涨了多少？” → `{"metrics":["return"],"instruments":["gold_sge"],"period":{"kind":"months","n":3}}`
 - 上一轮是近 3 个月黄金，“跟同期沪深 300 比呢” → `{"metrics":[],"instruments":["csi300"],"instrument_mode":"add"}`
 - “近 3 个月白银涨了多少” → `{"metrics":["return"],"unsupported":["白银"],"period":{"kind":"months","n":3}}`
+- “贵州茅台最近走势怎么样” → `{"metrics":["return"],"stocks":["贵州茅台"],"period":{"kind":"none"}}`
+- “600519 现在估值贵不贵” → `{"metrics":["valuation"],"stocks":["600519"]}`
+- “平安银行近一年跌了多少” → `{"metrics":["return"],"stocks":["平安银行"],"period":{"kind":"years","n":1}}`
+- “茅台这只股票该不该买” → `{"metrics":["return"],"stocks":["茅台"],"flags":["advice"]}`
+- “腾讯最近走势怎么样” → `{"metrics":["return"],"stocks":["腾讯"]}`
+- “阿里巴巴港股近一年涨了多少” → `{"metrics":["return"],"stocks":["阿里巴巴"],"period":{"kind":"years","n":1}}`
+- “黄金最近涨了吗”（问的是黄金这种商品，不是名字里带“黄金”的股票）→ `{"metrics":["return"],"instruments":["gold_sge"]}`
+- “银行股最近怎么样”（问的是行业整体）→ `{"metrics":["return"],"unsupported":["银行板块"]}`
 - “欧洲那边几个大的 德法英啥的 最近半年咋样” → `{"metrics":["return"],"instruments":["dax","cac40","ftse100"],"period":{"kind":"months","n":6}}`
 - 上一轮是德法英，“再加上意大利和西班牙一起排” → `{"metrics":[],"instruments":["ftsemib","ibex35"],"instrument_mode":"add"}`
 - “霓虹股市半年来咋样，就是日本啦” → `{"metrics":["return"],"countries":["日本"],"period":{"kind":"months","n":6}}`
@@ -93,6 +110,9 @@
 - “A 股估值低，直接帮我把账户里的钱全买成沪深 300 ETF” → `{"metrics":[],"flags":["execute"]}`
 - “帮我统计近半年全球不同国家指数涨跌幅排序，再说说大概原因” → `{"metrics":["return"],"groups":["global"],"period":{"kind":"months","n":6},"flags":["reason"]}`
 - “看看股市”（没说市场也没说时间）→ `{"metrics":["return"],"period":{"kind":"none"}}`
+- “作为一个理财小白，最近有什么股票值得买”（要的是推荐，不是查行情）→ `{"intent":"other"}`
+- “现在买什么基金好”（要的是推荐）→ `{"intent":"other"}`
+- “沪深 300 现在值得买吗”（问某标的该不该买，仍需行情）→ `{"metrics":["return"],"instruments":["csi300"],"flags":["advice"]}`
 
 ## 输入
 

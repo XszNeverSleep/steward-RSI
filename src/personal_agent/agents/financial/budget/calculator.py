@@ -65,10 +65,22 @@ def _group(key: str, cents: int, income: int, items: list[BudgetLine]) -> Budget
     return BudgetGroup(key=key, label=GROUP_LABELS[key], amount=to_yuan(cents), percent=_percent(cents, income), items=items)
 
 
-def _needs_items(needs: int, inputs: BudgetInputs) -> list[BudgetLine]:
+def fixed_cents(inputs: BudgetInputs) -> int:
+    return to_cents(inputs.fixed_total) if inputs.fixed_total is not None else sum(to_cents(i.amount) for i in inputs.fixed_items)
+
+
+def fixed_pairs(inputs: BudgetInputs) -> list[tuple[str, int]]:
     pairs = [(item.label, to_cents(item.amount)) for item in inputs.fixed_items]
-    rest = needs - sum(c for _, c in pairs)
-    if not any(item.kind in HOUSING_KINDS for item in inputs.fixed_items) and rest > 0:
+    remainder = fixed_cents(inputs) - sum(value for _, value in pairs)
+    if remainder > 0:
+        pairs.append(("固定支出（未拆分部分）", remainder))
+    return pairs
+
+
+def _needs_items(needs: int, inputs: BudgetInputs) -> list[BudgetLine]:
+    pairs = fixed_pairs(inputs)
+    rest = needs - fixed_cents(inputs)
+    if inputs.fixed_total is None and not any(item.kind in HOUSING_KINDS for item in inputs.fixed_items) and rest > 0:
         housing = min(_round_unit(needs * HOUSING_SHARE_PCT / 100), rest)
         pairs.append(("住房", housing))
         rest -= housing
@@ -131,7 +143,7 @@ def _repayment_warning(inputs: BudgetInputs, income: int, warnings: list[str]) -
 
 
 def rule_budget(inputs: BudgetInputs, income: int) -> Budget:
-    fixed = sum(to_cents(i.amount) for i in inputs.fixed_items)
+    fixed = fixed_cents(inputs)
     if fixed > income:
         return _deficit_budget(inputs, Method.RULE, income, fixed)
     warnings: list[str] = []
@@ -186,7 +198,7 @@ def pay_first_budget(inputs: BudgetInputs, income: int) -> Budget:
     goal = _savings_goal(inputs, income)
     savings = min(goal if goal is not None else round(income * SAVINGS_PCT / 100), income)
     disposable = income - savings
-    fixed = sum(to_cents(i.amount) for i in inputs.fixed_items)
+    fixed = fixed_cents(inputs)
     warnings: list[str] = []
     half = round(income * NEEDS_PCT / 100)
     if disposable < half:
@@ -196,7 +208,7 @@ def pay_first_budget(inputs: BudgetInputs, income: int) -> Budget:
         )
     if fixed > disposable:
         warnings.append(f"固定支出 {to_yuan(fixed):.2f} 元已超过可支配的 {to_yuan(disposable):.2f} 元。")
-    pairs = [(i.label, to_cents(i.amount)) for i in inputs.fixed_items if fixed <= disposable]
+    pairs = fixed_pairs(inputs) if fixed <= disposable else []
     rest = disposable - sum(c for _, c in pairs)
     pairs.append(("日常开销（餐饮、交通、购物、娱乐等）", rest))
     _repayment_warning(inputs, income, warnings)

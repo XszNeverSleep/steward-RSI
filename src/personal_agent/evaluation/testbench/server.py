@@ -10,6 +10,7 @@ from urllib.parse import parse_qs, unquote, urlsplit
 
 from pydantic import ValidationError
 
+from personal_agent.evaluation.testbench.audit import audit_view, repair_dataset
 from personal_agent.evaluation.testbench.chat import ChatError, ChatManager
 from personal_agent.evaluation.testbench.dataset import (
     import_xlsx,
@@ -28,9 +29,16 @@ STATIC_FILES = {
     "/static/app.css": ("app.css", "text/css; charset=utf-8"),
     "/static/chat.js": ("chat.js", "text/javascript; charset=utf-8"),
     "/static/chat.css": ("chat.css", "text/css; charset=utf-8"),
+    "/static/rsi.js": ("rsi.js", "text/javascript; charset=utf-8"),
+    "/static/rsi.css": ("rsi.css", "text/css; charset=utf-8"),
+    "/static/admin.js": ("admin.js", "text/javascript; charset=utf-8"),
+    "/static/admin.css": ("admin.css", "text/css; charset=utf-8"),
 }
 MAX_BODY = 1024 * 1024
 LOOPBACK = {"127.0.0.1", "localhost", "::1"}
+# State-changing routes (versions, code candidates, real profile/memory, user conversations)
+SENSITIVE = ("/api/versions", "/api/candidates", "/api/optimizer", "/api/state", "/api/conversations",
+             "/api/user-batches", "/api/datasets/repair", "/api/admin")
 SECURITY_HEADERS = {
     "Content-Security-Policy": "default-src 'self'; img-src 'self' data:; style-src 'self'; "
     "script-src 'self'; connect-src 'self'; frame-ancestors 'none'",
@@ -48,9 +56,15 @@ class ApiError(Exception):
         self.message = message
 
 
-def make_handler(manager: RunManager, port: int, chat_manager: ChatManager | None = None):
+def make_handler(
+    manager: RunManager, port: int, chat_manager: ChatManager | None = None, extension=None,
+    *, enable_chat: bool = True,
+):
+    """``extension`` (injected by the cli composition root) serves version center, Optimizer,
+    user conversations and memory/profile routes: ``get(route, query)`` / ``post(route, body)``
+    return a payload, or ``None`` when the route is not theirs."""
     repo = manager.repo
-    chat = chat_manager or ChatManager(repo)
+    chat = (chat_manager or ChatManager(repo)) if enable_chat else None
     allowed_hosts = {f"{h}:{port}" for h in ("127.0.0.1", "localhost", "[::1]")}
 
     class Handler(BaseHTTPRequestHandler):
@@ -98,10 +112,9 @@ def make_handler(manager: RunManager, port: int, chat_manager: ChatManager | Non
                 self._check_host()
                 url = urlsplit(self.path)
                 route = unquote(url.path)
-                if route.startswith("/api/chat/") and self.headers.get("Origin") != (
-                    "http://" + self.headers.get("Host", "")
-                ):
-                    raise ApiError(HTTPStatus.FORBIDDEN, "聊天仅接受本页面的同源请求")
+                if (route.startswith("/api/chat/") or (method == "POST" and route.startswith(SENSITIVE))) \
+                        and self.headers.get("Origin") != ("http://" + self.headers.get("Host", "")):
+                    raise ApiError(HTTPStatus.FORBIDDEN, "仅接受本页面的同源请求")
                 if method == "GET":
                     self._get(route, parse_qs(url.query))
                 else:
@@ -145,16 +158,26 @@ def make_handler(manager: RunManager, port: int, chat_manager: ChatManager | Non
                 return
             if route == "/api/status":
                 _judge, info = manager.judge_factory()
-                self._json(
-                    {
-                        "agent_key": bool(os.environ.get("TOKENLINK_hy4_flash_API_KEY")),
-                        "judge": info,
-                        "repo": str(repo),
-                    }
-                )
+                status = {
+                    "agent_key": bool(os.environ.get("TOKENLINK_hy4_flash_API_KEY")),
+                    "steward_key": bool(os.environ.get("TOKENLINK_API_KEY")),
+                    "judge": info,
+                    "repo": str(repo),
+                    "steward_enabled": manager.steward_factory is not None,
+                    "extension": extension is not None,
+                }
+                if extension is not None:
+                    status |= extension.status()
+                self._json(status)
                 return
             if route == "/api/datasets":
                 self._json([d.model_dump() for d in list_datasets(repo)])
+                return
+            if m := re.fullmatch(r"/api/datasets/([A-Za-z0-9_\-]+)/audit", route):
+                view = audit_view(repo, m.group(1))
+                if view is None:
+                    raise ApiError(HTTPStatus.NOT_FOUND, "该数据集没有审计清单（未经过 P0 审计修复）")
+                self._json(view)
                 return
             if m := re.fullmatch(r"/api/datasets/([A-Za-z0-9_\-]+)/facets", route):
                 cases = load_cases(resolve_dataset(repo, m.group(1)))
@@ -174,9 +197,27 @@ def make_handler(manager: RunManager, port: int, chat_manager: ChatManager | Non
             if m := re.fullmatch(r"/api/runs/([\w\-]+)/cases/([\w\-]+)", route):
                 self._json(manager.get_case(m.group(1), m.group(2)))
                 return
+            if m := re.fullmatch(r"/api/runs/([\w\-]+)/verifier-summary", route):
+                self._json(manager.load_verifier_summary(m.group(1)) or {})
+                return
+            if extension is not None:
+                payload = extension.get(route, query)
+                if payload is not None:
+                    self._json(payload)
+                    return
             raise ApiError(HTTPStatus.NOT_FOUND, "未找到")
 
         def _post(self, route: str, body: dict) -> None:
+            if chat is None and route.startswith("/api/chat/"):
+                raise ApiError(HTTPStatus.NOT_FOUND, "聊天未开放")
+            if route == "/api/chat/identities":
+                if body:
+                    raise ApiError(HTTPStatus.BAD_REQUEST, "身份目录不接受查询参数")
+                self._json(chat.identities())
+                return
+            if route == "/api/chat/demo-data":
+                self._json(chat.preview_demo(body))
+                return
             if route == "/api/chat/create":
                 self._json(chat.create(body), HTTPStatus.CREATED)
                 return
@@ -192,6 +233,21 @@ def make_handler(manager: RunManager, port: int, chat_manager: ChatManager | Non
                 return
             if m := re.fullmatch(r"/api/runs/([\w\-]+)/cancel", route):
                 self._json({"cancelled": manager.cancel(m.group(1))})
+                return
+            if m := re.fullmatch(r"/api/runs/([\w\-]+)/cases/([\w\-]+)/supplement", route):
+                self._json(manager.supplement(m.group(1), m.group(2), body), HTTPStatus.ACCEPTED)
+                return
+            if m := re.fullmatch(r"/api/runs/([\w\-]+)/verifier-summary", route):
+                batch_id = body.get("batch_id")
+                if batch_id is not None and not isinstance(batch_id, str):
+                    raise ValueError("非法批次 ID")
+                self._json(manager.verifier_summary(m.group(1), narrative=bool(body.get("narrative")), batch_id=batch_id))
+                return
+            if route == "/api/datasets/repair":
+                report = repair_dataset(repo, str(body.get("source", "")), str(body.get("target", "")),
+                                        dry_run=bool(body.get("dry_run", True)))
+                report.pop("id_map", None)
+                self._json(report, HTTPStatus.OK if report.get("dry_run") else HTTPStatus.CREATED)
                 return
             if route == "/api/datasets/import":
                 xlsx = Path(str(body.get("xlsx_path", ""))).expanduser()
@@ -212,16 +268,21 @@ def make_handler(manager: RunManager, port: int, chat_manager: ChatManager | Non
             if route == "/api/rsi/brief":
                 self._json(build_rsi_brief(manager, str(body.get("run_id"))))
                 return
+            if extension is not None:
+                payload = extension.post(route, body)
+                if payload is not None:
+                    self._json(payload)
+                    return
             raise ApiError(HTTPStatus.NOT_FOUND, "未找到")
 
     return Handler
 
 
-def serve(manager: RunManager, host: str = "127.0.0.1", port: int = 8765) -> None:
+def serve(manager: RunManager, host: str = "127.0.0.1", port: int = 8765, extension=None) -> None:
     if host not in LOOPBACK:
         raise ValueError("测试台只允许绑定本机回环地址")
     chat = ChatManager(manager.repo)
-    server = ThreadingHTTPServer((host, port), make_handler(manager, port, chat))
+    server = ThreadingHTTPServer((host, port), make_handler(manager, port, chat, extension))
     print(f"测试台已启动：http://127.0.0.1:{port}  （Ctrl+C 退出）")
     try:
         server.serve_forever()
@@ -229,4 +290,6 @@ def serve(manager: RunManager, host: str = "127.0.0.1", port: int = 8765) -> Non
         pass
     finally:
         chat.close()
+        if extension is not None:
+            extension.close()
         server.server_close()

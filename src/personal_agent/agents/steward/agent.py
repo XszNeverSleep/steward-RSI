@@ -48,8 +48,10 @@ from personal_agent.contracts.agent import (
 )
 from personal_agent.contracts.capability import CapabilitySpec, StageSpec
 from personal_agent.contracts.errors import ErrorCode, Issue
+from personal_agent.contracts.media import MediaPart, TextPart
 from personal_agent.contracts.trace import EventType
 from personal_agent.runtime.context.execution_context import ExecutionContext
+from personal_agent.runtime.media.errors import MediaAccessDenied
 from personal_agent.runtime.models.client import Message, ModelRequest
 from personal_agent.runtime.storage.encrypted import StoreError
 
@@ -57,6 +59,8 @@ SESSION_KEY = "steward_session"
 OWNER_KEY = "owner"
 CHILD_BUDGET = Budget(max_steps=12, timeout_s=240)
 MAX_REDO = 2
+# A health free-form re-ask has no resume token and restarts the task, so it must not loop.
+MAX_HEALTH_FREEFORM_ASKS = 2
 PROMPT_DIR = Path(__file__).parent / "prompts"
 # Route/coordinate are short structured decisions; reasoning only adds seconds of latency.
 NO_REASONING = {"reasoning_effort": "none"}
@@ -134,10 +138,23 @@ class StewardAgent:
             return await self._resume(ctx, session, pendings, answers, store, doc)
 
         goal = _goal_text(request)
-        if not goal.strip():
+        message = self._user_message(ctx, goal)
+        if not goal.strip() and isinstance(message.content, str):
             return self._failure(ctx, session, "没有收到内容。")
 
-        decision, usage = await self._route(ctx, goal, session, doc)
+        text = request.goal.strip() or goal.strip()
+        capture = adapters.profile_capture_answer(session.pending, text) if isinstance(message.content, str) else None
+        if capture:
+            pending, answers = capture
+            ctx.tracer.emit(EventType.INTENT_PARSED, {"intent": "answer", "steps": []}, agent_id=self.agent_id)
+            return await self._resume(ctx, session, [pending], answers, store, doc)
+
+        fields = adapters.profile_capture_fields(text) if isinstance(message.content, str) else []
+        if fields:
+            decision = RouteDecision(intent="task", steps=[PlanStep(id="s1", domain=adapters.HEALTH, goal=text)])
+            usage = Usage()
+        else:
+            decision, usage = await self._route(ctx, goal, session, doc, message=message)
         ctx.tracer.emit(
             EventType.INTENT_PARSED,
             {"intent": decision.intent, "steps": [s.domain for s in decision.steps]},
@@ -160,7 +177,7 @@ class StewardAgent:
                 )
             return self._reply(ctx, session, "我没对上这是哪一道题的答案，可以再说一次吗？", store)
         if decision.intent == "chitchat":
-            text, chat_usage = await self._chat(ctx, goal)
+            text, chat_usage = await self._chat(ctx, message)
             return self._reply(ctx, session, text, store, usage=_merge_usage(usage, chat_usage))
         if decision.intent == "out_of_scope":
             return self._reply(ctx, session, OUT_OF_SCOPE_TEXT, store, status="fail")
@@ -176,6 +193,7 @@ class StewardAgent:
         session.pending = []  # a new task drops previously pending questions
         session.pending_plan = None
         session.collected_answers.clear()
+        session.freeform_asks = 0
         facts, rejected = adapters.mentioned_facts(decision, _goal_text(ctx.request))
         stored = self._remember(ctx, store, facts)
         if rejected:
@@ -347,6 +365,9 @@ class StewardAgent:
             return self._safety_result(ctx, session, outcomes, store, stored, used)
 
         if pendings:
+            guard = self._freeform_loop_guard(session, pendings, outcomes, doc, stored, used)
+            if guard is not None:
+                return self._result(ctx, session, guard, usage, {"view": store.view()})
             ask = _merge_asks(payloads)
             if len(payloads) > 1:
                 for pending in pendings:
@@ -408,6 +429,7 @@ class StewardAgent:
     ) -> StepOutcome:
         agent = self.registry.get(step.domain)
         constraints: dict[str, Any] = {}
+        capability_id = None
         passed = self._passed_text(step, prior, consent)
         if step.domain == adapters.FINANCIAL:
             handoff = adapters.build_handoff(
@@ -415,19 +437,28 @@ class StewardAgent:
                 profile=_profile(doc),
                 financial_state=session.financial_state,
                 today=date.today().isoformat(),
+                seed=ctx.request.constraints,
             )
             goal = goal or handoff.goal
             constraints = handoff.constraints
             if passed:
                 goal = "\n".join([goal, *[f"[上文：{line}]" for line in passed]])
         else:
-            goal = goal or adapters.health_goal(step, session.messages, passed, _health_facts(doc))
+            raw_text = ctx.request.goal.strip() or _goal_text(ctx.request).strip()
+            fields = adapters.profile_capture_fields(raw_text) if not answers and not ctx.request.media_scope else []
+            if fields and step.goal == raw_text:
+                capability_id = "health.manage_profile"
+                constraints["arguments"] = {"operation": "update", "requested_fields": fields}
+            goal = goal or adapters.health_goal(
+                step, session.messages, passed, _health_facts(doc), user_text=_goal_text(ctx.request)
+            )
         task = task_id or uuid.uuid4().hex
         request = AgentRequest(
             task_id=task,
             trace_id=ctx.request.trace_id,
             parent_task_id=ctx.request.task_id,
             invocation_id=uuid.uuid4().hex,
+            capability_id=capability_id,
             goal=goal,
             inputs=ctx.request.inputs,
             constraints=constraints,
@@ -534,6 +565,39 @@ class StewardAgent:
             steps=[self._step_summary(o) for o in outcomes],
             ask=ask,
             memory=memory or {},
+            session=session.model_dump(mode="json"),
+        )
+
+    def _freeform_loop_guard(
+        self, session: SessionState, pendings: list[PendingAsk], outcomes: list[StepOutcome],
+        doc: MemoryDoc, stored: list[MemoryFact], used: dict[str, MemoryFact],
+    ) -> StewardOutput | None:
+        """Stop re-asking when health keeps answering with a token-less free-form question."""
+        repeating = any(p.agent_id == adapters.HEALTH and p.kind == "freeform" for p in pendings)
+        if not repeating:
+            session.freeform_asks = 0
+            return None
+        session.freeform_asks += 1
+        if session.freeform_asks < MAX_HEALTH_FREEFORM_ASKS:
+            return None
+        session.freeform_asks = 0
+        session.pending = []
+        sections = [self._section(o) for o in outcomes if o.text]
+        body = "\n\n".join(s["text"] for s in sections)
+        note = (
+            "这个请求连续两轮都没能确定要执行的能力，不再继续向你补问信息。"
+            "常见原因是手机健康数据链路未接通或本机缓存过期，而不是缺少你的补充信息："
+            "请检查 Mac 侧 HEALTHSYNC_MCP_SCRIPT、缓存授权与手机 App 前台共享状态，"
+            "或用健康 CLI 的 --tool health.query_phone_data 直接查询本机加密缓存。"
+        )
+        return StewardOutput(
+            status="fail",
+            safety_level=_max_safety([o.safety_level for o in outcomes]),
+            sub_function="+".join(o.step.domain for o in outcomes) or "none",
+            explanation="\n\n".join(x for x in (body, note) if x),
+            sections=sections,
+            steps=[self._step_summary(o) for o in outcomes],
+            memory=_memory_view(stored, used, doc),
             session=session.model_dump(mode="json"),
         )
 
@@ -657,8 +721,23 @@ class StewardAgent:
 
     # -- model calls -----------------------------------------------------
 
+    def _user_message(self, ctx: ExecutionContext, goal: str) -> Message:
+        images: list[MediaPart] = []
+        for part in ctx.request.inputs:
+            if not isinstance(part, MediaPart) or part.media.media_id not in ctx.request.media_scope:
+                continue
+            try:
+                ctx.media.open(part.media.media_id, agent_id=self.agent_id)
+            except MediaAccessDenied:
+                continue
+            images.append(part)
+        if not images:
+            return Message(role="user", content=goal)
+        text = goal if goal.strip() else "我上传了图片，请简要描述图中内容。"
+        return Message(role="user", content=[TextPart(kind="text", text=text), *images])
+
     async def _route(
-        self, ctx: ExecutionContext, goal: str, session: SessionState, doc: MemoryDoc,
+        self, ctx: ExecutionContext, goal: str, session: SessionState, doc: MemoryDoc, *, message: Message,
     ) -> tuple[RouteDecision, Usage]:
         prompt = _render(
             "route.md",
@@ -673,7 +752,7 @@ class StewardAgent:
             response = await ctx.models.complete(
                 ModelRequest(
                     role="steward",
-                    messages=[Message(role="system", content=prompt), Message(role="user", content=goal)],
+                    messages=[Message(role="system", content=prompt), message],
                     response_format={"type": "json_object"},
                     params=dict(NO_REASONING),
                 )
@@ -682,29 +761,31 @@ class StewardAgent:
             decision = RouteDecision.model_validate(json.loads(_strip_fence(response.content or "")))
         except (ValueError, ValidationError, TypeError):
             ctx.tracer.emit("route_fallback", {}, agent_id=self.agent_id)
-            decision = RouteDecision(
-                intent="task", steps=[PlanStep(id="s1", domain=adapters.FINANCIAL, goal=goal)]
-            )
+            decision = (RouteDecision(intent="chitchat") if not isinstance(message.content, str) else
+                        RouteDecision(intent="task", steps=[PlanStep(id="s1", domain=adapters.FINANCIAL, goal=goal)]))
         return decision, response.usage
 
-    async def _chat(self, ctx: ExecutionContext, goal: str) -> tuple[str, Usage]:
-        """Casual chat and simple creative requests are answered by the Steward itself."""
+    async def _chat(self, ctx: ExecutionContext, message: Message) -> tuple[str, Usage]:
+        """Handle casual conversation and direct image questions without delegation."""
         prompt = _render("chat.md")
         try:
             response = await ctx.models.complete(
                 ModelRequest(
                     role="steward",
-                    messages=[Message(role="system", content=prompt), Message(role="user", content=goal)],
+                    messages=[Message(role="system", content=prompt), message],
                     params=dict(NO_REASONING),
                 )
             )
-        except Exception as exc:  # noqa: BLE001 - a failed chat must not break the turn
+        except Exception as exc:  # noqa: BLE001 - keep the existing fallback for text chat
+            if not isinstance(message.content, str):
+                raise
             ctx.tracer.emit(
                 "chat_fallback", {"error": f"{type(exc).__name__}: {exc}"[:200]}, agent_id=self.agent_id
             )
             return self._capability_intro(), Usage()
         text = (response.content or "").strip()
-        return (text or self._capability_intro()), response.usage
+        fallback = self._capability_intro() if isinstance(message.content, str) else "模型未返回图片解读，请重试。"
+        return (text or fallback), response.usage
 
     async def _coordinate(
         self, ctx: ExecutionContext, sections: list[dict[str, Any]],
@@ -999,7 +1080,8 @@ def _pending_text(session: SessionState) -> str:
         for qid, field in pending.question_fields.items():
             label = pending.question_labels.get(qid) or field or qid
             kind = pending.question_kinds.get(qid, "text")
-            parts.append(f"{qid}（{label}，{kind}）")
+            purpose = "，待记录到健康档案" if pending.agent_id == adapters.HEALTH and field.startswith("patch.") else ""
+            parts.append(f"{qid}（{label}，{kind}{purpose}）")
         lines.append(f"- [{pending.agent_id}] 问题 id：" + ("、".join(parts) or "confirm"))
     return "\n".join(lines)
 

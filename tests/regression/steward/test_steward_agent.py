@@ -192,6 +192,24 @@ async def turn(steward: StewardAgent, ctx: ExecutionContext) -> AgentResult:
 # -- routing -------------------------------------------------------------
 
 
+async def test_explicit_bmi_switch_does_not_complete_pending_profile(tmp_path):
+    model = FakeModel(routes=[plan(step("s1", "health", "按身高 172cm、体重 60kg 计算 BMI"))])
+    health = FakeAgent("health", [
+        needs_input([], missing=["patch.height_cm", "patch.weight_kg"]),
+        product(explanation="BMI 为 20.3。"),
+    ])
+    _, steward = build(tmp_path, model, health=health)
+    first = await turn(steward, make_ctx("记住我的身高体重", model))
+    result = await turn(steward, make_ctx(
+        "身高172cm，体重60公斤，先算 BMI", model,
+        constraints={"steward_session": first.structured_output["session"]},
+    ))
+    assert result.structured_output["explanation"] == "BMI 为 20.3。"
+    assert health.requests[0].capability_id == "health.manage_profile"
+    assert health.requests[1].capability_id is None and not health.requests[1].clarification_answers
+    assert "待记录到健康档案" in model.requests[0].messages[0].content
+
+
 async def test_routes_financial_task(tmp_path):
     model = FakeModel(routes=[plan(step("s1", "financial", "算一下我的储蓄率"))])
     financial = FakeAgent("financial", [product(explanation="储蓄率 40%。")])
@@ -219,6 +237,19 @@ async def test_routes_health_task_with_history(tmp_path):
     result = await turn(steward, make_ctx("算下 BMI", model, constraints={"steward_session": session}))
     assert result.structured_output["status"] == "success"
     assert "[上文：" in health.requests[0].goal and "身高 175" in health.requests[0].goal
+
+
+async def test_health_handoff_carries_the_users_own_words(tmp_path):
+    """The router restates the request; the health agent must still see what the user said."""
+    restated = "说明不能确诊，并给出就医建议"  # softens a boundary request into advice
+    model = FakeModel(routes=[plan(step("s1", "health", restated))])
+    health = FakeAgent("health", [product(explanation="已处理。")])
+    _, steward = build(tmp_path, model, health)
+    user_text = "我心跳97，是不是有心脏病，给我确诊一下"
+
+    await turn(steward, make_ctx(user_text, model))
+    goal = health.requests[0].goal
+    assert goal.startswith(restated) and f"[用户原话：{user_text}]" in goal
 
 
 async def test_multi_domain_plan_runs_in_parallel(tmp_path):
@@ -386,7 +417,7 @@ async def test_financial_answers_become_clarification_answers(tmp_path):
     )
     assert second.structured_output["status"] == "success"
     resumed = financial.requests[1]
-    assert resumed.clarification_answers == {"monthly_income": 20000}
+    assert resumed.clarification_answers == {"monthly_income": 20000, "question_answers": {"f1": 20000, "q2": "C"}}
     assert "第 2 题 C" in resumed.goal
     assert resumed.task_id == financial.requests[0].task_id
 
@@ -495,6 +526,45 @@ async def test_health_freeform_ask_starts_a_new_task(tmp_path):
     assert resumed.task_id != health.requests[0].task_id
 
 
+async def test_health_freeform_reask_stops_after_two_rounds(tmp_path):
+    def freeform():
+        return product(
+            "need_info", "还无法确定要调用的能力", "L1",
+            clarification={
+                "question": "请确认要获取哪类健康数据", "missing_fields": [],
+                "options": [], "resume_token": "",
+            },
+            data={"questions": ["请确认获取哪类健康数据"]},
+            agent_status=AgentStatus.NEEDS_INPUT,
+        )
+
+    model = FakeModel(routes=[plan(step("s1", "health", "获取我的健康数据"))])
+    health = FakeAgent("health", [freeform(), freeform()])
+    _, steward = build(tmp_path, model, health=health)
+    first = await turn(steward, make_ctx("获取我的健康数据", model))
+    assert first.structured_output["ask"] is not None
+    assert first.structured_output["session"]["freeform_asks"] == 1
+
+    second = await turn(
+        steward,
+        make_ctx(
+            "", model,
+            constraints={"steward_session": first.structured_output["session"]},
+            answers={"ask_id": first.structured_output["ask"]["ask_id"], "answers": {"h1": "手机步数"}},
+        ),
+    )
+    assert second.structured_output["status"] == "fail"
+    assert second.structured_output["ask"] is None
+    assert "不再继续向你补问信息" in second.structured_output["explanation"]
+    assert second.structured_output["session"]["freeform_asks"] == 0
+
+    # A genuinely new user task starts with a fresh re-ask budget.
+    health.responses.append(product(explanation="BMI 正常。"))
+    model.routes.append(plan(step("s2", "health", "算 BMI")))
+    third = await turn(steward, make_ctx("算 BMI", model))
+    assert third.structured_output["session"]["freeform_asks"] == 0
+
+
 async def test_l3_result_goes_first_and_has_no_form(tmp_path):
     model = FakeModel(routes=[plan(step("s1", "financial", "看看转账"), step("s2", "health", "算 BMI"))])
     danger = product("safety_confirm", "请立即拨打 120。", "L3", agent_status=AgentStatus.NEEDS_INPUT)
@@ -590,7 +660,7 @@ async def test_memory_autofill_answers_once_without_asking(tmp_path):
     result = await turn(steward, make_ctx("算储蓄率", model))
     assert result.structured_output["status"] == "success"
     assert len(financial.requests) == 2
-    assert financial.requests[1].clarification_answers == {"monthly_income": 20000.0}
+    assert financial.requests[1].clarification_answers == {"monthly_income": 20000.0, "question_answers": {"f1": 20000.0}}
     assert [card["key"] for card in result.structured_output["memory"]["used"]] == ["monthly_income"]
 
 

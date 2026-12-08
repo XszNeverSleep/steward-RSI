@@ -252,6 +252,39 @@ def daily_chart(inst: Instrument, rows: list[DailyRow]) -> Chart:
     )
 
 
+def returns_table(rows: list[ReturnRow], sources: dict[str, str] | None = None) -> dict[str, Any]:
+    """Per-index start/end closes behind each return: the exact quote values that were used."""
+    sources = sources or {}
+    labels = {"live": "实时", "cache": "缓存"}
+    ordered = sorted(rows, key=lambda r: r.return_pct, reverse=True)
+    return {
+        "title": "区间涨跌幅明细（起始/期末收盘来自行情接口）",
+        "columns": [
+            {"key": "name", "label": "指数"},
+            {"key": "country", "label": "国家/地区"},
+            {"key": "start_date", "label": "起始日"},
+            {"key": "start_close", "label": "起始收盘"},
+            {"key": "end_date", "label": "结束日"},
+            {"key": "end_close", "label": "期末收盘"},
+            {"key": "return_pct", "label": "区间涨跌幅"},
+            {"key": "source", "label": "数据来源"},
+        ],
+        "rows": [
+            {
+                "name": row.name,
+                "country": row.country,
+                "start_date": row.start_date.isoformat(),
+                "start_close": f"{row.start_close:,.2f}",
+                "end_date": row.end_date.isoformat(),
+                "end_close": f"{row.end_close:,.2f}",
+                "return_pct": f"{row.return_pct:+.2f}%",
+                "source": labels.get(sources.get(row.id, ""), sources.get(row.id, "—")),
+            }
+            for row in ordered
+        ],
+    }
+
+
 def daily_table(rows: list[DailyRow]) -> dict[str, Any]:
     def signed(value: float | None) -> str:
         if value is None:

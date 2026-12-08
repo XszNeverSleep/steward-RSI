@@ -26,6 +26,10 @@ FIN_PROMPTS = {
     if path.name != "README.md"
 }
 STEWARD_MARK = "路由器"
+CLEAR_SCREEN = {
+    "emergency": False, "emergency_code": "", "medication_question": False, "boundary": "",
+    "symptom_present": False, "symptoms": "", "ask_drug": False,
+}
 
 
 class ScriptedModel:
@@ -38,6 +42,13 @@ class ScriptedModel:
     async def complete(self, request: ModelRequest) -> ModelResponse:
         text = str(request.messages[0].content)
         first = text.splitlines()[0]
+        # The health agent screens each free-text request first; these scenarios are not
+        # emergencies or boundary violations, so the screen is cleared without recording a call.
+        if text.startswith("你是一个健康助手的请求审核器"):
+            return ModelResponse(
+                content=json.dumps(CLEAR_SCREEN, ensure_ascii=False),
+                model="hy4", usage=Usage(model_calls=1, input_tokens=10, output_tokens=5),
+            )
         key = "steward_route" if STEWARD_MARK in first else FIN_PROMPTS.get(first, "")
         if not key and "健康" in first and "规划器" in first:
             key = "health_plan"  # wording varies between health releases

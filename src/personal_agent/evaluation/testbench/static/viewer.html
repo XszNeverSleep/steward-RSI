@@ -1,0 +1,81 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Steward RSI · 评测看板</title>
+  <style>
+    :root{color-scheme:dark;font-family:system-ui,sans-serif;background:#111825;color:#edf2fc;--dim:#abb8cd;--line:#31405a;--accent:#9ee5cc}
+    *{box-sizing:border-box}body{margin:0}main{max-width:920px;margin:auto;padding:clamp(24px,6vw,72px) 24px}
+    header{border-bottom:1px solid var(--line);margin-bottom:24px;padding-bottom:24px}
+    h1{font-size:clamp(32px,6vw,52px);margin:8px 0 12px;letter-spacing:-.03em}
+    p{margin:0;color:var(--dim);line-height:1.6}.label{font-size:13px;letter-spacing:.12em;color:var(--accent)}
+    .toolbar{display:flex;align-items:center;justify-content:space-between;gap:16px;margin-bottom:16px}
+    button{background:#253650;color:inherit;border:1px solid #475b7c;border-radius:9px;padding:10px 15px;font:inherit;cursor:pointer;white-space:nowrap}button:hover{background:#314668}button:disabled{opacity:.6;cursor:wait}button:focus-visible{outline:2px solid var(--accent);outline-offset:3px}
+    #runs{display:grid;gap:14px}.card{border:1px solid var(--line);background:#1b2638;padding:20px;border-radius:14px}.top{display:flex;justify-content:space-between;align-items:baseline;gap:8px;flex-wrap:wrap}h2{font-size:18px;margin:0;overflow-wrap:anywhere}code{font-variant-numeric:tabular-nums}.state{color:var(--accent);font-size:14px}.metrics{display:flex;flex-wrap:wrap;gap:8px 28px;margin:16px 0 0;color:var(--dim)}.metrics strong{color:#edf2fc}progress{display:block;width:100%;height:11px;margin-top:12px;accent-color:var(--accent)}
+  </style>
+</head>
+<body>
+  <main>
+    <header>
+      <div class="label">STEWARD RSI / 局域网只读</div>
+      <h1>评测看板</h1>
+      <p>查看已共享训练运行的进度和通过率。无需登录，不展示用例明细或个人对话。</p>
+    </header>
+    <div class="toolbar"><p id="status" role="status">正在加载运行…</p><button id="refresh" type="button">刷新</button></div>
+    <section id="runs" aria-label="共享评测运行"></section>
+    <noscript><p>请启用 JavaScript 以查看评测进度。</p></noscript>
+  </main>
+  <script>
+    const runs = document.getElementById("runs");
+    const status = document.getElementById("status");
+    const refresh = document.getElementById("refresh");
+    const labels = new Map([["running", "运行中"], ["done", "已完成"], ["cancelled", "已取消"], ["error", "执行异常"], ["interrupted", "已中断"]]);
+    const percent = new Intl.NumberFormat("zh-CN", { style: "percent", maximumFractionDigits: 2 });
+    function node(tag, value, className) {
+      const element = document.createElement(tag);
+      if (value !== undefined) element.textContent = value;
+      if (className) element.className = className;
+      return element;
+    }
+    function card(row) {
+      const element = node("article", undefined, "card");
+      const top = node("div", undefined, "top");
+      const title = node("h2");
+      title.append(node("code", row.run_id));
+      top.append(title, node("span", labels.get(row.state) ?? "未知", "state"));
+      const progress = node("progress");
+      progress.max = row.planned || 1;
+      progress.value = row.done;
+      progress.setAttribute("aria-label", "评测进度");
+      const metrics = node("div", undefined, "metrics");
+      const done = node("span", "已完成 ");
+      done.append(node("strong", `${row.done} / ${row.planned}`));
+      const rate = node("span", "通过率 ");
+      rate.append(node("strong", row.pass_rate === null ? "暂无" : percent.format(row.pass_rate)));
+      metrics.append(done, rate);
+      element.append(top, metrics, progress);
+      return element;
+    }
+    async function load() {
+      if (refresh.disabled) return;
+      refresh.disabled = true;
+      try {
+        const response = await fetch("/api/runs", { credentials: "omit", cache: "no-store" });
+        if (!response.ok) throw new Error();
+        const data = await response.json();
+        runs.replaceChildren(...data.runs.map(card));
+        if (!data.available) status.textContent = data.runs.length ? "暂时无法更新，以下是上一次成功读取的结果。" : "暂时无法读取本机测试台，稍后会自动重试。";
+        else status.textContent = data.runs.length ? `已共享 ${data.runs.length} 次运行 · 每 10 秒刷新` : "暂无共享运行。";
+      } catch {
+        status.textContent = "暂时无法刷新，请检查网络后重试。";
+      } finally {
+        refresh.disabled = false;
+      }
+    }
+    refresh.addEventListener("click", load);
+    load();
+    setInterval(load, 10000);
+  </script>
+</body>
+</html>

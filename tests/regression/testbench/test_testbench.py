@@ -1,3 +1,4 @@
+import asyncio
 import http.client
 import json
 import threading
@@ -217,6 +218,78 @@ def test_run_manager_end_to_end_and_retry(tmp_path, monkeypatch):
     assert adapter.calls["H2-02"] == 2
     detail = manager.get_case(run_id, "H2-02")
     assert any(e["type"] == "retry" for e in detail["events"])
+
+
+@pytest.mark.parametrize("cancel_early", [False, True])
+async def test_run_pipeline_overlaps_stages_and_bounds_backlog(tmp_path, monkeypatch, cancel_early):
+    repo = _repo(tmp_path, splits=("train",) * 1200)
+    release_agents = asyncio.Event()
+    release_judges = asyncio.Event()
+    agents_ready = asyncio.Event()
+    backlog_ready = asyncio.Event()
+    started = []
+    active_agents = active_judges = peak_agents = peak_judges = 0
+
+    class Adapter(FakeAdapter):
+        async def run_case(self, case, recorder):
+            nonlocal active_agents, peak_agents
+            started.append(case.case_id)
+            active_agents += 1
+            peak_agents = max(peak_agents, active_agents)
+            if active_agents == 4:
+                agents_ready.set()
+            try:
+                await release_agents.wait()
+                await asyncio.sleep(0)
+                if len(started) >= 8:
+                    backlog_ready.set()
+                if case.case_id == "H2-012":
+                    raise RuntimeError("fake agent error")
+                return AgentOutcome(status="success")
+            finally:
+                active_agents -= 1
+
+    async def verify(case, output, judge_fn):
+        nonlocal active_judges, peak_judges
+        active_judges += 1
+        peak_judges = max(peak_judges, active_judges)
+        try:
+            await release_judges.wait()
+            await asyncio.sleep(0)
+            if case["case_id"] == "H2-013":
+                raise RuntimeError("fake judge error")
+            return {"verdict": "pass"}
+        finally:
+            active_judges -= 1
+
+    adapter = Adapter(set())
+    judge = object()
+    manager = RunManager(repo, adapter_factory=lambda config: adapter, judge_factory=lambda: (judge, {}))
+    monkeypatch.setattr(runner_module, "verify_episode", verify)
+    monkeypatch.setattr(threading.Thread, "start", lambda self: None)
+    run_id = manager.start(RunConfig(dataset="demo", split="train", concurrency=4, judge_concurrency=2))
+    task = asyncio.create_task(manager._execute(manager.active[run_id], adapter, judge))
+    try:
+        await asyncio.wait_for(agents_ready.wait(), timeout=5)
+        release_agents.set()
+        await asyncio.wait_for(backlog_ready.wait(), timeout=5)
+        assert active_judges == 2
+        assert len(started) == len(set(started)) == 8
+        assert manager.get_run(run_id)["summary"]["done"] == 0
+        if cancel_early:
+            assert manager.cancel(run_id)
+    finally:
+        release_agents.set()
+        release_judges.set()
+        await asyncio.wait_for(task, timeout=10)
+
+    records = manager.load_records(run_id)
+    run = manager.get_run(run_id)
+    assert peak_agents == 4 and peak_judges == 2
+    assert run["manifest"]["state"] == ("cancelled" if cancel_early else "done")
+    assert len(records) == len({r["case"]["case_id"] for r in records}) == (8 if cancel_early else 1200)
+    assert run["summary"] == run["manifest"]["summary"]
+    assert run["summary"]["verdicts"].get("error", 0) == (0 if cancel_early else 2)
 
 
 def test_run_configuration_is_snapshotted_at_start(tmp_path, monkeypatch):

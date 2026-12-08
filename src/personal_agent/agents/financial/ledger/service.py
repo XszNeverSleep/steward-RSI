@@ -364,7 +364,8 @@ async def _run_f1(ctx: ExecutionContext, usages: list[Usage], evidence: list[str
 
     async with _span(ctx, "execute") as span:
         evidence.append(span)
-        outcome = decide_turn(ledger, state, extraction, new_media, today)
+        outcome = decide_turn(ledger, state, extraction, new_media, today,
+                              write_allowed=request.constraints.get("ledger_write_allowed", True) is True)
         _emit(
             ctx,
             "ledger_updated",

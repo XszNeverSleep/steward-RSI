@@ -8,8 +8,11 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import base64
+import binascii
 import ipaddress
 import json
+import os
 import queue
 import threading
 import time
@@ -23,11 +26,17 @@ from urllib.parse import urlparse
 
 from personal_agent.agents.health.context import HealthError
 from personal_agent.cli.console.session import ConsoleRuntime, Turn
-from personal_agent.cli.wiring import ensure_api_key, load_local_env
-from personal_agent.runtime.storage.encrypted import EncryptedJsonStore
+from personal_agent.cli.conversation_log import ConversationLog
+from personal_agent.cli.wiring import DEFAULT_OWNER, ensure_api_key, load_local_env
+from personal_agent.runtime.media.store import IMAGE_MIME_TYPES
+from personal_agent.runtime.storage.encrypted import EncryptedJsonStore, StoreError
 
 STATIC_DIR = Path(__file__).resolve().parent / "static"
 PING_S = 15
+MAX_IMAGE_BYTES = 8 * 1024 * 1024  # same cap as the financial devtools
+MAX_IMAGES_PER_TURN = 4
+# Several base64 pictures plus the text of one turn; base64 expands the bytes by a third.
+MAX_REQUEST_BYTES = MAX_IMAGES_PER_TURN * MAX_IMAGE_BYTES * 4 // 3 + 1024 * 1024
 
 PROFILE_LABELS = {
     "sex": "性别",
@@ -44,6 +53,42 @@ PROFILE_LABELS = {
 }
 GOAL_LABELS = {"fat_loss": "减脂", "muscle_gain": "增肌", "maintain": "维持"}
 SEX_LABELS = {"male": "男", "female": "女"}
+DAILY_METRIC_LABELS = {
+    "steps": "步数", "heartRate": "心率", "restingHeartRate": "静息心率",
+    "heartRateVariability": "HRV", "respiratoryRate": "呼吸频率",
+    "sleepAnalysis": "睡眠分期", "activeEnergyBurned": "活动能量",
+    "weight": "体重", "height": "身高", "exerciseTime": "锻炼时长",
+}
+DAILY_UNIT_LABELS = {"kcal": "kcal", "bpm": "bpm", "min": "分钟", "ms": "ms", "kg": "kg", "cm": "cm"}
+MAX_DAILY_ROWS = 7
+
+
+def _daily_value(record: dict[str, Any]) -> str:
+    parts = []
+    for name in sorted(record.get("metrics") or {}):
+        item = record["metrics"][name]
+        if not isinstance(item, dict):
+            continue
+        label = DAILY_METRIC_LABELS.get(name, name)
+        count = item.get("count", 0)
+        if item.get("categories"):
+            parts.append(f"{label} {count} 条")
+        elif item.get("raw_sample_sum") is not None:
+            unit = DAILY_UNIT_LABELS.get(item.get("unit"), "")
+            parts.append(f"{label} {_display_number(item['raw_sample_sum'])}{unit}".strip())
+        elif item.get("average") is not None:
+            unit = DAILY_UNIT_LABELS.get(item.get("unit"), "")
+            parts.append(f"{label} 均 {_display_number(item['average'])}{unit}".strip())
+        elif count:
+            parts.append(f"{label} {count} 条")
+    return " · ".join(parts) or "已归档"
+
+
+def _display_number(value: Any) -> str:
+    try:
+        return f"{float(value):g} "
+    except (TypeError, ValueError):
+        return ""
 
 
 def health_section(store: Any, owner: str, *, include_values: bool = True) -> dict[str, Any] | None:
@@ -67,6 +112,16 @@ def health_section(store: Any, owner: str, *, include_values: bool = True) -> di
     observations = profile.get("observations") or []
     if observations:
         fields.append({"key": "observations", "label": "指标记录", "value": f"{len(observations)} 条"})
+    daily = profile.get("daily_records") or {}
+    if isinstance(daily, dict):
+        for day in sorted(daily, reverse=True)[:MAX_DAILY_ROWS]:
+            record = daily[day]
+            if not isinstance(record, dict):
+                continue
+            entry = {"key": f"daily.{day}", "label": f"健康数据 · {day}"}
+            if include_values:
+                entry["value"] = _daily_value(record)
+            fields.append(entry)
     return {"storage": storage, "version": version, "has_profile": bool(profile), "fields": fields}
 
 
@@ -103,7 +158,7 @@ class ConsoleApp:
         self.queues: dict[str, queue.Queue[dict[str, Any] | None]] = {}
         self._lock = threading.Lock()
 
-    def start_turn(self, turn: Turn) -> str:
+    def start_turn(self, turn: Turn, *, on_done=None) -> str:
         session = self.runtime.session(turn.session_id)
         with self._lock:
             if session.busy:
@@ -112,12 +167,17 @@ class ConsoleApp:
         request_id = uuid.uuid4().hex[:12]
         events: queue.Queue[dict[str, Any] | None] = queue.Queue()
         self.queues[request_id] = events
-        threading.Thread(
-            target=self._worker, args=(turn, events, session), daemon=True, name=f"turn-{request_id}"
-        ).start()
+        try:
+            threading.Thread(
+                target=self._worker, args=(turn, events, session, on_done), daemon=True, name=f"turn-{request_id}"
+            ).start()
+        except RuntimeError:
+            self.queues.pop(request_id, None)
+            session.busy = False
+            raise
         return request_id
 
-    def _worker(self, turn: Turn, events: queue.Queue[dict[str, Any] | None], session) -> None:
+    def _worker(self, turn: Turn, events: queue.Queue[dict[str, Any] | None], session, on_done=None) -> None:
         def emit(item: dict[str, Any]) -> None:
             item.setdefault("ts", time.time())
             events.put(item)
@@ -129,11 +189,17 @@ class ConsoleApp:
                 flush=True,
             )
         except Exception as exc:  # noqa: BLE001 - surface the failure to the page
-            print(f"[console] turn failed {type(exc).__name__}: {exc}", flush=True)
-            events.put({"type": "error", "code": type(exc).__name__, "message": f"{type(exc).__name__}: {exc}"})
+            if getattr(self.runtime, "persist_traces", True):
+                message = f"{type(exc).__name__}: {exc}"
+                print(f"[console] turn failed {message}", flush=True)
+            else:
+                message = "体验请求未完成，请稍后重试。"
+            events.put({"type": "error", "code": type(exc).__name__, "message": message})
         finally:
-            events.put(None)
             session.busy = False
+            if on_done is not None:
+                on_done()
+            events.put(None)
 
     def release(self, request_id: str) -> None:
         self.queues.pop(request_id, None)
@@ -157,8 +223,10 @@ class Handler(BaseHTTPRequestHandler):
         self.wfile.write(body)
 
     def _read_json(self) -> dict[str, Any]:
+        # Base64 of a phone photo runs to several MB, so the limit must leave room for the
+        # pictures a turn may carry (each is also capped on its own in _read_images).
         length = int(self.headers.get("Content-Length") or 0)
-        if length <= 0 or length > 1024 * 1024:
+        if length <= 0 or length > MAX_REQUEST_BYTES:
             raise ValueError("请求体为空或过大")
         data = json.loads(self.rfile.read(length).decode("utf-8"))
         if not isinstance(data, dict):
@@ -190,7 +258,7 @@ class Handler(BaseHTTPRequestHandler):
         path = urlparse(self.path).path
         try:
             payload = self._read_json()
-        except (TypeError, ValueError, json.JSONDecodeError) as exc:
+        except (TypeError, ValueError, RecursionError) as exc:
             return self._send_json(HTTPStatus.BAD_REQUEST, {"error": str(exc)})
         session_id = str(payload.get("session_id") or "").strip()
         if not session_id:
@@ -198,8 +266,16 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/api/reset":
             self.app.runtime.reset(session_id)
             return self._send_json(HTTPStatus.OK, {"ok": True})
+        thinking_enabled = payload.get("thinking_enabled", False)
+        if type(thinking_enabled) is not bool:
+            return self._send_json(HTTPStatus.BAD_REQUEST, {"error": "thinking_enabled 必须为布尔值"})
         if path == "/api/chat":
-            return self._start(Turn(session_id=session_id, text=str(payload.get("text") or "")))
+            try:
+                images = self._read_images(payload.get("images"))
+            except (TypeError, ValueError) as exc:
+                return self._send_json(HTTPStatus.BAD_REQUEST, {"error": str(exc)})
+            return self._start(Turn(session_id=session_id, text=str(payload.get("text") or ""),
+                                    thinking_enabled=thinking_enabled, images=images))
         if path == "/api/answer":
             answers = payload.get("answers") or {}
             if not isinstance(answers, dict):
@@ -210,11 +286,43 @@ class Handler(BaseHTTPRequestHandler):
                     ask_id=str(payload.get("ask_id") or ""),
                     answers=answers,
                     text=str(payload.get("text") or ""),
+                    thinking_enabled=thinking_enabled,
                 )
             )
         if path == "/api/memory":
             return self._memory(session_id, payload)
         return self._send_json(HTTPStatus.NOT_FOUND, {"error": "not found"})
+
+    def _read_images(self, items: Any) -> tuple[tuple[str, bytes], ...]:
+        """Decode the pictures a chat turn carries: base64 data under a per-image size cap."""
+        if items is None:
+            return ()
+        if not isinstance(items, list):
+            raise ValueError("images 必须是数组")
+        if len(items) > MAX_IMAGES_PER_TURN:
+            raise ValueError(f"一次最多上传 {MAX_IMAGES_PER_TURN} 张图片")
+        images: list[tuple[str, bytes]] = []
+        for item in items:
+            if not isinstance(item, dict):
+                raise ValueError("图片信息必须是 JSON 对象")
+            mime = item.get("mime")
+            if not isinstance(mime, str) or mime not in IMAGE_MIME_TYPES:
+                raise ValueError("图片格式只支持 PNG、JPEG、WebP")
+            encoded = item.get("data_base64")
+            if not isinstance(encoded, str):
+                raise ValueError("图片数据必须是 Base64 字符串")
+            if len(encoded) > 4 * ((MAX_IMAGE_BYTES + 2) // 3):
+                raise ValueError("单张图片不能超过 8MB")
+            try:
+                data = base64.b64decode(encoded, validate=True)
+            except (binascii.Error, ValueError) as exc:
+                raise ValueError("图片数据无法解析") from exc
+            if not data:
+                raise ValueError("图片数据为空")
+            if len(data) > MAX_IMAGE_BYTES:
+                raise ValueError("单张图片不能超过 8MB")
+            images.append((mime, data))
+        return tuple(images)
 
     def _memory(self, session_id: str, payload: dict[str, Any]) -> None:
         """Memory view/delete runs through the Steward and answers as plain JSON (no chat turn)."""
@@ -223,6 +331,7 @@ class Handler(BaseHTTPRequestHandler):
             return self._send_json(HTTPStatus.CONFLICT, {"error": "正在处理上一条消息，稍后再删除"})
         turn = Turn(
             session_id=session_id,
+            thinking_enabled=payload.get("thinking_enabled", False),
             ui_action={
                 "action": action,
                 "key": payload.get("key"),
@@ -271,7 +380,7 @@ class Handler(BaseHTTPRequestHandler):
         self.send_response(HTTPStatus.OK)
         self.send_header("Content-Type", "text/event-stream; charset=utf-8")
         self.send_header("Cache-Control", "no-cache")
-        self.send_header("Connection", "keep-alive")
+        self.send_header("Connection", "close")
         self.send_header("X-Accel-Buffering", "no")
         self.end_headers()
         try:
@@ -300,6 +409,17 @@ def make_server(host: str, port: int, runtime: ConsoleRuntime | None = None) -> 
     return ThreadingHTTPServer((host, port), handler)
 
 
+def open_transcript() -> ConversationLog | None:
+    """The conversation log the testbench's admin review page reads; off without a key."""
+    try:
+        log = ConversationLog.open_default()
+    except StoreError as exc:
+        print(f"对话记录未开启：{exc}")
+        return None
+    print(f"对话记录：加密（{log.path}）" if log else "对话记录未开启：没有配置 HEALTH_ENCRYPTION_KEY")
+    return log
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Steward local console")
     parser.add_argument("--host", default="127.0.0.1")
@@ -313,7 +433,11 @@ def main(argv: list[str] | None = None) -> int:
         print("警告：没有找到 TOKENLINK_API_KEY（.env 或环境变量），模型调用会失败。")
 
     try:
-        runtime = ConsoleRuntime(record_models=not args.no_model_log)
+        # Match the health CLI / MCP cache principal so the console can decrypt the same samples.
+        owner = os.environ.get("HEALTH_USER_ID") or DEFAULT_OWNER
+        runtime = ConsoleRuntime(
+            owner=owner, record_models=not args.no_model_log, transcript=open_transcript()
+        )
     except HealthError as exc:
         print(f"记忆/健康存储配置错误：{exc}")
         return 1

@@ -30,3 +30,15 @@ roles:
     model: hy4
     modalities: [text, image]
     params: {temperature: 0.0}
+  # RSI loop roles. Both are bound to HY4 by decision; the Optimizer must never edit this file,
+  # model ids or inference params (it optimises the Agent system, not the model).
+  verifier:
+    provider: tokenlink
+    model: hy4
+    modalities: [text]
+    params: {temperature: 0.0}
+  optimizer:
+    provider: tokenlink
+    model: hy4
+    modalities: [text]
+    params: {temperature: 0.0}

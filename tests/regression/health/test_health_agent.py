@@ -6,9 +6,11 @@ import sys
 from contextlib import asynccontextmanager
 from pathlib import Path
 from types import SimpleNamespace
+from typing import ClassVar
 
 import httpx
 import pytest
+from conftest import ScreeningModel
 
 from personal_agent.agents.health.agent import HealthAgent
 from personal_agent.agents.health.context import HealthContext, HealthError
@@ -22,12 +24,13 @@ from personal_agent.runtime.context.execution_context import ExecutionContext
 from personal_agent.runtime.models.client import ModelResponse
 
 
-class Model:
-    def __init__(self, action):
+class Model(ScreeningModel):
+    def __init__(self, action, *, emergency=False):
         self.action = action
+        self.emergency = emergency
         self.calls = 0
 
-    async def complete(self, request):
+    async def complete_inner(self, request):
         self.calls += 1
         assert request.role == "sub_agent"
         return ModelResponse(
@@ -35,6 +38,18 @@ class Model:
             model="synthetic-hy4-flash",
             usage=Usage(model_calls=1, input_tokens=10, output_tokens=10),
         )
+
+    async def complete(self, request):
+        if self.emergency and request.messages[0].content.startswith("你是一个健康助手的请求审核器"):
+            self.emergency_seen = True
+            from personal_agent.contracts.agent import Usage as U
+
+            return ModelResponse(
+                content=json.dumps({"emergency": True, "emergency_code": "chest"}),
+                model="synthetic",
+                usage=U(model_calls=1, input_tokens=10, output_tokens=10),
+            )
+        return await super().complete(request)
 
 
 class Tracer:
@@ -112,15 +127,22 @@ async def test_invalid_multi_plans_do_not_execute_any_actions(context, actions):
     with pytest.raises(HealthError):
         await service.run_goal(context, "处理多个健康问题")
     assert context.profile()[0] == {}
-    assert context.steps_used == 1
+    assert context.steps_used == 2  # request screening + the rejected plan
 
 
 async def test_model_data_consent_and_safety_shortcut(context):
     context.model = Model({})
     with pytest.raises(HealthError):
         await HealthService().run_goal(context, "算热量")
+    # Screening is a model call: without data authorisation nothing is judged, not even an
+    # emergency, so the user gets an error instead of an unverified verdict.
+    with pytest.raises(HealthError):
+        await HealthService().run_goal(context, "胸口疼，冷汗，半小时了")
+    context.allow_model_data = True
+    context.model = Model({}, emergency=True)
     result = await HealthService().run_goal(context, "胸口疼，冷汗，半小时了")
-    assert result.safety_level == "L3" and context.model.calls == 0
+    assert result.safety_level == "L3" and result.data["red_flag"] == "chest"
+    assert context.model.calls == 0  # an emergency verdict never reaches the planner
 
 
 async def test_k2_pipeline(context):
@@ -166,6 +188,7 @@ async def test_k2_child_stops(context):
 
 
 async def test_k1_text_does_not_write_without_consent(context):
+    context.model, context.allow_model_data = _ReaderModel(), True
     result = await HealthService().execute(
         context, HealthAction(tool="health.k1", arguments={"text": "尿酸 486 μmol/L (208-428)"})
     )
@@ -174,7 +197,19 @@ async def test_k1_text_does_not_write_without_consent(context):
     assert context.store.read_profile(context.owner) == ({}, 0)
 
 
+class _ReaderModel(ScreeningModel):
+    """Reads the one pasted report these tests use; clears every other screening request."""
+
+    reports: ClassVar[dict] = {
+        "尿酸 486": [
+            {"row_id": "1", "name": "尿酸", "value": 486, "unit": "μmol/L", "lower": 208, "upper": 428}
+        ],
+    }
+    verdicts: ClassVar[dict] = {"喘不上气": {"emergency": True, "emergency_code": "breathing"}}
+
+
 async def test_k3_and_k4(context):
+    context.model, context.allow_model_data = _ReaderModel(), True
     result = await HealthService().execute(
         context,
         HealthAction(
@@ -200,8 +235,12 @@ async def test_scope_and_step_budget(context):
     context.tool_scope = frozenset({"health.triage_symptoms"})
     with pytest.raises(HealthError):
         await HealthService().execute(context, HealthAction(tool="health.manage_profile"))
-    context = HealthContext(context.owner, "budget-task", store=context.store, max_steps=1)
+    context = HealthContext(
+        context.owner, "budget-task", store=context.store, max_steps=2,
+        model=ScreeningModel(), allow_model_data=True,
+    )
     service = HealthService()
+    # One triage call spends one step on screening; the second call exhausts the budget.
     await service.execute(context, HealthAction(tool="health.triage_symptoms"))
     with pytest.raises(HealthError):
         await service.execute(context, HealthAction(tool="health.triage_symptoms"))
@@ -472,3 +511,48 @@ async def test_saved_safety_constraints_not_overridden(context):
     )
     assert result.status == "success"
     assert not any(row["name"] in {"牛奶", "鸡蛋"} for row in result.data["plan"]["items"])
+
+
+async def test_k1_profile_draft_records_every_indicator_not_only_the_abnormal_ones(context):
+    """The profile is a record of the report: a value within range is a reading worth keeping."""
+    from personal_agent.agents.health.schemas import HealthAction
+
+    result = await HealthService().execute(
+        context,
+        HealthAction(tool="health.k1", arguments={"mode": "full", "indicators": [
+            {"row_id": "1", "name": "尿酸", "value": 486, "unit": "μmol/L", "lower": 208, "upper": 428},
+            {"row_id": "2", "name": "血糖", "value": 5.2, "unit": "mmol/L", "lower": 3.9, "upper": 6.1},
+        ]}),
+    )
+    draft = next(s for s in result.data["steps"] if s["sub_function"] == "H1")["data"]["profile"]
+    observations = {o["name"]: o for o in draft["observations"]}
+    assert set(observations) == {"尿酸", "血糖"}  # the normal reading is kept too
+    assert observations["尿酸"]["report_flag"] == "↑"
+    assert observations["血糖"].get("report_flag", "") == ""  # 正常 is not an arrow
+
+
+async def test_k1_reply_is_written_out_and_still_asks_to_save(tmp_path):
+    """The interpretation is composed in detail, and the pending save question is not lost."""
+    class Writer(ScreeningModel):
+        async def complete_inner(self, request):
+            return "共解读 2 项指标，其中 1 项超出参考范围：尿酸 486 μmol/L ↑，建议内科就诊。"
+
+    agent = HealthAgent(
+        owner="o", store=SQLiteHealthStore(tmp_path / "h.db", os.urandom(32)), allow_model_data=True
+    )
+    runtime = ExecutionContext(
+        request=AgentRequest(
+            task_id="t", trace_id="tr", invocation_id="i", goal="解读这份报告", capability_id="health.k1",
+            constraints={"arguments": {"mode": "full", "indicators": [
+                {"row_id": "1", "name": "尿酸", "value": 486, "unit": "μmol/L", "lower": 208, "upper": 428},
+                {"row_id": "2", "name": "血糖", "value": 5.2, "unit": "mmol/L", "lower": 3.9, "upper": 6.1},
+            ]}},
+        ),
+        models=Writer(), tools=None, tracer=Tracer(),
+        budget=SimpleNamespace(charge=lambda usage: None), media=None, profiles=None, policy=None,
+    )
+    done = await agent.run(runtime)
+    assert done.status == AgentStatus.NEEDS_INPUT  # the draft still needs consent
+    assert "建议内科就诊" in done.summary           # the composed interpretation is the reply
+    assert done.summary.count("草稿") == 1           # the save question appears once, not twice
+    assert done.summary.count("共解读") == 1         # the deterministic block is not appended again

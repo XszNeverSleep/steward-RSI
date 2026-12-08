@@ -11,6 +11,14 @@
   const profileConsent = get("chat-profile-consent");
   const metricChoices = get("chat-value-metrics");
   const selectedMetrics = () => Array.from(metricChoices.querySelectorAll("input:checked"), (item) => item.value);
+  const demoMode = get("chat-demo-mode");
+  const identityChoices = get("chat-identities");
+  let identities = [];
+  let identity = null;
+  let demoAvailable = false;
+  let demoOnly = false;
+  let preview = null;
+  let previewRequest = 0;
   let session = null;
   let busy = false;
 
@@ -22,14 +30,17 @@
   }
 
   function controls() {
-    get("chat-send").disabled = busy || !consent.checked;
+    get("chat-send").disabled = busy || !identity || !consent.checked || (demoMode.checked && !profileConsent.checked);
     get("chat-clear").disabled = busy;
+    get("chat-switch-identity").disabled = busy || !identity;
+    demoMode.disabled = busy || !!session || !demoAvailable || demoOnly;
+    identityChoices.disabled = busy || !!session;
     consent.disabled = busy;
-    phone.disabled = busy || !!session;
-    profileConsent.disabled = busy || !!session;
-    valuesConsent.disabled = busy || !consent.checked || !phone.checked;
+    phone.disabled = busy || !!session || demoMode.checked;
+    profileConsent.disabled = busy || !!session || !identity;
+    valuesConsent.disabled = busy || !consent.checked || (!phone.checked && !demoMode.checked);
     metricChoices.disabled = busy || !!session || !valuesConsent.checked;
-    for (const control of get("chat-pending").querySelectorAll("button, input, select, textarea")) control.disabled = busy;
+    for (const control of get("chat-pending").querySelectorAll("button, input, textarea")) control.disabled = busy;
     panel.setAttribute("aria-busy", String(busy));
   }
 
@@ -74,6 +85,8 @@
     const list = node("dl", undefined, "chat-facts");
     const add = (name, value) => list.append(node("dt", name), node("dd", value));
     function collect(data) {
+      if (data.identity_label) add("档案身份", data.identity_label);
+      if (data.synthetic) add("数据来源", "合成演示数据 · 不来自真实用户或手机");
       for (const step of data.steps || []) collect(step.data || {});
       for (const [key, value] of Object.entries(data)) {
         if (["bmi", "bmr_kcal", "tdee_kcal", "target_kcal"].includes(key)) add(labels[key], readable(value));
@@ -89,7 +102,8 @@
           }
         } else if (stats) {
           const unit = { count: "步", kg: "公斤", min: "分钟", kcal: "千卡", "count/min": "次/分钟", bpm: "次/分钟" }[stats.unit] || stats.unit;
-          add(name, `${stats.raw_sample_sum ?? stats.latest?.value ?? stats.mean} ${unit}`);
+          const value = ["steps", "activeEnergyBurned", "exerciseTime"].includes(metric) ? stats.raw_sample_sum : stats.latest?.value ?? stats.mean;
+          add(name, `${value} ${unit}`);
         } else add(name, info.measurement_note?.includes("卧床") ? "仅有卧床或清醒记录" : "暂无可用于回答的有效数值");
       }
     }
@@ -112,6 +126,102 @@
     messages.scrollTop = messages.scrollHeight;
   }
 
+  function showPreview() {
+    messages.querySelector(".chat-demo-preview")?.remove();
+    if (!preview || !identity || !demoMode.checked) return;
+    const detail = node("details", undefined, "chat-demo-preview");
+    detail.open = true;
+    detail.append(node("summary", `${identity.label} · 模拟健康数据与独立档案`), node("p", preview.note));
+    detail.append(facts({ data: { profile: preview.profile, metrics: preview.health_data.metrics } }));
+    detail.append(node("p", `生成于 ${timeText(preview.health_data.generated_at)} · 可查询近31天 · 档案版本 ${preview.profile_version}。设备记录为固定合成基线，修改档案不会改写历史模拟记录。`));
+    messages.prepend(detail);
+  }
+
+  function invalidatePreview() {
+    ++previewRequest;
+    preview = null;
+    showPreview();
+  }
+
+  async function refreshPreview() {
+    invalidatePreview();
+    const selected = identity;
+    const requestId = previewRequest;
+    if (!selected?.synthetic || !demoMode.checked) return true;
+    try {
+      const data = await request("/api/chat/demo-data", { identity_id: selected.id, demo_mode: true }, false);
+      if (requestId !== previewRequest || identity?.id !== selected.id || !demoMode.checked) return false;
+      if (data.identity_id !== selected.id || data.synthetic !== true) return false;
+      preview = data;
+      showPreview();
+      return true;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  function updateIdentityStatus() {
+    get("chat-current-identity").textContent = identity ? `${identity.label} · ${identity.synthetic ? "仅合成数据，与本人真实档案完全分离" : "仅本机本人真实记录，不生成缺测值"}` : "请先选择身份；切换身份将结束旧会话并清空待确认内容";
+    get("chat-profile-consent-text").textContent = demoMode.checked ? "使用所选演示身份的独立加密档案；必要字段可发送给模型，修改经确认后保存" : "使用本人加密健康档案：必要字段可随问题发送给模型；修改经我确认后保存";
+  }
+
+  async function selectIdentity(item) {
+    if (busy || session) return;
+    identity = item;
+    invalidatePreview();
+    consent.checked = false;
+    phone.checked = false;
+    profileConsent.checked = false;
+    valuesConsent.checked = false;
+    input.value = "";
+    pending({});
+    updateIdentityStatus();
+    welcome();
+    controls();
+    if (!item.synthetic) { status("已选择本人；请分别授权模型、真实数据和加密档案"); return; }
+    status("正在准备此演示身份的模拟数据与独立档案…");
+    const refreshing = refreshPreview();
+    const requestId = previewRequest;
+    const updated = await refreshing;
+    if (requestId === previewRequest && identity?.id === item.id && !busy && !session) {
+      status(updated ? "模拟数据已生成；勾选模型、独立档案及所需指标外发授权后开始体验" : "模拟档案预览暂不可用，请重选身份或检查加密配置", !updated);
+    }
+  }
+
+  function renderIdentities() {
+    identityChoices.replaceChildren(node("legend", "开始对话前，请先选择你的身份"));
+    for (const item of identities.filter((item) => item.synthetic === demoMode.checked)) {
+      const label = node("label", undefined, "chat-identity-card");
+      const radio = node("input");
+      radio.type = "radio";
+      radio.name = "chat-identity";
+      radio.value = item.id;
+      radio.checked = identity?.id === item.id;
+      radio.addEventListener("change", () => selectIdentity(item));
+      const text = node("span");
+      text.append(node("strong", item.label), node("small", item.description));
+      label.append(radio, text);
+      identityChoices.append(label);
+    }
+    updateIdentityStatus();
+    controls();
+  }
+
+  async function loadIdentities() {
+    try {
+      const data = await request("/api/chat/identities", {}, false);
+      identities = data.identities;
+      demoAvailable = data.demo_available;
+      demoOnly = data.demo_only;
+      demoMode.checked = !!demoOnly;
+      renderIdentities();
+      status("请选择身份后再开始对话");
+    } catch (error) {
+      get("chat-current-identity").textContent = "身份目录不可用，请刷新页面或检查服务";
+      status(error.message, true);
+    }
+  }
+
   function welcome() {
     messages.replaceChildren();
     bubble("assistant", "我是你的健康顾问。\n我可以陪你看懂睡眠和活动数据、解读报告指标，也能一起计算身体指标、安排饮食与运动，管理你的健康档案。\n今天想先了解哪一件事？");
@@ -131,6 +241,7 @@
       starters.append(button);
     }
     messages.append(starters, node("p", "身体不舒服时，也可以描述症状与持续时间，了解是否需要及时就医。这里提供健康参考，不替代医生诊断。", "chat-welcome-note"));
+    showPreview();
   }
 
   async function request(path, body, useSession = true) {
@@ -155,7 +266,8 @@
   async function ensureSession(thinkingEnabled) {
     if (!session) {
       const data = await request("/api/chat/create", {
-        allow_model_data: consent.checked, read_phone_cache: phone.checked,
+        allow_model_data: consent.checked, read_phone_cache: demoMode.checked ? false : phone.checked,
+        identity_id: identity.id, demo_mode: demoMode.checked,
         thinking_enabled: thinkingEnabled,
         persistent_profile: profileConsent.checked,
         allow_health_values_to_model: valuesConsent.checked,
@@ -169,9 +281,11 @@
 
   function pending(data) {
     const box = get("chat-pending");
+    if (activeDropdown && box.contains(activeDropdown.button)) closeDropdown();
     box.replaceChildren();
-    box.classList.toggle("hidden", !data.pending);
-    if (!data.pending) return;
+    box.classList.toggle("hidden", !data.pending || !data.pending_id);
+    if (!data.pending || !data.pending_id) return;
+    const pendingId = data.pending_id;
     const buttons = node("div", undefined, "chat-pending-actions");
     if (data.pending === "resume") {
       const fields = data.missing_fields || [];
@@ -187,18 +301,22 @@
         const inputs = new Map();
         for (const key of fields) {
           const name = key.split(".").pop();
-          const label = node("label", fieldName(key), "chat-field");
-          const control = node(choices[name] ? "select" : "input");
+          const title = fieldName(key);
           if (choices[name]) {
-            control.append(new Option("请选择", ""));
-            for (const [value, title] of Object.entries(choices[name])) control.append(new Option(title, value));
-          } else {
-            control.type = ["height_cm", "weight_kg", "age", "sessions_per_week", "minutes_per_session", "budget_yuan", "target_kcal", "consumed_kcal", "requested_intake_kcal", "goal_weight_loss_kg", "goal_weeks", "postoperative_days"].includes(name) ? "number" : "text";
-            if (control.type === "number") control.step = "any";
-            else control.maxLength = 4000;
-            if (["allergies", "conditions", "limitations", "exercise_limits", "medications"].includes(name)) control.placeholder = "多项用逗号分隔；确认没有时填“无”";
+            const control = dropdown({ label: title }, [["", "请选择"], ...Object.entries(choices[name])]);
+            const field = node("div", title, "chat-field");
+            field.append(control.button);
+            box.append(field);
+            inputs.set(key, control);
+            continue;
           }
-          control.setAttribute("aria-label", fieldName(key));
+          const label = node("label", title, "chat-field");
+          const control = node("input");
+          control.type = ["height_cm", "weight_kg", "age", "sessions_per_week", "minutes_per_session", "budget_yuan", "target_kcal", "consumed_kcal", "requested_intake_kcal", "goal_weight_loss_kg", "goal_weeks", "postoperative_days"].includes(name) ? "number" : "text";
+          if (control.type === "number") control.step = "any";
+          else control.maxLength = 4000;
+          if (["allergies", "conditions", "limitations", "exercise_limits", "medications"].includes(name)) control.placeholder = "多项用逗号分隔；确认没有时填“无”";
+          control.setAttribute("aria-label", title);
           label.append(control);
           box.append(label);
           inputs.set(key, control);
@@ -217,7 +335,7 @@
             else answers[key] = text;
           }
           if (!Object.keys(answers).length) { status("请至少补充一项已知信息", true); return; }
-          sendTurn("resume", "", answers);
+          sendTurn("resume", "", answers, pendingId);
         });
         buttons.append(send);
       }
@@ -228,23 +346,27 @@
       box.append(node("p", deleting ? "删除已保存的健康档案不可撤销。请核对范围后再确认。" : profile
         ? data.persistent_profile ? "这是一份尚未保存的草稿。请核对后确认，才会写入你的加密健康档案。" : "请核对草稿。当前使用临时档案，结束对话后不会保留。"
         : "请核对上方识别内容。确认后才会继续处理，不代表自动保存档案。"));
+      box.prepend(node("p", `操作归属：${identity?.label || "当前身份"}${demoMode.checked ? "（模拟档案，与本人真实档案分离）" : ""}`));
       if (profile) box.append(facts({ data: { profile } }));
       const confirm = node("button", deleting ? "确认删除" : profile ? "确认保存" : "确认并继续", "btn primary");
       confirm.type = "button";
-      confirm.addEventListener("click", () => sendTurn("confirm"));
+      confirm.addEventListener("click", () => sendTurn("confirm", "", {}, pendingId));
       buttons.append(confirm);
     }
     const cancel = node("button", "取消待办", "btn ghost");
     cancel.type = "button";
-    cancel.addEventListener("click", () => sendTurn("reject"));
+    cancel.addEventListener("click", () => sendTurn("reject", "", {}, pendingId));
     buttons.append(cancel);
     box.append(buttons);
   }
 
-  async function sendTurn(action = "message", message = "", answers = {}) {
-    if (busy || !consent.checked) return;
+  async function sendTurn(action = "message", message = "", answers = {}, pendingId = null) {
+    if (busy || !identity || !consent.checked || (demoMode.checked && !profileConsent.checked)) return;
     if (action === "message" && !message.trim()) return;
+    if (action !== "message" && !pendingId) return;
     const thinkingEnabled = state.thinkingEnabled;
+    pending({});
+    if (action === "confirm") invalidatePreview();
     busy = true;
     controls();
     status(thinkingEnabled ? "正在思考并处理，请稍候…" : "正在处理（思考已关闭），请稍候…");
@@ -261,18 +383,22 @@
         action, message, answers, allow_model_data: consent.checked,
         allow_health_values_to_model: valuesConsent.checked,
         thinking_enabled: thinkingEnabled,
+        pending_id: pendingId,
       });
       bubble("assistant", data.reply, data.result);
       pending(data);
+      const refreshed = !demoMode.checked || !(action === "confirm" || data.result?.data?.saved || data.result?.data?.deleted) || await refreshPreview();
       const shared = data.result?.data?.phone_values_reply_completed;
-      status(data.pending ? "请补充/确认，或直接输入新问题" : shared
+      status(!refreshed ? "本轮已返回，档案预览暂未刷新；旧预览已移除，请重选身份查看" : data.pending ? "请补充/确认，或直接输入新问题" : shared
         ? "已更新，可以继续问我"
         : data.result?.data?.phone_values_reply_error ? "本轮模型回复未完成，可以稍后重试" : "可以继续提问");
     } catch (error) {
       const text = error.name === "AbortError" ? "请求超时。请等待上一轮完成后再试。" : error.message;
+      pending({});
       bubble("error", text);
+      if (action === "confirm" && demoMode.checked) await refreshPreview();
       status(text, true);
-      if (error.status === 404) { session = null; pending({}); }
+      if (error.status === 404) session = null;
     } finally {
       busy = false;
       controls();
@@ -285,26 +411,53 @@
     busy = true;
     controls();
     try {
-      if (session) await request("/api/chat/clear", {});
+      if (session) {
+        try { await request("/api/chat/clear", {}); }
+        catch (error) { if (error.status !== 404) throw error; }
+      }
       session = null;
       pending({});
+      input.value = "";
+      invalidatePreview();
       welcome();
-      status("会话已结束并清空；可以开始新对话");
-    } catch (error) { status(error.message, true); }
+      const refreshed = await refreshPreview();
+      status(refreshed ? "会话已清空，档案预览已更新；各身份已保存档案仍保留" : "会话已清空，档案预览暂不可用；旧预览已移除，请重选身份查看");
+      return true;
+    } catch (error) { status(error.message, true); return false; }
     finally { busy = false; controls(); }
   }
 
-  get("btn-chat").addEventListener("click", () => {
-    panel.classList.remove("hidden");
-    get("btn-chat").setAttribute("aria-expanded", "true");
-    input.focus();
-  });
-  get("chat-close").addEventListener("click", () => {
-    panel.classList.add("hidden");
-    get("btn-chat").setAttribute("aria-expanded", "false");
-    get("btn-chat").focus();
+  function setPanelOpen(open) {
+    if (!open && activeDropdown && panel.contains(activeDropdown.button)) closeDropdown();
+    panel.classList.toggle("hidden", !open);
+    get("btn-chat").setAttribute("aria-expanded", String(open));
+    (open ? input : get("btn-chat")).focus();
+  }
+
+  get("btn-chat").addEventListener("click", () => setPanelOpen(panel.classList.contains("hidden")));
+  get("chat-close").addEventListener("click", () => setPanelOpen(false));
+  document.addEventListener("keydown", (event) => {
+    if (event.key === "Escape" && !panel.classList.contains("hidden") &&
+        get("modal").classList.contains("hidden") && get("drawer").classList.contains("hidden")) {
+      setPanelOpen(false);
+    }
   });
   get("chat-clear").addEventListener("click", clear);
+  async function resetIdentity() {
+    if (!await clear()) return;
+    identity = null;
+    preview = null;
+    consent.checked = false;
+    phone.checked = false;
+    profileConsent.checked = false;
+    valuesConsent.checked = false;
+    renderIdentities();
+    welcome();
+    status("请重新选择身份；旧会话和待确认内容已清空，档案未删除");
+  }
+  get("chat-switch-identity").addEventListener("click", resetIdentity);
+  demoMode.addEventListener("change", resetIdentity);
+  profileConsent.addEventListener("change", controls);
   consent.addEventListener("change", async () => {
     if (!consent.checked) { valuesConsent.checked = false; await clear(); }
     controls();
@@ -337,4 +490,5 @@
   });
   welcome();
   controls();
+  loadIdentities();
 })();

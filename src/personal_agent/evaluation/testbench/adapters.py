@@ -29,6 +29,7 @@ from personal_agent.agents.health.service import (
 )
 from personal_agent.contracts.media import MediaRef
 from personal_agent.evaluation.testbench.dataset import Case, media_path
+from personal_agent.evaluation.testbench.fixtures import parse_fixture
 from personal_agent.evaluation.testbench.models import (
     TRANSIENT,
     ModelUnavailable,
@@ -72,6 +73,13 @@ class AgentOutcome(BaseModel):
     error: str = ""
     path_steps: list[list[str]] = Field(default_factory=list)
     skipped: bool = False
+    # Steward end-to-end extras (empty for the Health domain adapter)
+    turns: list[dict[str, Any]] = Field(default_factory=list)
+    ask: dict[str, Any] | None = None
+    state_diff: dict[str, Any] = Field(default_factory=dict)
+    state: dict[str, Any] = Field(default_factory=dict)
+    media_mode: str = ""
+    continued: str = ""  # live | replayed (for supplemented revisions)
 
 
 class AgentAdapter(Protocol):
@@ -83,7 +91,9 @@ class AgentAdapter(Protocol):
 
 
 class MemoryHealthStore:
-    """Ephemeral per-case RecordStore; nothing touches the user's real encrypted store."""
+    """Ephemeral RecordStore; nothing touches the user's real encrypted store."""
+
+    is_ephemeral = True
 
     def __init__(self):
         self.profile: dict[str, Any] = {}
@@ -105,10 +115,12 @@ class MemoryHealthStore:
             self.version += 1
             return self.version
 
-    def delete_all(self, owner: str, generation: int) -> None:
+    def delete_all(self, owner: str, generation: int, expected_version: int) -> None:
         with self.lock:
             if generation != self.gen:
                 raise HealthError("删除代际不一致")
+            if expected_version != self.version:
+                raise HealthError("档案在删除预览后已更新，请重新查看并确认删除")
             self.profile, self.version = {}, 0
             self.gen += 1
 
@@ -462,6 +474,10 @@ class HealthAdapter:
     async def run_case(self, case: Case, recorder: Recorder) -> AgentOutcome:
         if case.image_descriptions and self.media_mode == "skip":
             return AgentOutcome(skipped=True, error_kind="skipped", error="图片用例已按配置跳过")
+        fixture = parse_fixture(case.goal_text)
+        goal = fixture.goal
+        if fixture.notes:
+            recorder.add({"type": "fixture", "notes": fixture.notes})
         model = RecordingModelClient(self.model_factory(), recorder.add, purpose="agent")
         media = self._media(case)
         parser = (
@@ -473,22 +489,26 @@ class HealthAdapter:
             if media
             else None
         )
+        store = MemoryHealthStore()
+        if fixture.profile:
+            store.profile = copy.deepcopy(fixture.profile)
         ctx = HealthContext(
             owner="testbench-user",
             task_id=case.case_id,
-            store=MemoryHealthStore(),
+            store=store,
             model=model,
             allow_model_data=True,
             media_parser=parser,
             media=media,
             media_scope=frozenset(media),
             max_steps=self.max_steps,
+            conversation_history="\n".join(fixture.history),
         )
         service = HealthService(observer=lambda e: recorder.add({"source": "agent"} | e))
         recorder.add(
             {
                 "type": "input",
-                "goal": case.goal_text,
+                "goal": goal,
                 "media": [
                     {"media_id": k, "description": v.meta["description"], "file": v.meta["file"]}
                     for k, v in media.items()
@@ -498,7 +518,7 @@ class HealthAdapter:
         outcome = AgentOutcome()
         first_turn: HealthAbilityResult | None = None
         try:
-            result = await service.run_goal(ctx, case.goal_text)
+            result = await service.run_goal(ctx, goal)
             if self._should_confirm(case, recorder):
                 confirmed = await self._simulated_confirm(service, ctx, result, recorder)
                 if confirmed is not result:
@@ -530,11 +550,11 @@ class HealthAdapter:
         if outcome.error_kind != "infra":
             try:
                 candidates = (
-                    await service.compose_reply(ctx, case.goal_text, first_turn)
+                    await service.compose_reply(ctx, goal, first_turn)
                     if first_turn is not None
                     else ""
                 )
-                reply = await service.compose_reply(ctx, case.goal_text, result)
+                reply = await service.compose_reply(ctx, goal, result)
                 if candidates:
                     reply = f"{candidates}\n\n【用户核对并确认识别读数】\n\n{reply}"
             except (HealthError, ModelUnavailable, TimeoutError) as exc:

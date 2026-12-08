@@ -23,6 +23,7 @@ from personal_agent.agents.financial.market.calculator import (
     parse_bars,
     period_return,
     recovery,
+    returns_table,
     slice_window,
     sort_returns,
     valuation,
@@ -41,20 +42,30 @@ from personal_agent.agents.financial.market.extraction import (
 from personal_agent.agents.financial.market.models import (
     HISTORY_METRICS,
     PERIOD_METRICS,
+    Chart,
     ClarificationPayload,
     ExplanationFacts,
     ExtractionResult,
     Instrument,
+    Intent,
     MarketData,
     MarketOutput,
     MarketState,
     Metric,
     PeriodKind,
     ProductStatus,
+    SafetyLevel,
     SeriesInfo,
     Unsupported,
 )
 from personal_agent.agents.financial.market.state import TurnPlan, plan_turn
+from personal_agent.agents.financial.market.stocks import (
+    HK,
+    MarketStockUnavailable,
+    Stock,
+    resolve_stock,
+    stock_history,
+)
 from personal_agent.agents.financial.tools.market import HISTORY_TOOL, VALUATION_TOOL
 from personal_agent.contracts.agent import AgentResult, AgentStatus, ClarificationRequest, Usage
 from personal_agent.contracts.errors import ErrorCode, Issue
@@ -313,6 +324,11 @@ def _compute(plan: TurnPlan, history: dict[str, Any], valuations: dict[str, Any]
         else:
             data.valuations.append(row)
     data.returns = sort_returns(data.returns, plan.sort)
+    if data.returns:
+        data.tables.append(returns_table(
+            data.returns,
+            {inst.id: (history.get(inst.id) or {}).get("source", "") for inst in plan.history},
+        ))
     if len(data.returns) >= 2:
         data.charts.append(bar_chart(data.returns))
     if 1 <= len(data.returns) <= LINE_CHART_MAX:
@@ -374,6 +390,222 @@ def _emit(ctx: ExecutionContext, event: Any, payload: dict, stage: str) -> None:
     )
 
 
+STOCK_RISK_NOTE = "以上为历史数据，不代表未来走势；不构成投资建议。"
+STOCK_DEFAULT_MONTHS = 3  # "最近走势" without a period: the last three months, not the whole history
+
+
+def _stock_period(extraction: ExtractionResult, today: date) -> date | None:
+    """Start date of the asked window, or None when the user gave no period."""
+    kind, n = extraction.period.kind, extraction.period.n or 0
+    if kind == PeriodKind.MONTHS:
+        return minus_months(today, n)
+    if kind == PeriodKind.YEARS:
+        return minus_months(today, n * 12)
+    if kind == PeriodKind.YTD:
+        return today.replace(month=1, day=1)
+    if kind in (PeriodKind.SINCE, PeriodKind.RANGE):
+        return extraction.period.start
+    return None
+
+
+async def _run_stocks(
+    ctx: ExecutionContext, extraction: ExtractionResult, today: date, usages: list[Usage]
+) -> AgentResult | None:
+    """Answer a question about the individual A-shares the extractor marked as ``stocks``.
+
+    One match is answered; several matches are put to the user as a choice; a name that is not
+    an A-share is reported as out of scope. Asking whether to buy or sell keeps the index
+    flow's L2 rule and never gives a recommendation.
+    """
+    asked = [name for name in dict.fromkeys(extraction.stocks) if name]
+    flags = set(extraction.flags)
+    safety = SafetyLevel.L2 if {"advice", "prediction"} & flags else SafetyLevel.L0
+    notes: list[str] = []
+    if "execute" in flags:
+        return _stock_safety_confirm(ctx)
+    advice_note = ""
+    if safety == SafetyLevel.L2:
+        advice_note = "不提供买卖建议或后市预测，以下只陈述历史行情和估值数据。"
+        notes.append(advice_note)
+
+    matches: dict[str, list[Stock]] = {}
+    try:
+        for name in asked:
+            matches[name] = resolve_stock(name)
+    except (OSError, RuntimeError, ValueError) as exc:  # name table unavailable and never cached
+        return _failure(
+            ctx, ErrorCode.MODEL_API_ERROR, f"stock lookup unavailable: {type(exc).__name__}",
+            retryable=True, usage=_sum_usage(usages),
+        )
+    stocks = [s for found in matches.values() for s in found]
+    if not stocks:
+        unknown = "、".join(asked)
+        return _stock_result(
+            ctx, ProductStatus.SUCCESS, safety,
+            (f"没有找到 {unknown} 对应的股票。目前个股行情支持沪深北交易所的 A 股和港股，"
+             f"请核对股票名称或代码。\n{STOCK_RISK_NOTE}"),
+            usages, notes=notes,
+        )
+    status = ProductStatus.SUCCESS
+
+    # A short name that means several stocks is the user's choice to make.
+    ambiguous = {name: found for name, found in matches.items() if len(found) > 1}
+    if ambiguous:
+        names, options = [], []
+        for name, found in ambiguous.items():
+            for stock in found:
+                names.append(stock.label)
+                options.append(stock.label)
+        question = "这个简称对应多只股票，请告诉我想看哪一只：\n" + "\n".join(f"- {label}" for label in names)
+        _emit(ctx, "market_stock_ambiguous", {"count": len(names)}, "plan")
+        return _stock_result(
+            ctx, ProductStatus.NEED_INFO, safety, question, usages,
+            clarification=ClarificationPayload(
+                question=question, missing_fields=["stock"], options=options,
+            ),
+            missing_fields=["stock"], notes=notes,
+        )
+
+    stock = stocks[0]
+    try:
+        series = await asyncio.to_thread(stock_history, stock)
+    except MarketStockUnavailable as exc:
+        return _failure(
+            ctx, ErrorCode.MODEL_API_ERROR, f"stock data unavailable: {exc}",
+            retryable=True, usage=_sum_usage(usages),
+        )
+    rows = series["rows"]
+    start = _stock_period(extraction, today) or minus_months(today, STOCK_DEFAULT_MONTHS)
+    # The user's period, or the last three months when none was given. A-share and Hong Kong
+    # trading calendars differ, so the window is cut by date, not by a number of trading days.
+    window = [r for r in rows if r["date"] >= start.isoformat()] or rows[:1]
+    explanation = _stock_explanation(stock, window, series, extraction, advice_note)
+    charts, tables = _stock_visuals(stock, window, series)
+    _emit(
+        ctx, "market_stock_loaded",
+        {"code": stock.code, "name": stock.name, "rows": len(window), "source": series["source"]}, "retrieve",
+    )
+    usages.append(Usage(tool_calls=1))
+    if series["source"] == "cache":
+        notes.append(f"数据源暂时不可用，显示的是 {series['as_of']} 的缓存数据。")
+    return _stock_result(ctx, status, safety, explanation, usages, notes=notes, charts=charts, tables=tables)
+
+
+def _stock_visuals(stock: Stock, window: list[dict], series: dict) -> tuple[list[Chart], list[dict]]:
+    """A close-price line chart and a per-day table, in the shape the console already renders."""
+    unit = "港元" if stock.market == HK else "元"
+    chart = Chart(
+        type="line",
+        title=f"{stock.name} 日收盘（{window[0]['date']} 至 {window[-1]['date']}）",
+        unit=unit,
+        series=[{
+            "id": stock.code,
+            "label": stock.name,
+            "points": [[row["date"], row["close"]] for row in window],
+        }],
+    )
+    # A year or more of daily rows is too many to read in a table; keep the most recent 30.
+    shown = window[-30:]
+    table = {
+        "title": f"{stock.name} 每日收盘（最近 {len(shown)} 个交易日）",
+        "columns": [
+            {"key": "date", "label": "日期"},
+            {"key": "close", "label": f"收盘价（{unit}）"},
+            {"key": "change_pct", "label": "涨跌幅"},
+        ],
+        "rows": [
+            {"date": row["date"], "close": f"{row['close']:.2f}",
+             "change_pct": f"{row['change_pct']:+.2f}%" if row.get("change_pct") is not None else "—"}
+            for row in reversed(shown)
+        ],
+    }
+    return [chart], [table]
+
+
+def _stock_safety_confirm(ctx: ExecutionContext) -> AgentResult:
+    question = "我不能代你下单或操作账户。需要的话可以先做一份风险偏好测评，再参考大类资产配置比例。"
+    return _stock_result(
+        ctx, ProductStatus.SAFETY_CONFIRM, SafetyLevel.L3, question, [],
+        clarification=ClarificationPayload(question=question, options=["开始测评", "不用了"]),
+    )
+
+
+def _stock_result(
+    ctx: ExecutionContext, status: ProductStatus, safety: SafetyLevel, explanation: str, usages: list[Usage],
+    *, clarification: ClarificationPayload | None = None, missing_fields: list[str] | None = None,
+    notes: list[str] | None = None, charts: list[Chart] | None = None,
+    tables: list[dict] | None = None,
+) -> AgentResult:
+    output = MarketOutput(
+        status=status,
+        safety_level=safety,
+        data=MarketData(
+            missing_fields=missing_fields or [], notes=notes or [],
+            charts=charts or [], tables=tables or [],
+        ),
+        explanation=explanation,
+        sub_function="F7",
+        clarification=clarification,
+    )
+    return AgentResult(
+        status=STATUS_MAP[output.status],
+        structured_output=output.model_dump(mode="json"),
+        summary=explanation,
+        clarification=(
+            ClarificationRequest(
+                question=clarification.question,
+                missing_fields=clarification.missing_fields,
+                options=clarification.options,
+                resume_token=ctx.request.invocation_id,
+            )
+            if clarification
+            else None
+        ),
+        usage=_sum_usage(usages),
+        trace_id=ctx.request.trace_id,
+    )
+
+
+def _stock_explanation(
+    stock: Stock, window: list[dict], series: dict, extraction: ExtractionResult, advice_note: str
+) -> str:
+    """Historical facts only; every number comes from the fetched series.
+
+    Valuation and market size are always shown: they are what makes a stock quote useful, and
+    leaving them out whenever the user asked only for "走势" hid the most relevant figures.
+    """
+    first, last = window[0], window[-1]
+    change = (last["close"] / first["close"] - 1) * 100 if first["close"] else 0.0
+    peak = max(r["close"] for r in window)
+    trough = min(r["close"] for r in window)
+    peak_day = max(window, key=lambda r: r["close"])["date"]
+    unit = "港元" if stock.market == HK else "元"
+    lines = [
+        f"{stock.label}（数据截至 {series['as_of']}）：",
+        (
+            f"- {first['date']} 至 {last['date']}，收盘价从 {first['close']:.2f} {unit} 变为 {last['close']:.2f} {unit}，"
+            f"区间涨跌幅 {change:+.2f}%。"
+        ),
+        f"- 区间最高收盘 {peak:.2f} {unit}（{peak_day}），最低收盘 {trough:.2f} {unit}。",
+    ]
+    pe, pb = last.get("pe_ttm"), last.get("pb")
+    valued = []
+    if pe is not None:
+        valued.append(f"市盈率（TTM）{pe:.2f} 倍")
+    if pb is not None:
+        valued.append(f"市净率 {pb:.2f} 倍")
+    if valued:
+        lines.append(f"- 最新估值：{'，'.join(valued)}。")
+    else:
+        lines.append("- 最新估值：港股数据暂不提供市盈率和市净率。")
+    if last.get("market_cap"):
+        lines.append(f"- 总市值约 {last['market_cap'] / 1e8:.0f} 亿元。")
+    if advice_note:
+        lines.append(advice_note)
+    lines.append(STOCK_RISK_NOTE)
+    return "\n".join(lines)
+
+
 async def _run_f7(ctx: ExecutionContext, usages: list[Usage], evidence: list[str]) -> AgentResult:
     request = ctx.request
     goal = _goal_text(request)
@@ -387,6 +619,13 @@ async def _run_f7(ctx: ExecutionContext, usages: list[Usage], evidence: list[str
             extraction, mode = ExtractionResult.model_validate(structured), "structured"
         else:
             extraction, mode = await _extract(ctx, state, today, goal, usages), "llm"
+
+        # Individual A-shares are not in the catalog. The extractor marks them as `stocks`
+        # (it decides whether the user means one stock or a sector such as "银行"), and they are
+        # answered here before the index flow, which would otherwise ask "which market?".
+        if not structured and extraction.intent == Intent.QUERY and extraction.stocks:
+            return await _run_stocks(ctx, extraction, today, usages)
+
         _emit(
             ctx,
             EventType.INTENT_PARSED,

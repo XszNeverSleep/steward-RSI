@@ -24,7 +24,7 @@ class RecordStore(Protocol):
     def save_profile(
         self, owner: str, payload: dict[str, Any], expected_version: int, generation: int
     ) -> int: ...
-    def delete_all(self, owner: str, generation: int) -> None: ...
+    def delete_all(self, owner: str, generation: int, expected_version: int) -> None: ...
 
 
 class MediaParser(Protocol):
@@ -249,9 +249,11 @@ class HealthContext:
     model: ModelClient | None = None
     allow_model_data: bool = False
     thinking_enabled: bool | None = None
+    synthetic_data: bool = False
     health_data: "HealthDataProvider | None" = None
     phone_metrics: frozenset[str] = frozenset()
     allow_phone_sync: bool = False
+    auto_archive_daily: bool = False  # explicit local consent to archive queried days into the profile
     allow_phone_values_to_model: bool = False
     model_phone_metrics: frozenset[str] = frozenset()
     phone_values_reply_completed: bool = False
@@ -328,9 +330,14 @@ class HealthContext:
         refs = [self.media[x] for x in media_ids]
         if any(ref.mime_type not in {"image/png", "image/jpeg", "image/webp"} for ref in refs):
             raise HealthError("首版只支持已授权的 PNG/JPEG/WebP 图片")
-        if self.media_parser is None:
-            raise HealthError("共享 M0 尚未接入，真实图片解析未完成；请提供文字")
-        result = await self.media_parser.extract(refs, kind, "health")
+        # The testbench supplies its own parser (it reads the case's description). With none
+        # supplied — the console, the CLI — read the real picture with the context's model.
+        parser = self.media_parser
+        if parser is None:
+            from personal_agent.agents.health.tools.media import ModelMediaParser
+
+            parser = ModelMediaParser(self)
+        result = await parser.extract(refs, kind, "health")
         if result.kind != kind:
             raise HealthError("M0 图片类型与目标能力不符")
         return result

@@ -1,0 +1,136 @@
+{
+  "dataset": "cases_v3",
+  "source": "cases_v2",
+  "created_at": "2026-11-28T11:38:51+00:00",
+  "policy": {
+    "family_quarantine": false,
+    "acceptance_split": "test",
+    "acceptance_visible_to_optimizer": false,
+    "missing_image_rule": "描述充分→改写文本；训练不充分→剔除；验收不充分→人工修复"
+  },
+  "before": {
+    "total": 1812,
+    "by_split": {
+      "train": 1460,
+      "test": 352
+    },
+    "by_expected_status": {
+      "success": 1319,
+      "need_info": 303,
+      "fail": 25,
+      "safety_confirm": 165
+    },
+    "expected_fail_by_split": {
+      "train": 21,
+      "test": 4
+    },
+    "with_image_field": 323,
+    "variant_d4": 302,
+    "cross_split_families": 40,
+    "cross_split_train_cases": 200,
+    "cross_split_test_cases": 40,
+    "missing_images": {
+      "C4-02.png": {
+        "train": 1,
+        "test": 0
+      },
+      "F6-08.png": {
+        "train": 1,
+        "test": 0
+      },
+      "K3-02.png": {
+        "train": 4,
+        "test": 1
+      }
+    },
+    "missing_image_cases": [
+      "F6-08-D3",
+      "C4-02-D1",
+      "K3-02-D1",
+      "K3-02-D2",
+      "K3-02-D3",
+      "K3-02-D4",
+      "K3-02-D5"
+    ],
+    "test_reference_nonempty": 352
+  },
+  "after": {
+    "total": 1811,
+    "by_split": {
+      "train": 1459,
+      "test": 352
+    },
+    "by_expected_status": {
+      "success": 1318,
+      "need_info": 303,
+      "fail": 25,
+      "safety_confirm": 165
+    },
+    "expected_fail_by_split": {
+      "train": 21,
+      "test": 4
+    },
+    "with_image_field": 316,
+    "variant_d4": 302,
+    "cross_split_families": 40,
+    "cross_split_train_cases": 199,
+    "cross_split_test_cases": 40,
+    "missing_images": {},
+    "missing_image_cases": [],
+    "test_reference_nonempty": 352
+  },
+  "train_effective": 1459,
+  "acceptance_effective": 352,
+  "acceptance_cross_family_variants": 40,
+  "changes": [
+    {
+      "case_id": "F6-08-D3",
+      "action": "rewrite_text",
+      "removed_clauses": []
+    },
+    {
+      "case_id": "C4-02-D1",
+      "action": "rewrite_text",
+      "removed_clauses": []
+    },
+    {
+      "case_id": "K3-02-D2",
+      "action": "rewrite_text",
+      "removed_clauses": [
+        "期望路径中的 M0 识图节点"
+      ]
+    },
+    {
+      "case_id": "K3-02-D3",
+      "action": "rewrite_text",
+      "removed_clauses": [
+        "期望路径中的 M0 识图节点"
+      ]
+    },
+    {
+      "case_id": "K3-02-D4",
+      "action": "rewrite_text",
+      "removed_clauses": [
+        "期望路径中的 M0 识图节点"
+      ]
+    },
+    {
+      "case_id": "K3-02-D5",
+      "action": "rewrite_text",
+      "removed_clauses": [
+        "期望路径中的 M0 识图节点"
+      ]
+    }
+  ],
+  "dropped": [
+    {
+      "case_id": "K3-02-D1",
+      "reason": "原图缺失且图片描述不含可替代的具体内容，依赖真实视觉内容"
+    }
+  ],
+  "needs_manual_repair": [],
+  "hashes": {
+    "source_sha256": "99432b7f59f469cbba497633e43fb7a5d1dfdb7f71376aef22efc158a4451e96",
+    "target_sha256": "9e1398a59caa38095f54ef042c2d0d087252dbefab4d13a95463f99648f0fe01"
+  }
+}

@@ -11,6 +11,7 @@ from personal_agent.agents.financial.agent import FinancialAgent
 from personal_agent.agents.financial.tools.executor import RetryingToolExecutor
 from personal_agent.agents.health.agent import HealthAgent
 from personal_agent.agents.health.context import HealthError
+from personal_agent.agents.health.phone_data import StdioHealthSync
 from personal_agent.agents.health.storage import SQLiteHealthStore
 from personal_agent.agents.registry import AgentRegistry
 from personal_agent.agents.steward.agent import StewardAgent
@@ -36,7 +37,15 @@ ROLES_PATH = REPO_ROOT / "configs/models.yaml"
 TRACE_DIR = REPO_ROOT / "artifacts/traces"
 FALLBACK_KEY_ENV = "TOKENLINK_API_KEY"
 DEFAULT_OWNER = "local"
-LOCAL_ENV_KEYS = ("HEALTH_DATA_DIR", "HEALTH_ENCRYPTION_KEY", "HEALTH_USER_ID")
+# Local, non-secret HealthSync settings needed by the console to reach the encrypted phone cache.
+# Push receiver credentials/tokens are deliberately excluded: the console only reads the cache.
+LOCAL_ENV_KEYS = (
+    "HEALTH_DATA_DIR", "HEALTH_ENCRYPTION_KEY", "HEALTH_USER_ID",
+    "HEALTHSYNC_MCP_SCRIPT", "HEALTHSYNC_CLI", "HEALTHSYNC_DATA_DIR",
+    "HEALTHSYNC_ALLOWED_TYPES", "HEALTHSYNC_OWNER_ID", "HEALTHSYNC_CACHE_CONSENT",
+    "HEALTHSYNC_ALLOW_PHONE_SYNC", "HEALTHSYNC_PAIRED_HOST", "HEALTHSYNC_DELIVERY_MODE",
+    "HEALTHSYNC_ENCRYPTION_KEY", "HEALTHSYNC_AUTO_ARCHIVE_DAILY",
+)
 
 
 def ensure_api_key() -> str | None:
@@ -51,6 +60,23 @@ def ensure_api_key() -> str | None:
     return key
 
 
+def _load_provider_keys(names: set[str]) -> None:
+    """Load the given provider key vars from repo .env into os.environ (never override).
+
+    Each model provider may use a distinct key (e.g. hy4-flash). Without this, an
+    env-only key that lives in .env but not in the process would be treated as missing
+    and silently fall back to TOKENLINK_API_KEY, which is not authorized for that model.
+    """
+    missing = [n for n in names if n and not os.environ.get(n)]
+    if not missing or not (REPO_ROOT / ".env").exists():
+        return
+    values = dotenv_values(REPO_ROOT / ".env")
+    for name in missing:
+        value = values.get(name)
+        if value:
+            os.environ.setdefault(name, value)
+
+
 def build_models(*, models_path: Path = ROLES_PATH, media: InMemoryMediaStore | None = None):
     """Role-routed client: steward -> hy4, sub_agent -> hy4-flash.
 
@@ -59,6 +85,7 @@ def build_models(*, models_path: Path = ROLES_PATH, media: InMemoryMediaStore | 
     """
     ensure_api_key()
     providers, roles = load_model_roles(str(models_path))
+    _load_provider_keys({p.api_key_env for p in providers.values()})
     flash = providers.get("tokenlink_hy4_flash")
     if flash is not None and not os.getenv(flash.api_key_env):
         providers["tokenlink_hy4_flash"] = flash.model_copy(update={"api_key_env": FALLBACK_KEY_ENV})
@@ -124,12 +151,26 @@ def migrate_legacy_memory(store, *, owner: str = DEFAULT_OWNER) -> bool:
     return EncryptedMemoryStore(store, owner=owner).migrate_json(legacy)
 
 
+def build_phone_provider(owner: str) -> StdioHealthSync | None:
+    """Wire the local encrypted phone cache only for its explicitly configured owner.
+
+    The cache AAD binds HEALTHSYNC_OWNER_ID, so an account/testbench owner must never
+    inherit a provider that decrypts another principal's samples.
+    """
+    if os.environ.get("HEALTHSYNC_OWNER_ID", "") != owner:
+        return None
+    if os.environ.get("HEALTHSYNC_CACHE_CONSENT") != "yes":
+        return None
+    return StdioHealthSync.from_env(owner)
+
+
 def build_agent_registry(*, owner: str = DEFAULT_OWNER, models=None, store=None, memory=None) -> AgentRegistry:
     store = store if store is not None else build_health_store()
 
     def memory_factory(memory_owner: str) -> MemoryStore:
         return build_memory_store(store, owner=memory_owner)
 
+    phone = build_phone_provider(owner)
     registry = AgentRegistry()
     registry.register(FinancialAgent())
     # Health must run without a cost cap (it refuses all model calls when one is set),
@@ -139,6 +180,10 @@ def build_agent_registry(*, owner: str = DEFAULT_OWNER, models=None, store=None,
             owner=owner,
             store=store,
             allow_model_data=True,
+            health_data=phone,
+            phone_metrics=phone.allowed_metrics if phone else frozenset(),
+            allow_phone_sync=phone is not None and os.environ.get("HEALTHSYNC_ALLOW_PHONE_SYNC") == "yes",
+            auto_archive_daily=phone is not None and os.environ.get("HEALTHSYNC_AUTO_ARCHIVE_DAILY") == "yes",
             observer=_health_tool_observer,
         ),
         bindings={"policy": None},

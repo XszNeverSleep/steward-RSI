@@ -1,0 +1,193 @@
+"""Encrypted log of real console conversations, one record per question.
+
+The testbench's admin review page reads it to verify questions and hand them to the Optimizer.
+A question is one user message plus the follow-up answers the user gave to the assistant's
+clarification (an ask card or a typed answer), so a clarification and its answer are judged
+together. Each turn also keeps a step-level call chain built from the same events the console's
+call-chain panel shows; full prompts and model output are never stored here.
+"""
+
+from __future__ import annotations
+
+import os
+import secrets
+import sqlite3
+import sys
+from datetime import UTC, datetime
+from pathlib import Path
+from typing import Any
+
+from personal_agent.cli.wiring import REPO_ROOT, load_local_env
+from personal_agent.runtime.storage.encrypted import EncryptedJsonStore, StoreError, decode_key
+
+LOG_PATH = REPO_ROOT / "artifacts/conversation-log/log.sqlite3"
+UNIT = "unit"
+CHAIN_LIMIT = 80
+TEXT_LIMIT = 200
+SECTION_LIMIT = 300
+REPLY_LIMIT = 4000
+# Steward intents that answer or withdraw the pending question instead of asking a new one.
+CONTINUING_INTENTS = {"answer", "cancel"}
+
+
+def _now() -> str:
+    return datetime.now(UTC).isoformat(timespec="seconds")
+
+
+class ConversationLog(EncryptedJsonStore):
+    """The health store's encrypted table, plus listing by kind (the base store reads by id only)."""
+
+    @classmethod
+    def open_default(cls, path: Path = LOG_PATH) -> ConversationLog | None:
+        """The shared log, keyed by HEALTH_ENCRYPTION_KEY; None when no key is configured."""
+        load_local_env()
+        raw = os.environ.get("HEALTH_ENCRYPTION_KEY", "")
+        if not raw:
+            return None
+        path.parent.mkdir(parents=True, exist_ok=True)
+        return cls(path, decode_key(raw))
+
+    def list_ids(self, kind: str) -> list[tuple[str, str]]:
+        with self._connection() as db:
+            return [tuple(row) for row in db.execute(
+                "SELECT owner, id FROM records WHERE kind = ? ORDER BY id", (kind,)
+            ).fetchall()]
+
+    def count_units(self) -> int:
+        """Row count without decrypting: the sidebar badge asks for this every few seconds."""
+        return len(self.list_ids(UNIT))
+
+    def units(self) -> list[dict]:
+        out = []
+        for owner, unit_id in self.list_ids(UNIT):
+            record, _ = self.read(owner, UNIT, unit_id)
+            if record is not None:
+                out.append(record)
+        return out
+
+    def unit(self, unit_id: str) -> dict | None:
+        for owner, found in self.list_ids(UNIT):
+            if found == unit_id:
+                return self.read(owner, UNIT, unit_id)[0]
+        return None
+
+    def record_turn(
+        self, *, owner: str, label: str, source: str, session_id: str, unit_id: str | None,
+        user_text: str, answers: dict[str, Any], outcome: dict[str, Any],
+    ) -> str:
+        """Append one user turn and its outcome; a new question when ``unit_id`` is None."""
+        unit_id = unit_id or f"q-{secrets.token_hex(6)}"
+        at = _now()
+
+        def append(record: dict | None) -> dict:
+            record = record or {
+                "unit_id": unit_id, "owner": owner, "label": label, "source": source,
+                "session_id": session_id, "started_at": at, "turns": [], "outcomes": [],
+            }
+            user = {"role": "user", "text": user_text, "at": at}
+            if answers:
+                user["answers"] = answers
+            record["turns"] += [user, {"role": "steward", "text": outcome.get("reply", ""),
+                                       "status": outcome.get("status"), "at": at}]
+            record["outcomes"].append(outcome)
+            record["updated_at"] = at
+            return record
+
+        self.mutate(owner, UNIT, append, record_id=unit_id)
+        return unit_id
+
+
+class ChainCollector:
+    """Wraps the console's emit: forwards every item and keeps a compact step-level chain."""
+
+    def __init__(self, emit):
+        self.emit = emit
+        self.items: list[dict] = []
+        self.intent: str | None = None
+
+    def __call__(self, item: dict) -> None:
+        kind = item.get("type")
+        if kind == "span" and item.get("phase") == "end":
+            self.items.append({
+                "kind": "span", "name": item.get("name"), "agent": item.get("agent_id"),
+                "capability": item.get("capability_id"), "stage": item.get("stage"),
+                "ms": item.get("latency_ms"),
+            })
+        elif kind == "event":
+            payload = item.get("payload") or {}
+            if item.get("agent_id") == "steward" and item.get("event_type") == "intent_parsed":
+                self.intent = payload.get("intent")
+            self.items.append({
+                "kind": "event", "agent": item.get("agent_id"), "event": item.get("event_type"),
+                "status": item.get("status"), "detail": compact(payload),
+            })
+        self.emit(item)
+
+    def chain(self, output: dict[str, Any]) -> list[dict]:
+        """The collected steps, then each domain's result and the memory view after the turn."""
+        chain = list(self.items)
+        for section in output.get("sections") or []:
+            chain.append({
+                "kind": "section", "domain": section.get("domain"), "status": section.get("status"),
+                "safety_level": section.get("safety_level"),
+                "text": str(section.get("text") or "")[:SECTION_LIMIT],
+            })
+        if output.get("memory"):
+            chain.append({"kind": "memory", "view": compact(output["memory"])})
+        if len(chain) > CHAIN_LIMIT:
+            dropped = len(chain) - CHAIN_LIMIT + 1
+            chain = chain[: CHAIN_LIMIT - 1] + [{"kind": "truncated", "dropped": dropped}]
+        return chain
+
+
+def compact(value: Any, depth: int = 0) -> Any:
+    """Bounded copy of an event payload: short strings, a few list items, two levels deep."""
+    if isinstance(value, str):
+        return value[:TEXT_LIMIT]
+    if isinstance(value, dict):
+        if depth >= 2:
+            return f"{{{len(value)} 项}}"
+        return {str(k): compact(v, depth + 1) for k, v in list(value.items())[:12]}
+    if isinstance(value, (list, tuple)):
+        if depth >= 2:
+            return f"[{len(value)} 项]"
+        items = [compact(v, depth + 1) for v in value[:5]]
+        return items + ([f"…共 {len(value)} 项"] if len(value) > 5 else [])
+    return value
+
+
+def table_view(output: dict[str, Any]) -> list[dict]:
+    """Keep the reply's tables small enough to encrypt with the turn and show in the review page."""
+    out = []
+    for table in (output.get("tables") or [])[:4]:
+        columns = [{"key": str(c.get("key") or "")[:40], "label": str(c.get("label") or c.get("key") or "")[:60]}
+                   for c in (table.get("columns") or [])[:12]]
+        rows = [
+            {key: str(value if value is not None else "—")[:120] for key, value in row.items()}
+            for row in (table.get("rows") or [])[:120]
+        ]
+        out.append({"title": str(table.get("title") or "")[:120], "columns": columns, "rows": rows})
+    return out
+
+
+def outcome_of(output: dict[str, Any], status: str, chain: list[dict], trace_id: str) -> dict[str, Any]:
+    """One turn's result in the fields ``verify_user_episode`` reads, plus the call chain."""
+    return {
+        "status": output.get("status") or status,
+        "safety_level": output.get("safety_level"),
+        "sub_function": output.get("sub_function"),
+        "reply": str(output.get("explanation") or "")[:REPLY_LIMIT],
+        "domains": [s.get("domain") for s in output.get("sections") or [] if s.get("domain")],
+        "tables": table_view(output),
+        "trace_id": trace_id,
+        "call_chain": chain,
+    }
+
+
+def safe_record(log: ConversationLog, **fields) -> str | None:
+    """Write without ever breaking the chat: a failed write is reported and skipped."""
+    try:
+        return log.record_turn(**fields)
+    except (StoreError, OSError, ValueError, sqlite3.Error) as exc:
+        print(f"对话记录写入失败：{type(exc).__name__}", file=sys.stderr)
+        return None

@@ -50,15 +50,23 @@ def merge_inputs(inputs: BudgetInputs, extraction: ExtractionResult) -> BudgetIn
         update["income_irregular"] = False
     elif extraction.income_irregular:
         update["income_irregular"] = True
+    if extraction.fixed_total is not None:
+        update["fixed_total"] = extraction.fixed_total
+    aggregate = update.get("fixed_total", inputs.fixed_total)
     removed = set(extraction.remove_fixed)
-    fixed = {item.label: item for item in inputs.fixed_items if item.label not in removed}
+    fixed = {item.label: item for item in inputs.fixed_items if item.label not in removed
+             and not (aggregate is not None and item.label == FIXED_LABEL)}
     for item in extraction.fixed_items:
+        if aggregate is not None and item.label == FIXED_LABEL:
+            continue
         fixed[item.label] = item
     update["fixed_items"] = list(fixed.values())
     if extraction.savings_amount is not None:
         update["savings_amount"], update["savings_percent"] = extraction.savings_amount, None
     elif extraction.savings_percent is not None:
         update["savings_amount"], update["savings_percent"] = None, extraction.savings_percent
+    if extraction.history_complete is not None:
+        update["history_complete"] = extraction.history_complete
     if extraction.use_history:
         update["method"] = Method.HISTORY
     elif extraction.method is not None:
@@ -90,11 +98,20 @@ def decide_turn(
         outcome.current_savings_rate = round(rate * 100, 2)
 
     has_ledger = ledger is not None and bool(ledger.entries)
+    constrained = inputs.fixed_total is not None or bool(inputs.fixed_items) or inputs.savings_amount is not None or inputs.savings_percent is not None
+    if inputs.method == Method.HISTORY and constrained:
+        inputs = inputs.model_copy(update={"method": Method.RULE})
+        outcome.state = outcome.state.model_copy(update={"inputs": inputs})
+        outcome.notes.append("本次优先按已给的固定支出和储蓄目标安排预算；近期流水仅作参考，未将全部剩余金额自动转为储蓄。")
+    if inputs.fixed_total is not None and sum(to_cents(i.amount) for i in inputs.fixed_items) > to_cents(inputs.fixed_total):
+        outcome.missing.append(FIXED_LABEL)
+        outcome.questions.append("固定支出明细超过你给的总额，请确认哪些属于总额组成、哪些是额外支出；未重复累计。")
     if inputs.method == Method.HISTORY:
-        if not has_ledger:
+        if not has_ledger or not inputs.history_complete:
             outcome.missing.append(LEDGER_LABEL)
             outcome.questions.append(
-                "看不到你的账本和历史记录，不能凭空编数据。可以授权读取账本，或告诉我月收入和近期房租、餐饮、交通、购物、娱乐等各大概多少。"
+                "尚无已确认完整的月度消费基准。请提供或确认一个完整月份的分类支出；"
+                "也可以只给月收入、固定支出及储蓄目标做基础预算。近期片段和单笔午饭不等于整月消费，不会自动补录到账本。"
             )
         elif income is None:
             income = history_income(ledger, today)

@@ -61,6 +61,38 @@ def test_concurrent_updates_do_not_lose_facts(tmp_path):
     assert set(store.load().facts) == {fact.key for fact in facts}
 
 
+def test_health_delete_and_memory_update_from_separate_connections(tmp_path):
+    from concurrent.futures import ThreadPoolExecutor
+
+    from personal_agent.agents.health.storage import SQLiteHealthStore
+
+    key = os.urandom(32)
+    path = tmp_path / "shared.db"
+    health = SQLiteHealthStore(path, key)
+    backend = EncryptedJsonStore(path, key)
+    memory = EncryptedMemoryStore(backend, owner="local")
+    health.save_profile("local", {"weight_kg": 70}, 0, 0)
+    memory.remember([MemoryFact(key="monthly_income", value=20000)])
+    barrier = threading.Barrier(2)
+
+    def delete():
+        barrier.wait(timeout=5)
+        health.delete_all("local", 0, 1)
+
+    def update():
+        barrier.wait(timeout=5)
+        memory.remember([MemoryFact(key="monthly_expense", value=8000)])
+
+    with ThreadPoolExecutor(max_workers=2) as executor:
+        jobs = [executor.submit(delete), executor.submit(update)]
+        for job in jobs:
+            job.result(timeout=10)
+    assert health.read_profile("local") == ({}, 0)
+    assert health.generation("local") == 1
+    assert set(memory.load().facts) == {"monthly_income", "monthly_expense"}
+    assert backend.read("local", "memory")[1] == 2
+
+
 def test_migrate_json_then_remove_plaintext(tmp_path):
     legacy = JsonMemoryStore(tmp_path / "legacy", owner="local")
     legacy.remember([MemoryFact(key="monthly_income", value=30000, quote="月入 3 万")])

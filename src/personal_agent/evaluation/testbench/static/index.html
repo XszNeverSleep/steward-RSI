@@ -6,6 +6,8 @@
   <title>大内总管 · Agent 测试台</title>
   <link rel="stylesheet" href="/static/app.css">
   <link rel="stylesheet" href="/static/chat.css">
+  <link rel="stylesheet" href="/static/rsi.css">
+  <link rel="stylesheet" href="/static/admin.css">
 </head>
 <body>
   <header class="topbar">
@@ -13,17 +15,29 @@
       <span class="logo">◆</span>
       <div>
         <div class="brand-title">大内总管 · Agent 测试台</div>
-        <div class="brand-sub">Case 回归 · Verifier 判分 · 回归门禁 · RSI</div>
+        <div class="brand-sub">Steward 端到端 · HY4 Verifier · tclaude(HY4) Optimizer · 版本/回滚</div>
       </div>
     </div>
     <div id="env" class="env"></div>
-    <div class="top-actions">
-      <button class="btn ghost" id="btn-thinking" type="button" data-thinking-toggle aria-pressed="true" title="用于聊天下一轮和新建测试；不影响已在执行的请求">思考：开启</button>
-      <button class="btn primary" id="btn-chat" aria-controls="chat-panel" aria-expanded="true">健康顾问</button>
-      <button class="btn ghost" id="btn-import">导入数据集</button>
-      <button class="btn ghost" id="btn-compare">门禁对比</button>
+    <nav class="top-actions">
+      <button class="btn ghost compact" id="btn-thinking" type="button" data-thinking-toggle aria-pressed="true" title="用于聊天下一轮和新建测试；不影响已在执行的请求">思考</button>
+      <button class="btn primary" id="btn-chat" aria-controls="chat-panel" aria-expanded="false">健康顾问</button>
+      <button class="btn ghost" id="btn-admin" aria-controls="admin-panel" aria-expanded="false">对话审定</button>
       <button class="btn primary" id="btn-new">＋ 新建测试</button>
-    </div>
+      <div class="more-wrap">
+        <button class="btn ghost" id="btn-more" aria-haspopup="menu" aria-expanded="false">更多 <span class="caret">▾</span></button>
+        <div id="more-menu" class="more-menu hidden" role="menu">
+          <button class="menu-item" id="btn-optimizer" role="menuitem"><strong>Optimizer 迭代</strong><span>查看问题簇、补丁、测试与候选</span></button>
+          <button class="menu-item" id="btn-versions" role="menuitem"><strong>版本 / 回滚</strong><span>迭代树、批准版、实验版与回滚</span></button>
+          <button class="menu-item" id="btn-conv" role="menuitem"><strong>用户对话</strong><span>测试台内的问题分组与批次</span></button>
+          <button class="menu-item" id="btn-flow" role="menuitem"><strong>闭环流程</strong><span>Verifier → Optimizer → 版本 全景</span></button>
+          <button class="menu-item" id="btn-compare" role="menuitem"><strong>门禁对比</strong><span>两次运行的通过率与归因差异</span></button>
+          <button class="menu-item" id="btn-audit" role="menuitem"><strong>数据审计</strong><span>检查数据集与预期是否需要修复</span></button>
+          <button class="menu-item" id="btn-import" role="menuitem"><strong>导入数据集</strong><span>导入新的评测用例</span></button>
+          <button class="menu-item" id="btn-state" role="menuitem"><strong>记忆与健康档案</strong><span>查看与校准真实存储</span></button>
+        </div>
+      </div>
+    </nav>
   </header>
 
   <div class="layout">
@@ -32,6 +46,9 @@
         <span>运行记录</span>
         <button class="icon-btn" id="btn-refresh" title="刷新">⟳</button>
       </div>
+      <button class="side-link" id="btn-admin-side" type="button">
+        <span>用户对话审定</span><span id="admin-badge" class="badge">—</span>
+      </button>
       <div id="run-list" class="run-list"></div>
     </aside>
 
@@ -56,6 +73,7 @@
       <button data-tab="trace" class="tab active">执行轨迹</button>
       <button data-tab="verify" class="tab">判分详情</button>
       <button data-tab="spec" class="tab">用例定义</button>
+      <button data-tab="state" class="tab">本样本状态快照</button>
       <button data-tab="raw" class="tab">原始 JSON</button>
     </div>
     <div id="drawer-body" class="drawer-body"></div>
@@ -71,7 +89,7 @@
     </div>
   </div>
 
-  <section id="chat-panel" class="chat-panel" aria-labelledby="chat-title">
+  <section id="chat-panel" class="chat-panel hidden" aria-labelledby="chat-title">
     <header class="chat-head">
       <div><h2 id="chat-title">健康顾问</h2><span class="chat-sub">看懂身体信号，让健康管理更简单</span></div>
       <div class="chat-head-actions">
@@ -80,13 +98,21 @@
         <button id="chat-close" class="icon-btn" type="button" aria-label="收起聊天">×</button>
       </div>
     </header>
+    <div class="chat-identity">
+      <div class="chat-identity-row">
+        <label class="chat-demo-toggle"><input id="chat-demo-mode" type="checkbox" disabled> 模拟数据演示 · 无需手机</label>
+        <button id="chat-switch-identity" class="btn ghost" type="button" disabled>切换身份</button>
+      </div>
+      <fieldset id="chat-identities" class="chat-identities"><legend>开始对话前，请先选择你的身份</legend></fieldset>
+      <div id="chat-current-identity" class="chat-identity-status" role="status">正在加载可选身份…</div>
+    </div>
     <div class="chat-consent">
       <label><input id="chat-model-consent" type="checkbox"> 同意由外部模型分析本次输入、对话上下文和必要结果（可能产生调用费用）</label>
       <details id="chat-permissions">
         <summary>连接健康数据与档案 · 可选设置</summary>
       <label><input id="chat-phone-consent" type="checkbox"> 读取我的手机健康数据（使用本机已有记录）</label>
       <label><input id="chat-values-consent" type="checkbox"> 允许将所选健康数值、单位和采样时间发送给外部模型分析</label>
-      <label><input id="chat-profile-consent" type="checkbox"> 使用我的加密健康档案：读取必要信息，修改经我确认后保存</label>
+      <label><input id="chat-profile-consent" type="checkbox"> <span id="chat-profile-consent-text">使用本人加密健康档案：必要字段可随问题发送给模型；修改经我确认后保存</span></label>
       <fieldset id="chat-value-metrics" class="chat-value-metrics" disabled>
         <legend>允许发送的健康指标（可全选）</legend>
         <div><button id="chat-metrics-all" class="btn ghost" type="button">全选</button>
@@ -102,7 +128,7 @@
         <label><input type="checkbox" value="height" checked> 身高</label>
         <label><input type="checkbox" value="exerciseTime" checked> 运动时间</label>
       </fieldset>
-      <p id="chat-sharing-note">每项最多发送20条记录及查询统计，不含设备名和凭据。仅使用已获得的真实数据。新对话会清空聊天，但保留已确认保存的档案；已发送到模型的数据无法撤回。设置在新会话生效。</p>
+      <p id="chat-sharing-note">每项最多发送20条记录及查询统计，不含设备名和凭据。真实模式不补造缺测；演示模式仅使用明确标注的合成数据。切换身份会清空聊天，但保留各身份已确认保存的独立档案；已发送到模型的数据无法撤回。设置在新会话生效。</p>
       </details>
     </div>
     <div id="chat-messages" class="chat-messages" role="log" aria-live="polite"></div>
@@ -116,8 +142,27 @@
       <div class="chat-hint">Enter 发送 · Shift+Enter 换行 · 新问题将取消上一项待确认/补全</div>
     </div>
   </section>
+  <section id="admin-panel" class="admin-panel hidden" aria-labelledby="admin-title">
+    <header class="admin-head-bar">
+      <div class="admin-title-wrap">
+        <h2 id="admin-title">用户对话审定</h2>
+        <span id="admin-count" class="small muted">正在读取…</span>
+      </div>
+      <span class="admin-sub">真实对话 → Verify → 人工改判 → 迭代目标 → Optimizer → 看 diff 决定</span>
+      <div id="admin-reviews" class="admin-actions"></div>
+      <button id="admin-refresh" class="btn ghost compact" type="button">刷新</button>
+      <button id="admin-close" class="icon-btn" type="button" aria-label="关闭审定页">×</button>
+    </header>
+    <div class="admin-cols">
+      <div id="admin-left" class="admin-col"></div>
+      <div id="admin-mid" class="admin-col"></div>
+      <div id="admin-right" class="admin-col"></div>
+    </div>
+  </section>
   <div id="toast" class="toast hidden"></div>
   <script src="/static/app.js"></script>
   <script src="/static/chat.js"></script>
+  <script src="/static/rsi.js"></script>
+  <script src="/static/admin.js"></script>
 </body>
 </html>

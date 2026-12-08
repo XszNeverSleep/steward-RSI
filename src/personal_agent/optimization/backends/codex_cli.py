@@ -5,9 +5,13 @@ from personal_agent.optimization.backends.base import BackendRun
 
 
 class CodexCliBackend:
-    """`codex exec` non-interactive. Runs with no project secrets in its environment."""
+    """`codex exec` non-interactive. Runs with no project secrets in its environment.
+
+    Not used: the Optimizer runs tclaude on HY4 (see ``tclaude.TClaudeBackend``). Kept as an
+    explicit, disabled extension point.
+    """
 
     name = "codex_cli"
 
     async def apply(self, spec: OptimizationSpec, workdir: Path) -> BackendRun:
-        raise NotImplementedError
+        return BackendRun(ok=False, summary="codex_cli 后端未启用：Optimizer 使用 tclaude（HY4）")

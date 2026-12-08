@@ -72,6 +72,10 @@ _FORBIDDEN = ("建议买入", "建议卖出", "满仓", "保本", "稳赚", "保
 # Scans the model's own summary for numbers that do not appear in step explanations.
 _NUMBER = re.compile(r"(\d+(?:\.\d+)?)\s*(%|元|万|倍|点)?")
 _INTERNAL_ID = re.compile(r"F\d")
+# The risk questionnaire / allocation capability; a risk level only exists once it has run.
+QUESTIONNAIRE_CODE = "F5"
+# "风险等级为 L2", "测评结果为保守型", "等级：平衡型": results of a questionnaire.
+_RISK_LEVEL_CLAIM = re.compile(r"(风险等级|测评结果|风险类型|测评等级)\s*(为|是|：|:)")
 
 
 class BudgetExhausted(RuntimeError):
@@ -108,6 +112,9 @@ class Run:
     prior_todos: list[Todo]
     prior_pending: str | None = None
     prior_clarify_rounds: int = 0
+    question_routes: dict[str, dict[str, Any]] = field(default_factory=dict)
+    answers_by_todo: dict[int, str] = field(default_factory=dict)
+    prior_pending_steps: list[StepRecord] = field(default_factory=list)
     media_parts: list[Any] = field(default_factory=list)
     usages: list[Usage] = field(default_factory=list)
     evidence: list[str] = field(default_factory=list)
@@ -234,7 +241,8 @@ def _check_codes(drafts: list[TodoDraft]) -> list[TodoDraft]:
 
 
 def _todo_view(todos: list[Todo]) -> list[dict[str, Any]]:
-    return [{"capability": t.capability, "goal": t.goal, "core": t.core, "status": t.status.value} for t in todos]
+    return [{"id": t.id, "capability": t.capability, "goal": t.goal, "core": t.core,
+             "ledger_access": t.ledger_access, "status": t.status.value} for t in todos]
 
 
 def _emit_todos(run: Run, todos: list[Todo], reason: str) -> None:
@@ -270,6 +278,9 @@ async def _plan(run: Run, state: GraphState) -> GraphState:
             "unfinished_todos": _todo_view(open_todos),
             "pending_request": run.prior_pending,
             "known_financials": state.get("context", {}).get("financial_state", {}),
+            "known_budget_inputs": state.get("context", {}).get("budget_user_inputs", {}),
+            "pending_questions": run.question_routes,
+            "answers_by_todo": run.answers_by_todo,
             "clarify_rounds": run.prior_clarify_rounds,
         }
         messages = [
@@ -282,12 +293,19 @@ async def _plan(run: Run, state: GraphState) -> GraphState:
             _check_codes(decision.todos)
             if decision.mode == "resume" and not open_todos:
                 raise ValueError("nothing to resume; output mode=new with todos")
+            if not set(decision.resume_answers) <= {t.id for t in open_todos}:
+                raise ValueError("resume_answers must reference unfinished todo ids")
+            asking = [t for t in open_todos if t.status in (TodoStatus.BLOCKED, TodoStatus.PARTIAL)]
+            if decision.mode == "resume" and len(asking) > 1 and not run.answers_by_todo and not decision.resume_answers:
+                raise ValueError("multiple pending tasks require resume_answers grouped by todo id; never broadcast user_input")
             if decision.mode == "clarify" and run.prior_clarify_rounds >= MAX_CLARIFY_ROUNDS:
                 raise ValueError("already asked twice; plan directly or explain what cannot be done")
             return decision
 
         decision = await _decide(run, messages, "plan", parse)
         handoff.merge_profile(state.get("context", {}), decision.profile)
+        handoff.merge_budget_inputs(state.get("context", {}), decision.budget_inputs.model_dump(exclude_none=True))
+        handoff.merge_budget_answers(state.get("context", {}), run.ctx.request.clarification_answers)
         if decision.mode == "clarify":
             run.emit(
                 EventType.PLAN_CREATED,
@@ -308,17 +326,23 @@ async def _plan(run: Run, state: GraphState) -> GraphState:
                 "clarify_rounds": run.prior_clarify_rounds + 1,
                 "route": "finalize",
             }
+        retained_steps: list[StepRecord] = []
         if decision.mode == "direct_reply":
             todos: list[Todo] = []
         elif decision.mode == "resume":
-            # The user's answer is appended to every unfinished sub-goal, keeping the original conditions.
-            todos = [
-                t.model_copy(update={"status": TodoStatus.PENDING, "goal": f"{t.goal}\n{RESUME_PREFIX}{run.goal}"})
-                for t in open_todos
-            ]
+            answers = decision.resume_answers | run.answers_by_todo
+            asking = [t for t in open_todos if t.status in (TodoStatus.BLOCKED, TodoStatus.PARTIAL)]
+            if not answers and len(asking) == 1:
+                answers = {asking[0].id: run.goal}
+            retained_steps = [s for s in run.prior_pending_steps if not answers.get(s.todo_id)]
+            unanswered = {s.todo_id for s in retained_steps}
+            todos = [t.model_copy(update={
+                "status": TodoStatus.BLOCKED if t.id in unanswered else TodoStatus.PENDING,
+                "goal": f"{t.goal}\n{RESUME_PREFIX}{answers[t.id]}" if answers.get(t.id) else t.goal,
+            }) for t in open_todos]
         else:
             todos = [
-                Todo(id=i, capability=d.capability, goal=d.goal, core=d.core)
+                Todo(id=i, **d.model_dump())
                 for i, d in enumerate(decision.todos, start=1)
             ]
         run.emit(
@@ -339,7 +363,9 @@ async def _plan(run: Run, state: GraphState) -> GraphState:
                 "clarify_rounds": 0,
                 "route": "finalize",
             }
-        return {"todos": todos, "pending_request": None, "clarify_rounds": 0, "context": state.get("context", {}), "route": "act"}
+        return {"todos": todos, "steps": retained_steps, "pending_request": None, "clarify_rounds": 0,
+                "context": state.get("context", {}),
+                "route": "act" if any(t.status == TodoStatus.PENDING for t in todos) else "finalize"}
 
 
 def _blocked(todos: list[Todo]) -> Todo | None:
@@ -358,7 +384,10 @@ def _sub_ctx(run: Run, todo: Todo, step_no: int, context: dict[str, Any], obs: A
             "capability_id": cap.capability_id,
             "goal": todo.goal,
             "inputs": inputs,
-            "constraints": handoff.build_constraints(context),
+            "constraints": handoff.build_constraints(context) | (
+                {"ledger_write_allowed": todo.ledger_access == "write"} if cap.code == "F1" else {}
+            ),
+            "clarification_answers": {},
             "task_id": f"{request.task_id}.{step_no}",
             "invocation_id": f"{request.invocation_id}.{step_no}",
             "parent_task_id": request.task_id,
@@ -522,7 +551,7 @@ async def _reflect(run: Run, state: GraphState) -> GraphState:
             todos = [t for t in todos if t.status != TodoStatus.PENDING]
             next_id = max((t.id for t in todos), default=0) + 1
             todos += [
-                Todo(id=next_id + i, capability=d.capability, goal=d.goal, core=d.core)
+                Todo(id=next_id + i, **d.model_dump())
                 for i, d in enumerate(decision.todos)
             ]
         elif decision.decision == "finish":
@@ -557,6 +586,13 @@ def validate_summary(text: str, steps: list[StepRecord]) -> list[str]:
             errors.append(f"出现禁用表述：{word}")
     if _INTERNAL_ID.search(text):
         errors.append("出现内部编号")
+    # A risk level exists only after F5 ran and the user answered the questionnaire. A summary
+    # that states one otherwise is describing a result nobody computed.
+    assessed = any(
+        s.capability == QUESTIONNAIRE_CODE and s.status == ProductStatus.SUCCESS for s in steps
+    )
+    if not assessed and _RISK_LEVEL_CLAIM.search(text):
+        errors.append("声称已得出风险等级或测评结果，但本轮没有完成风险测评")
     if max_safety([s.safety_level for s in steps]) == "L2" and "风险" not in text:
         errors.append("缺少风险提示")
     return errors
@@ -609,7 +645,8 @@ async def _finalize(run: Run, state: GraphState) -> GraphState:
     async with run.span("finalize") as span:
         run.evidence.append(span)
         # A core step that still lacks information means the user's question is not answered yet.
-        unresolved = [t for t in state.get("todos", []) if t.core and t.status == TodoStatus.PARTIAL]
+        unresolved = [t for t in state.get("todos", [])
+                      if t.status == TodoStatus.BLOCKED or (t.core and t.status == TodoStatus.PARTIAL)]
         if state.get("outcome") is None and unresolved:
             for t in unresolved:
                 t.status = TodoStatus.BLOCKED

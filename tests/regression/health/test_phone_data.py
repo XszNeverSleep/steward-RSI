@@ -5,6 +5,7 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 import pytest
+from conftest import ScreeningModel
 from pydantic import ValidationError
 
 from personal_agent.agents.health.context import HealthContext, HealthError
@@ -113,13 +114,15 @@ async def test_successful_refresh_and_registered_function():
     assert not result.data["external_model_sent"]
 
 
-class Planner:
+class Planner(ScreeningModel):
+    """Records the planner prompts it was given; screening calls are answered by the base class."""
+
     def __init__(self, content=None, tool_calls=None):
         self.content = content
         self.tool_calls = tool_calls or []
         self.requests = []
 
-    async def complete(self, request):
+    async def complete_inner(self, request):
         self.requests.append(request)
         return ModelResponse(
             content=self.content,
