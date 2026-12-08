@@ -3,6 +3,15 @@
 
 const LAN_VIEWER = document.body.dataset.viewer === "true";
 const PUBLIC_VIEWER = document.body.dataset.publicViewer === "true";
+const REVIEW_HASH = /^#review\/(r-[0-9a-f]{16})$/;
+const REVIEW_VERDICTS = { pass: "通过", fail: "未通过", inconclusive: "无法判定" };
+const REVIEW_REASONS = {
+  clarification_passed: "追问合理", answer_passed: "回答符合要求",
+  clarification_failed: "追问不符合当前任务", answer_failed: "回答不符合当前任务",
+  bmi_mismatch: "BMI 计算与当时可用的数据不一致", delivery_error: "任务执行出错",
+  unnecessary_clarification: "已知必要信息但仍重复追问",
+  insufficient_evidence: "评测证据不足", judge_unavailable: "裁判不可用", judge_error: "裁判未返回有效结论",
+};
 const LAN_OPERATIONS = LAN_VIEWER && document.body.dataset.lanOperations === "true";
 const LAN_SHARED = LAN_VIEWER || document.body.dataset.lan === "true";
 const state = {
@@ -882,7 +891,41 @@ function openLogin() {
     el("div", { class: "form-actions" }, el("button", { class: "btn", onclick: closeModal }, "取消"), register, login));
 }
 
+// ------------------------------------------------------------------ my review result
+async function renderMyReview() {
+  const match = REVIEW_HASH.exec(location.hash);
+  if (!match || !PUBLIC_VIEWER) return false;
+  const main = $("main");
+  main.replaceChildren(el("div", { class: "empty" }, "正在读取本次任务评测…"));
+  try {
+    const { review } = await api(`/api/account/reviews/${match[1]}`);
+    const lines = [
+      ["评测结论", REVIEW_VERDICTS[review.verdict] || "—"],
+      ["通过类型", review.pass_kind === "clarify" ? "追问" : review.pass_kind === "answer" ? "回答" : "—"],
+      ["判定说明", REVIEW_REASONS[review.reason_code] || "—"],
+      ["对话轮数", `${review.turns ?? 0} 轮`],
+      ["追问通过", `${review.clarify_passes ?? 0} 次`],
+      ["提交时间", review.created_at || "—"],
+    ];
+    main.replaceChildren(el("div", { class: "panel" },
+      el("h3", {}, "当前任务评测结果"),
+      ...lines.map(([label, value]) => el("div", { class: "kv" }, el("span", {}, label), el("span", {}, value))),
+      el("div", { class: "form-actions" },
+        el("button", { class: "btn ghost", onclick: () => location.assign("/") }, "返回控制台"),
+        el("button", { class: "btn", onclick: () => { history.replaceState(null, "", "/testbench/"); location.reload(); } }, "查看评测摘要"))));
+    document.querySelector(".brand-sub").textContent = "公网 · 当前任务评测结果";
+  } catch (e) {
+    main.replaceChildren(el("div", { class: "empty" }, e.message || "无法读取本次评测结果"));
+  }
+  return true;
+}
+
 // ------------------------------------------------------------------ boot
+// A permanent way home: the unified site serves the console at "/" and the projected
+// testbench at "/testbench/". Identity-dependent buttons must not be the only exit.
+if (PUBLIC_VIEWER) {
+  document.querySelector("nav.top-actions").prepend(el("a", { class: "btn ghost", href: "/" }, "控制台"));
+}
 if (LAN_SHARED) {
   const hidden = ["btn-chat", "btn-import", "btn-audit", "btn-compare", "btn-flow", "btn-conv", "btn-admin", "btn-admin-side", "btn-more", "btn-optimizer", "btn-versions", "btn-state"];
   if (LAN_VIEWER && !LAN_OPERATIONS) hidden.push("btn-thinking", "btn-new");
@@ -906,7 +949,9 @@ for (const btn of $("drawer-tabs").querySelectorAll(".tab")) {
 }
 if (LAN_VIEWER) renderLanIdentity();
 else loadStatus();
-loadRuns().then(() => { if (state.runs[0]) selectRun(state.runs[0].run_id); });
+if (PUBLIC_VIEWER && REVIEW_HASH.test(location.hash)) renderMyReview();
+else loadRuns().then(() => { if (state.runs[0]) selectRun(state.runs[0].run_id); });
+if (PUBLIC_VIEWER) addEventListener("hashchange", () => location.reload());
 
 // ------------------------------------------------------------------ overflow menu
 function closeMore() {

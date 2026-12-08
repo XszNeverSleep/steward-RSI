@@ -1,5 +1,7 @@
+import hashlib
 import ipaddress
 import json
+import re
 import ssl
 import struct
 import threading
@@ -81,22 +83,35 @@ def test_account_identity_and_three_contexts(tmp_path, monkeypatch):
     monkeypatch.setattr(ConsoleRuntime, "run_turn", fake_agent)
     handler = account_handler(accounts, store, object(), judge)
     with running(tmp_path, handler) as request:
-        def register(username, reviewer=False):
+        def register(username, reviewer=False, admin=False):
             data = {"username": username, "password": "example-password-for-test", "invite": accounts.create_invite(
-                reviewer=reviewer
+                reviewer=reviewer, admin=admin
             ), "reviewer": True}
             status, headers, _ = request("/api/account/register", data)
             assert status == 200
             assert "Secure; HttpOnly; SameSite=Strict" in headers["Set-Cookie"]
             return headers["Set-Cookie"].split(";", 1)[0]
 
-        assert b"/api/account/login" in request("/")[2]
+        status, headers, login_page = request("/")
+        assert status == 200 and b"/api/account/login" in login_page
+        csp = headers["Content-Security-Policy"]
+        scripts = re.findall(rb"<script>(.*?)</script>", login_page, flags=re.DOTALL)
+        assert len(scripts) == 2
+        for script in scripts:
+            assert f"'sha256-{b64encode(hashlib.sha256(script).digest()).decode()}'" in csp
         assert request("/api/account/me")[0] == 401
         a, b, reviewer = register("account-a"), register("account-b"), register("reviewer", True)
-        assert b'data-account="true"' in request("/", cookie=a)[2]
+        status, headers, console_page = request("/", cookie=a)
+        assert status == 200 and b'data-account="true"' in console_page
+        assert b'id="testbenchBtn"' in console_page and b'location.assign("/testbench/")' in console_page
+        assert b'id="historyBtn"' in console_page and b'id="reviewsBtn"' not in console_page
+        for script in re.findall(rb"<script>(.*?)</script>", console_page, flags=re.DOTALL):
+            assert f"'sha256-{b64encode(hashlib.sha256(script).digest()).decode()}'" in headers["Content-Security-Policy"]
         user_a = accounts.session(a.split("=", 1)[1]).id
         user_b = accounts.session(b.split("=", 1)[1]).id
+        assert request("/api/account/me", cookie=a)[2]["admin"] is False
         assert request("/api/account/me", cookie=a)[2]["reviewer"] is False
+        assert request("/api/account/me", cookie=register("account-admin", admin=True))[2]["admin"] is True
         store.save_profile(user_a, {"height_cm": 175, "weight_kg": 70}, 0, 0)
         store.save_profile(user_b, {"height_cm": 175}, 0, 0)
         EncryptedMemoryStore(store, owner=user_a).remember([MemoryFact(key="monthly_income", value=11111)])
@@ -120,7 +135,13 @@ def test_account_identity_and_three_contexts(tmp_path, monkeypatch):
 
         run(a)
         store.save_profile(user_a, {"height_cm": 175, "weight_kg": 80}, 1, 0)
-        assert request("/api/account/review", {}, a)[2]["pass_kind"] == "answer"
+        first = request("/api/account/review", {}, a)[2]
+        assert first["pass_kind"] == "answer"
+        assert re.fullmatch(r"r-[0-9a-f]{16}", first["id"])
+        detail = request(f"/api/account/reviews/{first['id']}", cookie=a)[2]
+        assert detail["review"]["id"] == first["id"]
+        assert detail["result_url"] == f"/testbench/#review/{first['id']}"
+        assert request(f"/api/account/reviews/{first['id']}", cookie=b)[0] == 404
         assert judged[-1]["bmi_evidence"]["arithmetic"] == "pass"
         assert judged[-1]["turn"]["context"]["profile_fields"] == ["height_cm", "weight_kg"]
         assert request("/api/sessions/current", cookie=b)[2]["messages"] == []
@@ -152,6 +173,51 @@ def test_account_identity_and_three_contexts(tmp_path, monkeypatch):
         assert status == 200
         new_a = headers["Set-Cookie"].split(";", 1)[0]
         assert request("/api/memory", {}, new_a)[2]["view"]["facts"]["monthly_income"]["value"] == 11111
+
+
+def test_recent_conversation_history_is_scoped_and_resumable(tmp_path, monkeypatch):
+    accounts = Accounts(tmp_path / "auth.sqlite3")
+    store = SQLiteHealthStore(tmp_path / "data.sqlite3", b"x" * 32)
+
+    async def fake_agent(self, turn, emit):
+        session = self.session(turn.session_id)
+        session.messages.append({"role": "user", "text": turn.text})
+        session.messages.append({"role": "steward", "text": "已回答"})
+        result = {"status": "success", "text": "已回答"}
+        emit({"type": "result", "payload": result})
+        return result
+
+    monkeypatch.setattr(ConsoleRuntime, "run_turn", fake_agent)
+    with running(tmp_path, account_handler(accounts, store, object(), None)) as request:
+        def register(name):
+            status, headers, _ = request("/api/account/register", {
+                "username": name, "password": "example-password-for-test", "invite": accounts.create_invite()})
+            assert status == 200
+            return headers["Set-Cookie"].split(";", 1)[0]
+
+        def chat(cookie, text):
+            status, _, body = request("/api/chat", {"text": text, "use_saved_context": True, "evaluate": False}, cookie)
+            assert status == 202, body
+            assert b'"type": "done"' in request(f"/api/events/{body['request_id']}", cookie=cookie)[2]
+
+        a, b = register("history-a"), register("history-b")
+        assert request("/api/account/history", cookie=a)[2] == {"items": []}
+        for round_no in range(4):
+            chat(a, f"第 {round_no} 个问题")
+            assert request("/api/reset", {}, a)[0] == 200
+            items = request("/api/account/history", cookie=a)[2]["items"]
+            assert len(items) == min(round_no + 1, 3)
+        assert [item["title"] for item in items] == [f"第 {n} 个问题" for n in (3, 2, 1)]
+        assert all(re.fullmatch(r"h-[0-9a-f]{12}", item["id"]) and item["turns"] == 1 for item in items)
+        assert request("/api/account/history", cookie=b)[2]["items"] == []
+        assert request("/api/account/history/resume", {"id": items[0]["id"]}, b)[0] == 404
+        assert request("/api/account/history/resume", {"id": "h-not-a-real-id"}, a)[0] == 404
+        assert request("/api/account/history/resume", {"id": items[0]["id"]}, a)[0] == 200
+        assert request("/api/sessions/current", cookie=a)[2]["messages"] == [
+            {"role": "user", "text": "第 3 个问题"}, {"role": "steward", "text": "已回答"}]
+        assert len(request("/api/account/history", cookie=a)[2]["items"]) == 2
+        chat(a, "继续追问")
+        assert request("/api/sessions/current", cookie=a)[2]["messages"][-2]["text"] == "继续追问"
 
 
 def red_png() -> bytes:

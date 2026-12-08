@@ -53,6 +53,8 @@ health.clarify仅用于无法确定调用哪个能力或操作范围不明确；
 涉及手机步数/心率/睡眠/体重等实时或近期数据时选择health.query_phone_data，只填必要指标；
 用户说同步/拉取/更新/今天/刚刚，或要求最新数据时设sync_mode=sync_now，让函数直接发起同步并返回结果；
 仅查历史缓存用cache_only；只说'同步手机'而不要求数据可用health.sync_phone_data。
+泛化说'获取/查看我的健康数据'且未点名档案、报告或计算时，也选health.query_phone_data，
+metrics从phone_metrics授权项里挑steps、heartRate、sleepAnalysis等1-3项，不要因范围宽泛就用health.clarify反复追问。
 体脂秤、血压计、手环/手表、健康App等设备屏幕截图或照片(media_kinds为device)，
 选择health.read_device_data并填media_ids，不要自己读数或计算，也不要用health.calculate_body_metrics；
 用户用文字报出设备读数(如'体脂秤显示体脂28%'、'血压计135/88')时，

@@ -31,8 +31,10 @@ def test_public_viewer_requires_existing_login_and_only_shares_aggregate_results
     lan.register("guest", password, lan.create_invite())
     old_invite = lan.rotate_shared_invite(admin=True)
     lan_token = lan.issue_session(admin)
-    public = Accounts(account_path, session_scope=f"public-viewer:{hostname}")
-    handler = viewer_handler([run_id], repo=tmp_path, accounts=public, public=True)
+    public = Accounts(account_path, session_scope="site")
+    mine = {"id": "r-0123456789abcdef", "verdict": "pass", "created_at": "2026-12-08T00:00:00+00:00"}
+    handler = viewer_handler([run_id], repo=tmp_path, accounts=public, public=True,
+                             review_bridge=lambda owner, rid: mine if owner == admin.id and rid == mine["id"] else None)
 
     with PublicViewerTransport(0, handler, hostname=hostname) as server:
         assert server.server_address[0] == "127.0.0.1"
@@ -73,6 +75,7 @@ def test_public_viewer_requires_existing_login_and_only_shares_aggregate_results
             assert request("/api/runs")[0] == 401
             assert request("/api/runs", {})[0] == 401
             assert request("/api/runs", cookie=f"{PUBLIC_COOKIE}={lan_token}")[0] == 401
+            assert request(f"/api/account/reviews/{mine['id']}")[0] == 401
             assert request("/api/runs", host="wrong.example", extra={"X-Forwarded-Host": hostname})[0] == 403
             assert request("/api/account/login", {}, origin="https://wrong.example")[0] == 403
             status, headers, _ = request("/", extra={"X-Forwarded-Proto": "http"})
@@ -89,6 +92,11 @@ def test_public_viewer_requires_existing_login_and_only_shares_aggregate_results
                 assert status == 200 and b"PRIVATE-" not in raw
                 data = json.loads(raw)
                 assert data["summary"]["pass_rate"] == 1 and data["rows"] == []
+                if role == "admin":
+                    assert json.loads(request(f"/api/account/reviews/{mine['id']}", cookie=cookie)[2])["review"] == mine
+                    assert request("/api/account/reviews/r-ffffffffffffffff", cookie=cookie)[0] == 404
+                else:
+                    assert request(f"/api/account/reviews/{mine['id']}", cookie=cookie)[0] == 404
                 for path in (f"/api/runs/{run_id}/cases/H2-01", f"/api/runs/{run_id}/verifier-summary",
                              "/api/state/real", "/api/versions", "/api/chat"):
                     assert request(path, cookie=cookie)[0] == 404

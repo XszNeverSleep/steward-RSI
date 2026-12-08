@@ -250,21 +250,24 @@ def console_handler(runtime_factory=isolated_runtime):
             html = (CONSOLE_STATIC / "index.html").read_text(encoding="utf-8").replace(
                 "一个入口，安排金融与健康", "局域网体验 · 仅用示例数据，输入会发送给模型，请勿填入真实资料"
             )
-            script = html.partition("<script>")[2].partition("</script>")[0]
             body = html.encode()
             self.send_response(HTTPStatus.OK)
             self.send_header("Content-Type", "text/html; charset=utf-8")
             self.send_header("Content-Length", str(len(body)))
-            self.send_header("Content-Security-Policy", console_csp(script))
+            self.send_header("Content-Security-Policy", console_csp(html))
             self.end_headers()
             self.wfile.write(body)
 
     return Console
 
 
-def console_csp(script: str) -> str:
-    digest = b64encode(hashlib.sha256(script.encode()).digest()).decode()
-    return (f"default-src 'none'; script-src 'sha256-{digest}'; style-src 'unsafe-inline'; "
+def console_csp(page: str) -> str:
+    """Hash every inline script in the page (the theme bootstrap and the app script)."""
+    hashes = " ".join(
+        f"'sha256-{b64encode(hashlib.sha256(script.encode()).digest()).decode()}'"
+        for script in re.findall(r"<script>(.*?)</script>", page, flags=re.DOTALL)
+    )
+    return (f"default-src 'none'; script-src {hashes}; style-src 'unsafe-inline'; "
             "connect-src 'self'; img-src 'self' data:; base-uri 'none'; form-action 'self'; frame-ancestors 'none'")
 
 
@@ -296,7 +299,9 @@ def serve(address: ipaddress.IPv4Address, network, bench_port: int, console_port
         raise ValueError("本机未设置评测与体验所需的模型密钥")
     root = REPO_ROOT / "artifacts" / "lan"
     root.mkdir(mode=0o700, parents=True, exist_ok=True)
-    os.environ["PA_MARKET_CACHE_DIR"] = str(root / "market_cache")
+    # The demo data dir has no quote cache of its own; keep F7's live fallback pointed at the
+    # shared public cache so an unreachable AKShare still resolves every instrument.
+    os.environ["PA_MARKET_CACHE_DIR"] = str(REPO_ROOT / "artifacts" / "market_cache")
     manager = RunManager(REPO_ROOT, runs_root=root / "runs", steward_factory=lambda config: steward_adapter(
         thinking_enabled=config.thinking_enabled, media_mode=config.media_mode,
         dataset=config.dataset,

@@ -354,3 +354,35 @@ def test_console_memory_view_is_allowed_while_a_turn_is_busy(tmp_path):
     finally:
         server.shutdown()
         server.server_close()
+
+
+async def test_isolated_console_injects_market_tools(tmp_path, monkeypatch):
+    import personal_agent.cli.console.session as session_module
+    from personal_agent.agents.financial.tools.market import TOOLS
+    from personal_agent.cli.console.session import Turn
+
+    monkeypatch.setattr(session_module, "TRACE_DIR", tmp_path / "traces")
+    captured = []
+    build = session_module.build_context
+
+    def record(request, **kwargs):
+        captured.append(kwargs["tools"])
+        return build(request, **kwargs)
+
+    monkeypatch.setattr(session_module, "build_context", record)
+
+    class Steward:
+        agent_id = "steward"
+
+        def capabilities(self):
+            return []
+
+        async def run(self, ctx):
+            return AgentResult(status=AgentStatus.SUCCESS, summary="ok", trace_id=ctx.request.trace_id)
+
+    registry = AgentRegistry()
+    registry.register(Steward())
+    runtime = ConsoleRuntime(models=object(), registry=registry, persist_traces=False)
+    await runtime.run_turn(Turn("account", text="最近半年全球主要指数涨幅排序"), lambda _: None)
+    assert len(captured) == 1
+    assert set(TOOLS).issubset(captured[0].tools)

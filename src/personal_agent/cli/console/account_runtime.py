@@ -4,8 +4,11 @@ from __future__ import annotations
 
 import asyncio
 import json
+import re
 import threading
+import uuid
 from copy import deepcopy
+from datetime import UTC, datetime
 from time import monotonic
 
 from personal_agent.agents.health.storage import SQLiteHealthStore
@@ -20,6 +23,8 @@ from personal_agent.verification.account_episode import grade_turn
 TASK_TTL = 30 * 60
 MAX_TASK_TURNS = 6
 PROFILE_FIELDS = {"height_cm", "weight_kg", "age", "sex", "goal", "activity", "pregnant"}
+HISTORY_LIMIT = 3
+HISTORY_ID = re.compile(r"h-[0-9a-f]{12}")
 
 
 class AccountMemory(EncryptedMemoryStore):
@@ -153,6 +158,46 @@ class AccountChat:
         self.last_seen = monotonic()
         self.turns = 0
         self.reviewing = False
+        self.history: list[dict] = []
+
+    def archive(self) -> None:
+        """Snapshot the live chat before it is replaced; only the last three are kept."""
+        if self.app is None:
+            return
+        session = self.app.runtime.session("account")
+        if not session.messages:
+            return
+        user_messages = [m for m in session.messages if m.get("role") != "steward"]
+        title = next((str(m.get("text") or "") for m in user_messages if m.get("text")), "")
+        self.history.append({
+            "id": "h-" + uuid.uuid4().hex[:12],
+            "at": datetime.now(UTC).isoformat(timespec="seconds"),
+            "title": title[:40] or "未命名对话",
+            "turns": len(user_messages),
+            "state": deepcopy(session.state),
+            "messages": deepcopy(session.messages),
+            "unit_id": session.unit_id,
+        })
+        del self.history[:-HISTORY_LIMIT]
+
+    def resume(self, history_id: str) -> bool:
+        """Put a recent conversation back into the live session; archive the current one."""
+        item = next((deepcopy(entry) for entry in self.history if entry["id"] == history_id), None)
+        if item is None:
+            return False
+        self.archive()
+        self.history = [entry for entry in self.history if entry["id"] != history_id]
+        if self.app is None:
+            self.app = ConsoleApp(AccountRuntime(owner=self.owner, models=self.models, database=self.store,
+                                                 use_saved=True, transcript=self.transcript, label=self.label))
+        runtime = self.app.runtime
+        session = runtime.session("account")
+        session.state = deepcopy(item["state"])
+        session.messages = deepcopy(item["messages"])
+        session.unit_id = item["unit_id"]
+        runtime.discard()
+        runtime.pending_ask = None
+        return True
 
     @property
     def busy(self):

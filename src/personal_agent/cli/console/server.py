@@ -12,6 +12,7 @@ import base64
 import binascii
 import ipaddress
 import json
+import os
 import queue
 import threading
 import time
@@ -26,7 +27,7 @@ from urllib.parse import urlparse
 from personal_agent.agents.health.context import HealthError
 from personal_agent.cli.console.session import ConsoleRuntime, Turn
 from personal_agent.cli.conversation_log import ConversationLog
-from personal_agent.cli.wiring import ensure_api_key, load_local_env
+from personal_agent.cli.wiring import DEFAULT_OWNER, ensure_api_key, load_local_env
 from personal_agent.runtime.media.store import IMAGE_MIME_TYPES
 from personal_agent.runtime.storage.encrypted import EncryptedJsonStore, StoreError
 
@@ -52,6 +53,42 @@ PROFILE_LABELS = {
 }
 GOAL_LABELS = {"fat_loss": "减脂", "muscle_gain": "增肌", "maintain": "维持"}
 SEX_LABELS = {"male": "男", "female": "女"}
+DAILY_METRIC_LABELS = {
+    "steps": "步数", "heartRate": "心率", "restingHeartRate": "静息心率",
+    "heartRateVariability": "HRV", "respiratoryRate": "呼吸频率",
+    "sleepAnalysis": "睡眠分期", "activeEnergyBurned": "活动能量",
+    "weight": "体重", "height": "身高", "exerciseTime": "锻炼时长",
+}
+DAILY_UNIT_LABELS = {"kcal": "kcal", "bpm": "bpm", "min": "分钟", "ms": "ms", "kg": "kg", "cm": "cm"}
+MAX_DAILY_ROWS = 7
+
+
+def _daily_value(record: dict[str, Any]) -> str:
+    parts = []
+    for name in sorted(record.get("metrics") or {}):
+        item = record["metrics"][name]
+        if not isinstance(item, dict):
+            continue
+        label = DAILY_METRIC_LABELS.get(name, name)
+        count = item.get("count", 0)
+        if item.get("categories"):
+            parts.append(f"{label} {count} 条")
+        elif item.get("raw_sample_sum") is not None:
+            unit = DAILY_UNIT_LABELS.get(item.get("unit"), "")
+            parts.append(f"{label} {_display_number(item['raw_sample_sum'])}{unit}".strip())
+        elif item.get("average") is not None:
+            unit = DAILY_UNIT_LABELS.get(item.get("unit"), "")
+            parts.append(f"{label} 均 {_display_number(item['average'])}{unit}".strip())
+        elif count:
+            parts.append(f"{label} {count} 条")
+    return " · ".join(parts) or "已归档"
+
+
+def _display_number(value: Any) -> str:
+    try:
+        return f"{float(value):g} "
+    except (TypeError, ValueError):
+        return ""
 
 
 def health_section(store: Any, owner: str, *, include_values: bool = True) -> dict[str, Any] | None:
@@ -75,6 +112,16 @@ def health_section(store: Any, owner: str, *, include_values: bool = True) -> di
     observations = profile.get("observations") or []
     if observations:
         fields.append({"key": "observations", "label": "指标记录", "value": f"{len(observations)} 条"})
+    daily = profile.get("daily_records") or {}
+    if isinstance(daily, dict):
+        for day in sorted(daily, reverse=True)[:MAX_DAILY_ROWS]:
+            record = daily[day]
+            if not isinstance(record, dict):
+                continue
+            entry = {"key": f"daily.{day}", "label": f"健康数据 · {day}"}
+            if include_values:
+                entry["value"] = _daily_value(record)
+            fields.append(entry)
     return {"storage": storage, "version": version, "has_profile": bool(profile), "fields": fields}
 
 
@@ -386,7 +433,11 @@ def main(argv: list[str] | None = None) -> int:
         print("警告：没有找到 TOKENLINK_API_KEY（.env 或环境变量），模型调用会失败。")
 
     try:
-        runtime = ConsoleRuntime(record_models=not args.no_model_log, transcript=open_transcript())
+        # Match the health CLI / MCP cache principal so the console can decrypt the same samples.
+        owner = os.environ.get("HEALTH_USER_ID") or DEFAULT_OWNER
+        runtime = ConsoleRuntime(
+            owner=owner, record_models=not args.no_model_log, transcript=open_transcript()
+        )
     except HealthError as exc:
         print(f"记忆/健康存储配置错误：{exc}")
         return 1

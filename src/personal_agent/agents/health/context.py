@@ -253,6 +253,7 @@ class HealthContext:
     health_data: "HealthDataProvider | None" = None
     phone_metrics: frozenset[str] = frozenset()
     allow_phone_sync: bool = False
+    auto_archive_daily: bool = False  # explicit local consent to archive queried days into the profile
     allow_phone_values_to_model: bool = False
     model_phone_metrics: frozenset[str] = frozenset()
     phone_values_reply_completed: bool = False

@@ -10,6 +10,7 @@ string. Placeholders are `{{name}}`; rendering fails on missing or unexpected va
 | `plan.md` | free-text planner system prompt | `catalog` (tool JSON schemas) |
 | `plan_push.md` | planner add-on when phone delivery is push | — |
 | `plan_cache_only.md` | planner add-on for the testbench read-only cache chat | — |
+| `plan_no_phone.md` | planner add-on when no phone cache provider is wired | — |
 | `plan_phone_values.md` | planner add-on when phone values are authorized | `metrics` |
 | `plan_synthetic.md` | planner add-on for demo (synthetic) identities | — |
 | `plan_history.md` | planner add-on when conversation history is present | — |

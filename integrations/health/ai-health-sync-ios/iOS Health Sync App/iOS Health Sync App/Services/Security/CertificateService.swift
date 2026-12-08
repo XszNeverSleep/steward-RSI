@@ -98,6 +98,12 @@ struct CertificateService {
         guard keyStatus == errSecSuccess, let keyItem else {
             throw CertificateError.notFound
         }
+        // CFTypeRef casts always "succeed" at compile time, so check the real type before the cast.
+        // A stale/corrupt Keychain item must not crash startup; let the caller rebuild the identity.
+        guard CFGetTypeID(keyItem) == SecKeyGetTypeID() else {
+            AppLoggers.security.error("Stored TLS private key has an unexpected type; rebuilding identity.")
+            throw CertificateError.notFound
+        }
         let privateKey = keyItem as! SecKey
 
         // Create identity by combining certificate and private key
@@ -136,9 +142,19 @@ struct CertificateService {
 
         var item: CFTypeRef?
         let status = SecItemCopyMatching(query as CFDictionary, &item)
-        if status == errSecSuccess, let item {
-            // CFTypeRef is opaque, directly cast to SecKey (type verified by query attributes)
-            return (item as! SecKey)
+        if status == errSecSuccess {
+            if let item, CFGetTypeID(item) == SecKeyGetTypeID() {
+                return item as! SecKey
+            }
+            // CFTypeRef is opaque; verify the type before casting, and remove a stale item
+            // so SecKeyCreateRandomKey cannot fail with errSecDuplicateItem.
+            AppLoggers.security.error("Stored TLS private key has an unexpected type; replacing it.")
+            let deleteQuery: [String: Any] = [
+                kSecClass as String: kSecClassKey,
+                kSecAttrKeyType as String: kSecAttrKeyTypeECSECPrimeRandom,
+                kSecAttrApplicationTag as String: tagData
+            ]
+            SecItemDelete(deleteQuery as CFDictionary)
         }
 
         let baseAttributes: [String: Any] = [

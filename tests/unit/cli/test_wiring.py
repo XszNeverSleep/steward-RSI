@@ -95,6 +95,39 @@ def test_load_local_env_sets_missing_values_only(monkeypatch, tmp_path):
     assert "UNRELATED" not in os.environ
 
 
+def _phone_env(monkeypatch, tmp_path):
+    script = tmp_path / "healthsync_server.py"
+    script.write_text("# local MCP stub\n", encoding="utf-8")
+    monkeypatch.setenv("HEALTHSYNC_MCP_SCRIPT", str(script))
+    monkeypatch.setenv("HEALTHSYNC_OWNER_ID", "finhe-local")
+    monkeypatch.setenv("HEALTHSYNC_CACHE_CONSENT", "yes")
+    monkeypatch.setenv("HEALTHSYNC_ALLOWED_TYPES", "steps,heartRate")
+    monkeypatch.setenv("HEALTHSYNC_DELIVERY_MODE", "pull")
+    monkeypatch.setenv("HEALTHSYNC_ALLOW_PHONE_SYNC", "yes")
+
+
+def test_phone_provider_is_bound_to_the_configured_cache_owner(monkeypatch, tmp_path):
+    _phone_env(monkeypatch, tmp_path)
+    provider = wiring.build_phone_provider("finhe-local")
+    assert provider is not None and provider.owner == "finhe-local"
+    assert provider.allowed_metrics == frozenset({"steps", "heartRate"})
+    assert wiring.build_phone_provider("another-account") is None
+    monkeypatch.setenv("HEALTHSYNC_CACHE_CONSENT", "no")
+    assert wiring.build_phone_provider("finhe-local") is None
+
+
+def test_console_registry_gets_phone_cache_but_other_owners_do_not(monkeypatch, tmp_path):
+    _phone_env(monkeypatch, tmp_path)
+    monkeypatch.delenv("HEALTH_DATA_DIR", raising=False)
+    monkeypatch.delenv("HEALTH_ENCRYPTION_KEY", raising=False)
+    health = wiring.build_agent_registry(owner="finhe-local").get("health")
+    assert health.health_data is not None
+    assert health.phone_metrics == frozenset({"steps", "heartRate"})
+    assert health.allow_phone_sync is True
+    other = wiring.build_agent_registry(owner="account-42").get("health")
+    assert other.health_data is None and other.phone_metrics == frozenset()
+
+
 def _b64(raw: bytes) -> str:
     import base64
 

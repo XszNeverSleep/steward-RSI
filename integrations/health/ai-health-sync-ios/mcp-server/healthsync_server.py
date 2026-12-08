@@ -99,6 +99,49 @@ def tool_list_available_data(args):
                     "note": "读取的是上次成功同步的本地缓存，不是实时读数。无数据时请先配对并调用 sync_from_iphone。"})
 
 
+def daily_summaries(objects):
+    """Per-day aggregates keyed by the cache's Mac calendar day, not sample startDate.
+
+    Sample startDate can fall on the previous day in UTC (e.g. a 2026-12-08 steps file
+    whose first sample starts 2026-12-07), so the file's `day` is the authoritative key.
+    Sleep categories are counted, never summed into hours.
+    """
+    grouped = {}
+    for obj in objects:
+        day = obj.get("day")
+        if not isinstance(day, str):
+            continue
+        metric = obj.get("type")
+        entry = grouped.setdefault(day, {"count": 0, "unit": "", "numeric": [], "categories": {},
+                                         "additive": metric in ADDITIVE_TYPES})
+        for sample in obj["samples"]:
+            if not isinstance(sample, dict):
+                continue
+            entry["count"] += 1
+            unit = sample.get("unit")
+            if isinstance(unit, str) and unit and not entry["unit"]:
+                entry["unit"] = unit
+            value = sample.get("value")
+            if metric in SLEEP_TYPES:
+                key = str(value) if value is not None else "unknown"
+                entry["categories"][key] = entry["categories"].get(key, 0) + 1
+            elif isinstance(value, (int, float)) and not isinstance(value, bool) and math.isfinite(value):
+                entry["numeric"].append(float(value))
+    out = {}
+    for day, entry in grouped.items():
+        nums = entry["numeric"]
+        item = {"count": entry["count"], "unit": entry["unit"]}
+        if entry["categories"]:
+            item["categories"] = entry["categories"]
+        if nums:
+            item.update(average=round(sum(nums) / len(nums), 4),
+                        minimum=round(min(nums), 4), maximum=round(max(nums), 4))
+            if entry["additive"]:
+                item["raw_sample_sum"] = round(sum(nums), 4)
+        out[day] = item
+    return out
+
+
 def tool_get_health_data(args):
     limit = args.get("limit", 200)
     if not isinstance(limit, int) or isinstance(limit, bool) or not 1 <= limit <= 2000:
@@ -118,6 +161,7 @@ def tool_get_health_data(args):
                     "lastSuccessfulSync": min(exports) if exports else None,
                     "coverage": sorted(coverage), "rangeComplete": bool(metric) and len(coverage) == expected_days,
                     "truncated": len(samples) > limit,
+                    "byDay": daily_summaries(objects),
                     "note": "快照按Mac自然日，分页可能受新增样本影响；没有样本不代表没有健康数据或权限已获准。"})
 
 

@@ -2,6 +2,9 @@
 
 from __future__ import annotations
 
+import hashlib
+import re
+import secrets
 from collections import Counter
 from datetime import UTC, datetime, timedelta
 
@@ -20,9 +23,20 @@ class AccountReviews:
         self.store = store
 
     @staticmethod
+    def _with_id(entry: dict) -> dict:
+        if isinstance(entry, dict) and isinstance(entry.get("id"), str) and re.fullmatch(r"r-[0-9a-f]{16}", entry["id"]):
+            return entry
+        stamp = entry.get("created_at", "") if isinstance(entry, dict) else ""
+        seed = f"{stamp}|{entry.get('verdict', '')}|{entry.get('reason_code', '')}|{entry.get('turns', '')}"
+        return dict(entry, id="r-" + hashlib.sha256(seed.encode()).hexdigest()[:16])
+
+    @staticmethod
     def _recent(raw: dict | None) -> list[dict]:
         cutoff = (datetime.now(UTC) - timedelta(days=30)).isoformat()
-        return [entry for entry in (raw or {}).get("reviews", []) if entry["created_at"] >= cutoff]
+        rows = (raw or {}).get("reviews", [])
+        return [AccountReviews._with_id(entry) for entry in rows
+                if isinstance(entry, dict) and isinstance(entry.get("created_at"), str)
+                and entry["created_at"] >= cutoff]
 
     def add(self, owner: str, report: dict) -> dict:
         verdict, kind, reason, turns = (report.get(k) for k in ("verdict", "pass_kind", "reason_code", "turns"))
@@ -36,11 +50,15 @@ class AccountReviews:
         clarify_passes = report.get("clarify_passes")
         if state not in {"awaiting_input", "answered", "ended"} or type(clarify_passes) is not int or not 0 <= clarify_passes <= turns:
             raise ValueError("无效的任务进度")
-        entry = {"verdict": verdict, "pass_kind": kind, "reason_code": reason, "turns": turns,
-                 "task_state": state, "clarify_passes": clarify_passes,
-                 "created_at": datetime.now(UTC).isoformat()}
+        entry = {"id": "r-" + secrets.token_hex(8), "verdict": verdict, "pass_kind": kind,
+                 "reason_code": reason, "turns": turns, "task_state": state,
+                 "clarify_passes": clarify_passes, "created_at": datetime.now(UTC).isoformat()}
         self.store.mutate(owner, KIND, lambda raw: {"reviews": [entry, *self._recent(raw)][:50]})
         return entry
+
+    def get(self, owner: str, review_id: str) -> dict | None:
+        raw, _ = self.store.read(owner, KIND)
+        return next((entry for entry in self._recent(raw) if entry["id"] == review_id), None)
 
     def list(self, owner: str) -> list[dict]:
         raw, _ = self.store.read(owner, KIND)

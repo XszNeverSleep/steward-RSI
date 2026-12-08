@@ -156,6 +156,8 @@ class SessionState(BaseModel):
     last_domain: str | None = None
     # Answers submitted so far per sub-agent task; promoted once the task succeeds.
     collected_answers: dict[str, dict[str, Any]] = Field(default_factory=dict)
+    # Consecutive health free-form re-asks (no resume token). Reset when the user starts a new task.
+    freeform_asks: int = 0
 
     def remember(self, role: str, text: str, domain: str | None = None) -> None:
         self.messages.append({"role": role, "domain": domain, "text": text})

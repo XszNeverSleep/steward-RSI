@@ -46,6 +46,27 @@ class Indicator(HealthModel):
 Activity = Literal["sedentary", "light", "moderate", "active", "very_active"]
 
 
+class DailyMetricSummary(HealthModel):
+    """One metric on one Mac calendar day, derived from the encrypted phone cache."""
+
+    count: int = Field(default=0, ge=0)
+    unit: str = Field(default="", max_length=40)
+    raw_sample_sum: float | None = None  # additive metrics only; sources may overlap
+    average: float | None = None
+    minimum: float | None = None
+    maximum: float | None = None
+    categories: dict[str, int] = Field(default_factory=dict)  # sleep categories are not hours
+
+
+class DailyHealthRecord(HealthModel):
+    day: str = Field(pattern=r"^\d{4}-\d{2}-\d{2}$")
+    source: str = Field(default="paired_iphone_healthkit_cache", max_length=100)
+    archived_at: str = Field(default="", max_length=40)
+    stale: bool = False
+    complete: bool = False
+    metrics: dict[str, DailyMetricSummary] = Field(default_factory=dict)
+
+
 class ProfilePatch(HealthModel):
     sex: Literal["male", "female"] | None = None
     age: int | None = Field(default=None, ge=0, le=120)
@@ -59,6 +80,8 @@ class ProfilePatch(HealthModel):
     medications: list[str] | None = Field(default=None, max_length=50)
     exercise_limits: list[str] | None = Field(default=None, max_length=50)
     observations: list[Indicator] | None = Field(default=None, max_length=200)
+    # Local-only daily archive of the phone cache; never sent to the model.
+    daily_records: dict[str, DailyHealthRecord] | None = None
 
 
 class ProfileRequest(HealthModel):
@@ -295,6 +318,7 @@ class HealthAction(HealthModel):
     tool: Literal[
         "health.clarify",
         "health.out_of_scope",
+        "health.phone_data_unavailable",
         "health.manage_profile",
         "health.calculate_body_metrics",
         "health.read_device_data",

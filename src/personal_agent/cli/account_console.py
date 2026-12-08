@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import os
+import re
 
 from dotenv import dotenv_values
 
@@ -13,12 +14,47 @@ from personal_agent.cli.accounts import Accounts
 from personal_agent.cli.console.account_server import account_handler
 from personal_agent.cli.console.server import open_transcript
 from personal_agent.cli.lan_security import LanTransport, lan_binding, tls_context
-from personal_agent.cli.wiring import REPO_ROOT, build_models, ensure_api_key
+from personal_agent.cli.wiring import (
+    DEFAULT_OWNER,
+    REPO_ROOT,
+    build_health_store,
+    build_models,
+    ensure_api_key,
+    load_local_env,
+)
 from personal_agent.runtime.models.client import Message, ModelRequest
 from personal_agent.runtime.storage.encrypted import StoreError, decode_key
 
 ROOT = REPO_ROOT / "artifacts" / "personal-console"
 KEY_ENV = "STEWARD_ACCOUNT_ENCRYPTION_KEY"
+BRIDGE_ENV = "STEWARD_LOCAL_BRIDGE_ACCOUNT_IDS"
+ACCOUNT_ID = re.compile(r"[0-9a-f]{32}")
+
+
+def local_bridge():
+    """Optional, explicit per-account bridge to this machine's encrypted health data.
+
+    Only exact account ids listed in .env.personal-console (0600) share the local
+    owner/profile/phone cache. Every other account keeps its isolated runtime.
+    """
+    raw = os.getenv(BRIDGE_ENV)
+    if raw is None:
+        env_file = REPO_ROOT / ".env.personal-console"
+        if env_file.is_symlink() or (env_file.exists() and env_file.stat().st_mode & 0o077):
+            raise ValueError("个人控制台的环境文件不能是链接，且须只允许文件所有者访问")
+        if env_file.is_file():
+            raw = dotenv_values(env_file, interpolate=False).get(BRIDGE_ENV)
+    ids = frozenset(
+        item.strip() for item in (raw or "").replace(";", ",").split(",")
+        if ACCOUNT_ID.fullmatch(item.strip())
+    )
+    if not ids:
+        return None
+    load_local_env()
+    owner = os.environ.get("HEALTH_USER_ID") or DEFAULT_OWNER
+    if os.environ.get("HEALTHSYNC_OWNER_ID", "") != owner:
+        raise ValueError("本机健康数据主体与 HEALTH_USER_ID 不一致，拒绝桥接")
+    return {"accounts": ids, "owner": owner, "store": build_health_store()}
 
 
 def judge_for(models):
@@ -101,14 +137,18 @@ def main(argv: list[str] | None = None) -> int:
         if not ensure_api_key():
             raise ValueError("请先配置模型密钥")
         store = SQLiteHealthStore(ROOT / "data.sqlite3", key)
-        accounts = Accounts(ROOT / "accounts.sqlite3")
+        accounts = Accounts(ROOT / "accounts.sqlite3", session_scope="site")
         models = build_models()
-        handler = account_handler(accounts, store, models, judge_for(models), transcript=open_transcript())
+        bridge = local_bridge()
+        handler = account_handler(accounts, store, models, judge_for(models),
+                                  transcript=open_transcript(), bridge=bridge)
         cert_path = ROOT / "certificate.pem"
         context, fingerprint = tls_context(address, cert_path)
         with LanTransport(address, args.port, handler, network=network, context=context) as server:
             print(f"Steward 个人账号控制台：https://{server.authority}/", flush=True)
             print(f"公开证书：{cert_path}\nSHA-256：{fingerprint}", flush=True)
+            if bridge:
+                print(f"本机健康数据桥接：{len(bridge['accounts'])} 个账号，主体 {bridge['owner']}", flush=True)
             try:
                 server.serve_forever()
             except KeyboardInterrupt:

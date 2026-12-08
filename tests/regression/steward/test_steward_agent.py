@@ -526,6 +526,45 @@ async def test_health_freeform_ask_starts_a_new_task(tmp_path):
     assert resumed.task_id != health.requests[0].task_id
 
 
+async def test_health_freeform_reask_stops_after_two_rounds(tmp_path):
+    def freeform():
+        return product(
+            "need_info", "还无法确定要调用的能力", "L1",
+            clarification={
+                "question": "请确认要获取哪类健康数据", "missing_fields": [],
+                "options": [], "resume_token": "",
+            },
+            data={"questions": ["请确认获取哪类健康数据"]},
+            agent_status=AgentStatus.NEEDS_INPUT,
+        )
+
+    model = FakeModel(routes=[plan(step("s1", "health", "获取我的健康数据"))])
+    health = FakeAgent("health", [freeform(), freeform()])
+    _, steward = build(tmp_path, model, health=health)
+    first = await turn(steward, make_ctx("获取我的健康数据", model))
+    assert first.structured_output["ask"] is not None
+    assert first.structured_output["session"]["freeform_asks"] == 1
+
+    second = await turn(
+        steward,
+        make_ctx(
+            "", model,
+            constraints={"steward_session": first.structured_output["session"]},
+            answers={"ask_id": first.structured_output["ask"]["ask_id"], "answers": {"h1": "手机步数"}},
+        ),
+    )
+    assert second.structured_output["status"] == "fail"
+    assert second.structured_output["ask"] is None
+    assert "不再继续向你补问信息" in second.structured_output["explanation"]
+    assert second.structured_output["session"]["freeform_asks"] == 0
+
+    # A genuinely new user task starts with a fresh re-ask budget.
+    health.responses.append(product(explanation="BMI 正常。"))
+    model.routes.append(plan(step("s2", "health", "算 BMI")))
+    third = await turn(steward, make_ctx("算 BMI", model))
+    assert third.structured_output["session"]["freeform_asks"] == 0
+
+
 async def test_l3_result_goes_first_and_has_no_form(tmp_path):
     model = FakeModel(routes=[plan(step("s1", "financial", "看看转账"), step("s2", "health", "算 BMI"))])
     danger = product("safety_confirm", "请立即拨打 120。", "L3", agent_status=AgentStatus.NEEDS_INPUT)

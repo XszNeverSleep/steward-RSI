@@ -59,6 +59,8 @@ SESSION_KEY = "steward_session"
 OWNER_KEY = "owner"
 CHILD_BUDGET = Budget(max_steps=12, timeout_s=240)
 MAX_REDO = 2
+# A health free-form re-ask has no resume token and restarts the task, so it must not loop.
+MAX_HEALTH_FREEFORM_ASKS = 2
 PROMPT_DIR = Path(__file__).parent / "prompts"
 # Route/coordinate are short structured decisions; reasoning only adds seconds of latency.
 NO_REASONING = {"reasoning_effort": "none"}
@@ -191,6 +193,7 @@ class StewardAgent:
         session.pending = []  # a new task drops previously pending questions
         session.pending_plan = None
         session.collected_answers.clear()
+        session.freeform_asks = 0
         facts, rejected = adapters.mentioned_facts(decision, _goal_text(ctx.request))
         stored = self._remember(ctx, store, facts)
         if rejected:
@@ -362,6 +365,9 @@ class StewardAgent:
             return self._safety_result(ctx, session, outcomes, store, stored, used)
 
         if pendings:
+            guard = self._freeform_loop_guard(session, pendings, outcomes, doc, stored, used)
+            if guard is not None:
+                return self._result(ctx, session, guard, usage, {"view": store.view()})
             ask = _merge_asks(payloads)
             if len(payloads) > 1:
                 for pending in pendings:
@@ -559,6 +565,39 @@ class StewardAgent:
             steps=[self._step_summary(o) for o in outcomes],
             ask=ask,
             memory=memory or {},
+            session=session.model_dump(mode="json"),
+        )
+
+    def _freeform_loop_guard(
+        self, session: SessionState, pendings: list[PendingAsk], outcomes: list[StepOutcome],
+        doc: MemoryDoc, stored: list[MemoryFact], used: dict[str, MemoryFact],
+    ) -> StewardOutput | None:
+        """Stop re-asking when health keeps answering with a token-less free-form question."""
+        repeating = any(p.agent_id == adapters.HEALTH and p.kind == "freeform" for p in pendings)
+        if not repeating:
+            session.freeform_asks = 0
+            return None
+        session.freeform_asks += 1
+        if session.freeform_asks < MAX_HEALTH_FREEFORM_ASKS:
+            return None
+        session.freeform_asks = 0
+        session.pending = []
+        sections = [self._section(o) for o in outcomes if o.text]
+        body = "\n\n".join(s["text"] for s in sections)
+        note = (
+            "这个请求连续两轮都没能确定要执行的能力，不再继续向你补问信息。"
+            "常见原因是手机健康数据链路未接通或本机缓存过期，而不是缺少你的补充信息："
+            "请检查 Mac 侧 HEALTHSYNC_MCP_SCRIPT、缓存授权与手机 App 前台共享状态，"
+            "或用健康 CLI 的 --tool health.query_phone_data 直接查询本机加密缓存。"
+        )
+        return StewardOutput(
+            status="fail",
+            safety_level=_max_safety([o.safety_level for o in outcomes]),
+            sub_function="+".join(o.step.domain for o in outcomes) or "none",
+            explanation="\n\n".join(x for x in (body, note) if x),
+            sections=sections,
+            steps=[self._step_summary(o) for o in outcomes],
+            memory=_memory_view(stored, used, doc),
             session=session.model_dump(mode="json"),
         )
 

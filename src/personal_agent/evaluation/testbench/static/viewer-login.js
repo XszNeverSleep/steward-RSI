@@ -27,3 +27,13 @@ form.addEventListener("submit", async (event) => {
   }
 });
 submit.disabled = false;
+
+// On the unified site the console lives at "/" and this projected page at "/testbench/".
+// Keep a way home even before the identity-dependent buttons are rendered.
+if (location.pathname.startsWith("/testbench")) {
+  const home = document.createElement("a");
+  home.href = "/";
+  home.className = "btn ghost";
+  home.textContent = "返回控制台";
+  document.querySelector(".viewer-login-card").append(home);
+}

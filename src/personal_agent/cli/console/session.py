@@ -155,7 +155,9 @@ class ConsoleRuntime:
         bind_media = getattr(self.models, "with_media", None)
         base = bind_media(media) if parts and callable(bind_media) else self.models
         models = base
-        tools = RetryingToolExecutor(tools=None if self.persist_traces else {})
+        # Experience/account modes only disable trace and model-log persistence. Tools must stay
+        # wired here too: an empty tool table makes F7 report every instrument as "no data".
+        tools = RetryingToolExecutor()
         recorder = None
         if self.record_models:
             recorder = JsonlCallRecorder(calls_path, trace_id=trace_id, tracer=tracer)

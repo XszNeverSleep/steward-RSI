@@ -14,6 +14,7 @@ from personal_agent.agents.health.context import HealthError
 from personal_agent.agents.steward.memory import EncryptedMemoryStore
 from personal_agent.cli.account_reviews import AccountReviews
 from personal_agent.cli.console.account_runtime import (
+    HISTORY_ID,
     AccountChat,
     review_evidence,
     validate_answers,
@@ -23,7 +24,7 @@ from personal_agent.cli.console.session import Turn
 from personal_agent.cli.lan_security import LanRequestPolicy
 from personal_agent.runtime.storage.encrypted import StoreError
 
-COOKIE = "__Host-steward_account"
+COOKIE = "__Host-steward_site"
 COOKIE_AGE = 12 * 60 * 60
 RAM_TTL = 60 * 60
 MAX_CHATS = 24
@@ -48,9 +49,12 @@ class RequestLimits:
             return True
 
 
-def account_handler(accounts, store, models, judge, transcript=None):
+def account_handler(accounts, store, models, judge, transcript=None, bridge=None):
     chats: dict[str, AccountChat] = {}
     lock = threading.Lock()
+
+    def bridged(account_id):
+        return bridge if bridge is not None and account_id in bridge["accounts"] else None
     quota = RequestLimits()
     model_slots = threading.BoundedSemaphore(3)
     uploads = threading.BoundedSemaphore(3)
@@ -93,8 +97,13 @@ def account_handler(accounts, store, models, judge, transcript=None):
                             chat.lock.release()
                 chat = chats.get(self.token)
                 if chat is None and create and len(chats) < MAX_CHATS:
-                    chat = chats[self.token] = AccountChat(self.account.id, models, store, transcript=transcript,
-                                                           label=self.account.username)
+                    target = bridged(self.account.id)
+                    chat = chats[self.token] = AccountChat(
+                        target["owner"] if target else self.account.id,
+                        models,
+                        target["store"] if target else store,
+                        transcript=transcript, label=self.account.username,
+                    )
                 if chat is not None:
                     chat.last_seen = now
                 return chat
@@ -103,13 +112,15 @@ def account_handler(accounts, store, models, judge, transcript=None):
             html = (STATIC_DIR / name).read_text(encoding="utf-8")
             if name == "index.html":
                 html = html.replace("<body>", '<body data-account="true">', 1)
-            source = html.partition("<script>")[2].partition("</script>")[0]
-            digest = b64encode(hashlib.sha256(source.encode()).digest()).decode()
+            hashes = " ".join(
+                f"'sha256-{b64encode(hashlib.sha256(script.encode()).digest()).decode()}'"
+                for script in re.findall(r"<script>(.*?)</script>", html, flags=re.DOTALL)
+            )
             body = html.encode()
             self.send_response(HTTP.OK)
             self.send_header("Content-Type", "text/html; charset=utf-8")
             self.send_header("Content-Length", str(len(body)))
-            self.send_header("Content-Security-Policy", f"default-src 'none'; script-src 'sha256-{digest}'; "
+            self.send_header("Content-Security-Policy", f"default-src 'none'; script-src {hashes}; "
                              "style-src 'unsafe-inline'; connect-src 'self'; img-src 'self' data:; "
                              "base-uri 'none'; form-action 'self'; frame-ancestors 'none'")
             self.end_headers()
@@ -128,9 +139,19 @@ def account_handler(accounts, store, models, judge, transcript=None):
             if self.path == "/api/account/reviews":
                 return self._send_json(HTTP.OK, {"reviews": reviews.list(self.account.id),
                                                 "aggregate": reviews.aggregate() if self.account.reviewer else None})
+            if match := re.fullmatch(r"/api/account/reviews/(r-[0-9a-f]{16})", self.path):
+                entry = reviews.get(self.account.id, match[1])
+                if entry is None:
+                    return self._error(HTTP.NOT_FOUND, "没有这次任务评测记录")
+                return self._send_json(HTTP.OK, {"review": entry, "result_url": f"/testbench/#review/{match[1]}"})
             chat = self._chat()
+            if self.path == "/api/account/history":
+                items = [{key: item[key] for key in ("id", "at", "title", "turns")}
+                         for item in reversed(chat.history)] if chat else []
+                return self._send_json(HTTP.OK, {"items": items})
             if self.path == "/api/account/me":
                 return self._send_json(HTTP.OK, {"username": self.account.username, "reviewer": self.account.reviewer,
+                                                "admin": self.account.admin,
                                                 "use_saved_context": chat.use_saved if chat else None})
             if re.fullmatch(r"/api/sessions/[A-Za-z0-9_-]+", self.path):
                 app = chat.app if chat else None
@@ -195,7 +216,7 @@ def account_handler(accounts, store, models, judge, transcript=None):
                 self.browser_cookie = ""
                 return self._send_json(HTTP.OK, {"ok": True})
             if path not in {"/api/chat", "/api/answer", "/api/reset", "/api/memory", "/api/account/discard",
-                            "/api/account/review", "/api/account/reviews/delete"}:
+                            "/api/account/review", "/api/account/reviews/delete", "/api/account/history/resume"}:
                 return self._error(HTTP.NOT_FOUND, "未开放此操作")
             chat = self._chat(create=True)
             if chat is None:
@@ -209,7 +230,12 @@ def account_handler(accounts, store, models, judge, transcript=None):
                     if path in {"/api/chat", "/api/answer"}:
                         return self._chat_turn(chat, payload, continuation=path == "/api/answer")
                     if path == "/api/reset":
+                        chat.archive()
                         chat.app = None
+                    elif path == "/api/account/history/resume":
+                        rid = payload.get("id")
+                        if not isinstance(rid, str) or not HISTORY_ID.fullmatch(rid) or not chat.resume(rid):
+                            return self._error(HTTP.NOT_FOUND, "没有这个历史对话")
                     elif path == "/api/account/discard" and chat.app is not None:
                         chat.app.runtime.discard()
                     elif path == "/api/account/reviews/delete":
@@ -243,7 +269,10 @@ def account_handler(accounts, store, models, judge, transcript=None):
             try:
                 turn = Turn("account", text=text, ask_id=ask, answers=answers,
                             thinking_enabled=flags["thinking_enabled"], images=images)
-                request_id = chat.start(turn, use_saved=flags["use_saved_context"], evaluate=flags["evaluate"],
+                # The bridged account must always use the local encrypted store so daily
+                # archival and the memory drawer stay consistent with the local console.
+                use_saved = True if bridged(self.account.id) else flags["use_saved_context"]
+                request_id = chat.start(turn, use_saved=use_saved, evaluate=flags["evaluate"],
                                         continuation=continuation, on_done=model_slots.release)
             except BaseException:
                 model_slots.release()
@@ -251,8 +280,10 @@ def account_handler(accounts, store, models, judge, transcript=None):
             return self._send_json(HTTP.ACCEPTED, {"request_id": request_id})
 
         def _memory_account(self, payload):
-            owner = self.account.id
-            memory = EncryptedMemoryStore(store, owner=owner)
+            target = bridged(self.account.id)
+            owner = target["owner"] if target else self.account.id
+            memory_store = target["store"] if target else store
+            memory = EncryptedMemoryStore(memory_store, owner=owner)
             action = payload.get("action", "view")
             if action == "forget":
                 key = payload.get("key")
@@ -264,12 +295,14 @@ def account_handler(accounts, store, models, judge, transcript=None):
                     if raw is not None:
                         raw.get("domain_state", {}).pop("health", None)
                     return raw
-                store.mutate(owner, "memory", clear)
+                memory_store.mutate(owner, "memory", clear)
             elif action != "view":
                 raise ValueError("未开放此操作")
             doc = memory.view()
             doc.pop("owner", None)
-            return self._send_json(HTTP.OK, {"view": doc, "health": health_section(store, owner), "text": ""})
+            return self._send_json(
+                HTTP.OK, {"view": doc, "health": health_section(memory_store, owner), "text": ""}
+            )
 
         def _review(self, chat):
             if not model_slots.acquire(blocking=False):

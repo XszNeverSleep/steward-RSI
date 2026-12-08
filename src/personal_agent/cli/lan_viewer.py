@@ -18,6 +18,9 @@ from typing import cast
 
 from pydantic import ValidationError
 
+from personal_agent.agents.health.storage import SQLiteHealthStore
+from personal_agent.cli.account_console import KEY_ENV
+from personal_agent.cli.account_reviews import AccountReviews
 from personal_agent.cli.accounts import Account, Accounts
 from personal_agent.cli.lan_security import (
     PRIVATE_NETWORKS,
@@ -32,6 +35,7 @@ from personal_agent.cli.wiring import ensure_api_key
 from personal_agent.evaluation.testbench.dataset import load_cases, resolve_dataset, verify_dataset
 from personal_agent.evaluation.testbench.models import load_env_file
 from personal_agent.evaluation.testbench.runner import RunConfig, RunManager, summarize
+from personal_agent.runtime.storage.encrypted import decode_key
 
 RUN_ID = r"[0-9]{8}-[0-9]{6}-[0-9a-f]{6}"
 RUN_ROUTE = re.compile(rf"/api/runs/({RUN_ID})(?:/(verifier-summary)|/cases/([A-Za-z0-9_-]{{1,100}}))?")
@@ -46,8 +50,8 @@ CSP = ("default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'se
 # data: images and same-origin assets, matching the local testbench's own policy.
 PROXY_CSP = ("default-src 'self'; img-src 'self' data:; style-src 'self'; script-src 'self'; "
              "connect-src 'self'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'")
-COOKIE = "__Host-steward_lan"
-PUBLIC_COOKIE = "__Host-steward_viewer"
+COOKIE = "__Host-steward_site"
+PUBLIC_COOKIE = COOKIE
 COOKIE_AGE = 12 * 60 * 60
 PUBLIC_HOST = re.compile(r"(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z](?:[a-z0-9-]{0,61}[a-z0-9])?")
 LOGIN_PAGE = """<!doctype html>
@@ -93,6 +97,22 @@ class ViewerTransport(LanTransport):
         return any(IPv4Address(address) in network for network in self.allowed_networks)
 
 
+def unified_review_bridge(data_path: Path):
+    from dotenv import dotenv_values
+
+    raw_key = os.getenv(KEY_ENV)
+    if raw_key is None:
+        env_file = ROOT / ".env.personal-console"
+        if env_file.is_symlink() or (env_file.exists() and env_file.stat().st_mode & 0o077):
+            raise ValueError("个人控制台的环境文件不能是链接，且须只允许文件所有者访问")
+        if env_file.is_file():
+            raw_key = dotenv_values(env_file, interpolate=False).get(KEY_ENV)
+    if not raw_key or len(key := decode_key(raw_key)) != 32:
+        raise ValueError(f"请在环境中设置 {KEY_ENV}（32 字节随机密钥的 base64 编码）")
+    reviews = AccountReviews(SQLiteHealthStore(data_path, key))
+    return reviews.get
+
+
 class LoginThrottle:
     """Per-address throttle for credential checks; bounded to avoid unbounded memory."""
 
@@ -124,9 +144,9 @@ class PublicViewerTransport(ViewerTransport):
 
 def viewer_handler(selected: list[str], *, repo: Path = ROOT, manager: RunManager | None = None,
                    accounts: Accounts | None = None, backend: tuple[str, int] = ("127.0.0.1", 8765),
-                   public: bool = False):
-    if public and (accounts is None or manager is not None):
-        raise ValueError("公网入口必须启用登录，且只允许读取评测摘要")
+                   public: bool = False, review_bridge=None):
+    if public and (accounts is None or manager is not None or review_bridge is None):
+        raise ValueError("网站入口必须启用登录和本人评测结果服务，且只允许读取评测摘要")
     cookie_name = PUBLIC_COOKIE if public else COOKIE
     if (not selected and manager is None) or any(not re.fullmatch(RUN_ID, run_id) for run_id in selected):
         raise ValueError("请指定有效的共享运行 ID")
@@ -322,6 +342,11 @@ def viewer_handler(selected: list[str], *, repo: Path = ROOT, manager: RunManage
                     return self._logout_redirect()
                 if self.path == "/api/viewer/me":
                     return self._member_identity()
+                if public and (match := re.fullmatch(r"/api/account/reviews/(r-[0-9a-f]{16})", self.path)):
+                    entry = review_bridge(self.account.id, match[1]) if self.account else None
+                    if entry is None:
+                        return self._json({"error": "请先登录或检查评测记录"}, HTTP.NOT_FOUND)
+                    return self._json({"review": entry})
                 if not public and self._is_admin:
                     return self._proxy("GET")
                 if self.path == "/":
@@ -501,10 +526,14 @@ def main(argv=None):
                 parser.error("--public-host 不能与局域网选项、--enable-runs 或 --backend-port 同用")
             if not account_path.is_file():
                 raise ValueError("未找到现有账号库，请先在局域网创建账号")
-            accounts = Accounts(account_path, session_scope=f"public-viewer:{args.public_host}")
-            handler = viewer_handler(args.run, accounts=accounts, public=True)
+            accounts = Accounts(account_path, session_scope="site")
+            review_data = ROOT / "artifacts" / "personal-console" / "data.sqlite3"
+            bridge = unified_review_bridge(review_data) if review_data.is_file() else None
+            if bridge is None:
+                raise ValueError("未找到已配置的个人评测数据；请先配置网站加密存储")
+            handler = viewer_handler(args.run, accounts=accounts, public=True, review_bridge=bridge)
             with PublicViewerTransport(port, handler, hostname=args.public_host) as server:
-                print(f"公网登录摘要源站已监听 127.0.0.1:{server.server_port}，预期地址 https://{server.authority}/", flush=True)
+                print(f"统一网站源站已监听 127.0.0.1:{server.server_port}，预期地址 https://{server.authority}/", flush=True)
                 try:
                     server.serve_forever()
                 except KeyboardInterrupt:
@@ -521,13 +550,14 @@ def main(argv=None):
         root.mkdir(mode=0o700, parents=True, exist_ok=True)
         if root.is_symlink():
             raise ValueError("共享测试台数据目录不能是符号链接")
-        accounts = Accounts(account_path)
+        accounts = Accounts(account_path, session_scope="site")
         manager = None
         if args.enable_runs:
             load_env_file(ROOT / ".env")
             if not ensure_api_key():
                 raise ValueError("本机未配置评测所需的模型密钥")
-            os.environ["PA_MARKET_CACHE_DIR"] = str(root / "market_cache")
+            # Same shared public quote cache as the other entries (see cli/lan.py).
+            os.environ["PA_MARKET_CACHE_DIR"] = str(ROOT / "artifacts" / "market_cache")
             manager = RunManager(ROOT, runs_root=root / "runs", steward_factory=lambda config: steward_adapter(
                 thinking_enabled=config.thinking_enabled, media_mode=config.media_mode,
                 dataset=config.dataset,

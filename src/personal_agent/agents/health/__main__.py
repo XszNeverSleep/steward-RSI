@@ -23,6 +23,8 @@ async def run(args):
         phone_metrics=phone.allowed_metrics if phone else frozenset(),
         allow_phone_sync=os.environ.get("HEALTHSYNC_ALLOW_PHONE_SYNC") == "yes"
         and not args.no_phone_sync,
+        auto_archive_daily=phone is not None
+        and os.environ.get("HEALTHSYNC_AUTO_ARCHIVE_DAILY") == "yes",
         native_tools=args.native_tools,
         task_id="local-interactive",
         store=store,

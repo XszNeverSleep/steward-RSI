@@ -4,35 +4,81 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>账号登录 · 大内总管</title>
+<script>
+(function () {
+  try {
+    var saved = localStorage.getItem("steward-theme");
+    document.documentElement.dataset.theme = saved === "dark" || saved === "light"
+      ? saved : (matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light");
+  } catch (e) {}
+})();
+</script>
 <style>
-  :root { color-scheme: dark; --panel: #141924; --line: #2a3245; --text: #e8eaf0; --dim: #a4aec4; --accent: #8da8ff; }
+  :root { color-scheme: light; --panel: #ffffff; --panel-2: #f2f5fb; --line: #e3e9f3; --text: #1b2436; --dim: #5d6a80; --accent: #4f6bed; }
   * { box-sizing: border-box; }
+  [hidden] { display: none !important; }
   body {
     margin: 0; min-height: 100vh; display: grid; place-items: center; padding: 28px 16px;
-    background: radial-gradient(760px 460px at 12% 0%, #1a2946, transparent), radial-gradient(690px 420px at 100% 0%, #12303c, transparent), #0b0e14;
-    color: var(--text); font: 15px/1.55 -apple-system, BlinkMacSystemFont, "PingFang SC", "Microsoft YaHei", sans-serif;
+    background: radial-gradient(760px 460px at 12% 0%, #e8edff, transparent), radial-gradient(690px 420px at 100% 0%, #e2f6f1, transparent), #f6f8fc;
+    color: var(--text); font: 15px/1.6 -apple-system, BlinkMacSystemFont, "PingFang SC", "Microsoft YaHei", sans-serif;
   }
-  main { width: min(100%, 740px); }
-  .brand { display: flex; align-items: center; gap: 13px; margin-bottom: 24px; }
-  .logo { display: grid; place-items: center; width: 42px; height: 42px; border-radius: 12px; background: linear-gradient(135deg, #8da8ff, #43d6b5); color: #0b0e14; font-weight: 800; }
+  main { width: min(100%, 480px); }
+  .brand { display: flex; align-items: center; flex-wrap: wrap; gap: 13px; margin-bottom: 24px; }
+  .logo { display: grid; place-items: center; width: 42px; height: 42px; border-radius: 12px; background: linear-gradient(135deg, #4f6bed, #12a98f); color: #fff; font-weight: 800; box-shadow: 0 4px 14px rgba(79,107,237,.24); }
   h1, h2, p { margin: 0; }
-  h1 { font-size: 22px; }
+  h1 { font-size: 22px; font-weight: 650; }
   h2 { font-size: 18px; }
   .intro, .description { color: var(--dim); font-size: 13px; }
-  .forms { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 14px; }
-  form { padding: 22px; border: 1px solid var(--line); border-radius: 16px; background: var(--panel); box-shadow: 0 12px 32px #0004; }
+  .card { padding: 26px; border: 1px solid var(--line); border-radius: 18px; background: var(--panel);
+    box-shadow: 0 8px 28px rgba(30,52,94,.08); }
+  .forms { margin: 0; }
+  form { padding: 24px; border: 1px solid var(--line); border-radius: 18px; background: var(--panel); box-shadow: 0 8px 28px rgba(30,52,94,.08); }
   .description { margin: 4px 0 15px; }
+  .entry-actions { display: grid; gap: 12px; margin-top: 20px; }
+  .entry-btn { display: flex; flex-direction: column; gap: 2px; text-decoration: none; font-size: 15px; font-weight: 650;
+    padding: 14px 16px; border: 1px solid var(--line); border-radius: 12px; color: var(--text);
+    background: var(--panel); transition: .15s ease; }
+  .entry-btn span { font-size: 12px; font-weight: 400; color: var(--dim); }
+  .entry-btn:hover { border-color: var(--accent); background: var(--panel-2); }
+  .entry-btn.primary { color: #fff; background: #4f6bed; border-color: #4f6bed; box-shadow: 0 4px 12px rgba(79,107,237,.2); }
+  .entry-btn.primary span { color: #e6ebff; }
+  .entry-btn.primary:hover { background: #6280f5; border-color: #6280f5; }
+  .back { display: inline-block; margin-bottom: 14px; font-size: 13px; color: var(--dim); text-decoration: none; }
+  .back:hover { color: var(--accent); }
   fieldset { min-width: 0; margin: 0; padding: 0; border: 0; display: grid; gap: 12px; }
-  label { display: grid; gap: 5px; font-size: 13px; }
+  label { display: grid; gap: 5px; font-size: 13px; color: var(--dim); }
   input, button { font: inherit; border: 1px solid var(--line); border-radius: 9px; padding: 8px 11px; }
-  input { width: 100%; min-width: 0; background: #10141c; color: var(--text); }
+  input { width: 100%; min-width: 0; background: #fbfcff; color: var(--text); }
   :focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
-  button { margin-top: 3px; color: #101729; background: #8da8ff; border-color: #8da8ff; cursor: pointer; font-weight: 650; }
-  button:hover:not(:disabled) { background: #afc1ff; }
+  button { margin-top: 3px; color: #fff; background: #4f6bed; border-color: #4f6bed; cursor: pointer; font-weight: 650; box-shadow: 0 4px 12px rgba(79,107,237,.2); }
+  button:hover:not(:disabled) { background: #6280f5; }
   button:disabled { opacity: .55; cursor: default; }
-  .status { min-height: 1.5em; margin-top: 10px; color: #ffb5b5; font-size: 13px; overflow-wrap: anywhere; }
-  noscript { color: #ffb5b5; }
-  @media (max-width: 620px) { .forms { grid-template-columns: 1fr; } }
+  .status { min-height: 1.5em; margin-top: 10px; color: #c2414c; font-size: 13px; overflow-wrap: anywhere; }
+  noscript { color: #c2414c; }
+  .theme-toggle { margin: 0 0 0 auto; font-size: 13px; font-weight: 500; color: var(--dim);
+    background: transparent; border-color: var(--line); box-shadow: none; }
+  .theme-toggle:hover:not(:disabled) { background: var(--panel); color: var(--text); }
+
+  /* ---------- 深色主题 ---------- */
+  :root[data-theme="dark"] {
+    color-scheme: dark; --panel: #141924; --panel-2: #1a202c; --line: #2a3245;
+    --text: #e8eaf0; --dim: #a4aec4; --accent: #8da8ff;
+  }
+  :root[data-theme="dark"] body {
+    background: radial-gradient(760px 460px at 12% 0%, #1a2946, transparent),
+      radial-gradient(690px 420px at 100% 0%, #12303c, transparent), #0b0e14;
+  }
+  :root[data-theme="dark"] .logo { background: linear-gradient(135deg, #8da8ff, #43d6b5); color: #0b0e14; box-shadow: none; }
+  :root[data-theme="dark"] .card, :root[data-theme="dark"] form { box-shadow: 0 12px 32px #0004; }
+  :root[data-theme="dark"] .entry-btn { background: var(--panel-2); }
+  :root[data-theme="dark"] .entry-btn:hover { background: #20283a; border-color: var(--accent); }
+  :root[data-theme="dark"] .entry-btn.primary { color: #101729; background: #8da8ff; border-color: #8da8ff; box-shadow: none; }
+  :root[data-theme="dark"] .entry-btn.primary span { color: #33405e; }
+  :root[data-theme="dark"] .entry-btn.primary:hover { background: #afc1ff; border-color: #afc1ff; }
+  :root[data-theme="dark"] input { background: #10141c; }
+  :root[data-theme="dark"] button:not(.theme-toggle) { color: #101729; background: #8da8ff; border-color: #8da8ff; box-shadow: none; }
+  :root[data-theme="dark"] button:not(.theme-toggle):hover:not(:disabled) { background: #afc1ff; }
+  :root[data-theme="dark"] .status, :root[data-theme="dark"] noscript { color: #ffb5b5; }
 </style>
 </head>
 <body>
@@ -43,10 +89,20 @@
       <h1>大内总管 · Steward</h1>
       <p class="intro">登录后进入个人控制台</p>
     </div>
+    <button class="theme-toggle" id="themeBtn" type="button" title="切换深色 / 浅色主题" aria-pressed="false">主题：浅色</button>
   </div>
   <noscript>登录和注册需要启用 JavaScript。</noscript>
-  <div class="forms">
-    <form id="login" method="post" action="/api/account/login" aria-labelledby="loginTitle">
+  <section class="card" id="entry" aria-labelledby="entryTitle">
+    <h2 id="entryTitle">欢迎使用</h2>
+    <p class="description">请选择要进行的操作。</p>
+    <div class="entry-actions">
+      <a class="entry-btn primary" href="#login">登录<span>使用已有账号继续</span></a>
+      <a class="entry-btn" href="#register">邀请注册<span>用管理员提供的邀请码创建账号</span></a>
+    </div>
+  </section>
+  <div class="forms" id="forms" hidden>
+    <a class="back" href="#entry">← 返回</a>
+    <form id="login" method="post" action="/api/account/login" aria-labelledby="loginTitle" hidden>
       <h2 id="loginTitle">登录</h2>
       <p class="description">使用已有账号继续。</p>
       <fieldset disabled>
@@ -56,7 +112,7 @@
       </fieldset>
       <p class="status" role="status"></p>
     </form>
-    <form id="register" method="post" action="/api/account/register" aria-labelledby="registerTitle">
+    <form id="register" method="post" action="/api/account/register" aria-labelledby="registerTitle" hidden>
       <h2 id="registerTitle">邀请注册</h2>
       <p class="description">使用管理员提供的邀请码创建自己的账号，注册后自动登录。</p>
       <fieldset disabled>
@@ -72,6 +128,42 @@
   </div>
 </main>
 <script>
+const themeBtn = document.getElementById("themeBtn");
+function applyTheme(theme) {
+  document.documentElement.dataset.theme = theme;
+  themeBtn.textContent = `主题：${theme === "dark" ? "深色" : "浅色"}`;
+  themeBtn.setAttribute("aria-pressed", String(theme === "dark"));
+}
+applyTheme(document.documentElement.dataset.theme === "dark" ? "dark" : "light");
+themeBtn.onclick = () => {
+  const next = document.documentElement.dataset.theme === "dark" ? "light" : "dark";
+  applyTheme(next);
+  try { localStorage.setItem("steward-theme", next); } catch (e) {}
+};
+
+const views = {
+  entry: document.getElementById("entry"),
+  forms: document.getElementById("forms"),
+  login: document.getElementById("login"),
+  register: document.getElementById("register"),
+};
+function currentView() {
+  const view = location.hash.slice(1);
+  return view === "login" || view === "register" ? view : "entry";
+}
+function showView(view) {
+  views.entry.hidden = view !== "entry";
+  views.forms.hidden = view === "entry";
+  views.login.hidden = view !== "login";
+  views.register.hidden = view !== "register";
+  if (view !== "entry") {
+    const first = views[view].querySelector("input");
+    if (first) first.focus();
+  }
+}
+window.addEventListener("hashchange", () => showView(currentView()));
+showView(currentView());
+
 const fields = [...document.querySelectorAll("fieldset")];
 let pending = false;
 for (const form of document.forms) {

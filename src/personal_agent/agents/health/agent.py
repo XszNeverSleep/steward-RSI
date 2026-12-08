@@ -37,6 +37,7 @@ class HealthAgent:
         health_data=None,
         phone_metrics: frozenset[str] = frozenset(),
         allow_phone_sync: bool = False,
+        auto_archive_daily: bool = False,
         native_tools: bool = False,
         observer=None,
     ):
@@ -49,6 +50,7 @@ class HealthAgent:
         self.health_data = health_data
         self.phone_metrics = phone_metrics
         self.allow_phone_sync = allow_phone_sync
+        self.auto_archive_daily = auto_archive_daily
         self.native_tools = native_tools
         self.observer = observer  # optional event sink (tool args/results) for trace logs
 
@@ -122,6 +124,7 @@ class HealthAgent:
             health_data=self.health_data,
             phone_metrics=self.phone_metrics,
             allow_phone_sync=self.allow_phone_sync,
+            auto_archive_daily=self.auto_archive_daily,
             native_tools=self.native_tools,
             media_parser=self.media_parser,
             media={

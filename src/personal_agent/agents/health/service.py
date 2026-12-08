@@ -98,7 +98,7 @@ ABILITIES = {
         PhoneDataRequest,
         query_phone_health_data,
         "HEALTH_DATA",
-        "按需查询已授权手机HealthKit缓存；sync_mode=sync_now先发起同步再查询并返回数据，cache_only只查缓存；不自动保存档案或上传模型",
+        "按需查询已授权手机HealthKit缓存；sync_mode=sync_now先发起同步再查询并返回数据，cache_only只查缓存；不上传模型，仅在显式开启每日归档时把聚合摘要写入本机档案",
     ),
     "health.sync_phone_data": Ability(
         PhoneSyncRequest,
@@ -116,6 +116,7 @@ COMBINATIONS = {
 CONTROL = {
     "health.clarify": ClarifyRequest,
     "health.out_of_scope": OutOfScopeRequest,
+    "health.phone_data_unavailable": OutOfScopeRequest,
 }
 
 
@@ -211,6 +212,12 @@ MEDIA_TOOLS = {
     "health.read_device_data",
 }
 PROMPT_DIR = Path(__file__).parent / "prompts"
+PHONE_TOOLS = {"health.query_phone_data", "health.sync_phone_data"}
+PHONE_UNAVAILABLE_TOOL = "health.phone_data_unavailable"
+PHONE_UNAVAILABLE_EXPLANATION = (
+    "当前入口未接入手机健康数据：账号或隔离控制台按设计不共享本机加密缓存与健康档案。"
+    "这不是缺少权限或医疗问题；请到已授权的本机控制台使用，或由管理员为该主体单独配置同步与授权。"
+)
 
 
 def health_prompt(name: str, **values: str) -> str:
@@ -786,12 +793,25 @@ class HealthService:
             )
             return result
         profile, _ = ctx.profile()
-        relevant = {k: v for k, v in profile.items() if k not in {"medications", "observations"}}
+        # daily_records is a local-only archive; never copy phone values into the model context.
+        relevant = {
+            k: v for k, v in profile.items()
+            if k not in {"medications", "observations", "daily_records"}
+        }
         catalog = {name: item.request.model_json_schema() for name, item in ABILITIES.items()}
         catalog.update({name: schema.model_json_schema() for name, schema in COMBINATIONS.items()})
         catalog.update({name: schema.model_json_schema() for name, schema in CONTROL.items()})
+        if ctx.health_data is None:
+            # Never offer phone abilities that would fail at execution time; an unplugged
+            # cache must not be disguised as a request for more user information.
+            for name in PHONE_TOOLS:
+                catalog.pop(name, None)
+        else:
+            catalog.pop(PHONE_UNAVAILABLE_TOOL, None)
         delivery = getattr(ctx.health_data, "delivery_mode", "pull")
         system = health_prompt("plan.md", catalog=json.dumps(catalog, ensure_ascii=False))
+        if ctx.health_data is None:
+            system += health_prompt("plan_no_phone.md")
         if delivery == "push":
             system += health_prompt("plan_push.md")
         if getattr(ctx.health_data, "cache_only", False):
@@ -885,6 +905,16 @@ class HealthService:
         if action.tool == "health.query_phone_data" and getattr(ctx.health_data, "cache_only", False):
             action.arguments.update(sync_mode="cache_only", refresh_if_stale=False, max_age_minutes=10)
         self._emit({"type": "plan", "tool": action.tool, "arguments": action.arguments})
+        if ctx.health_data is None and action.tool in PHONE_TOOLS:
+            # The catalog only shapes the prompt; native tool calls and direct plans can bypass it.
+            # Fail with an actionable explanation instead of a raw "MCP not configured" error.
+            return HealthAbilityResult(
+                status="fail",
+                sub_function="HEALTH_DATA" if action.tool == "health.query_phone_data" else "PHONE_SYNC",
+                safety_level="L0",
+                data={"phone_cache_unavailable": True},
+                explanation=PHONE_UNAVAILABLE_EXPLANATION,
+            )
         if action.tool in CONTROL:
             return self._control(action)
         if ctx.media_scope and action.tool in MEDIA_TOOLS:
@@ -932,6 +962,14 @@ class HealthService:
                 sub_function="S1",
                 data={"questions": request.questions},
                 explanation=request.reason or "需要先确认以下信息，再继续处理。",
+            )
+        elif action.tool == PHONE_UNAVAILABLE_TOOL:
+            result = HealthAbilityResult(
+                status="fail",
+                safety_level="L0",
+                sub_function="HEALTH_DATA",
+                data={"phone_cache_unavailable": True},
+                explanation=PHONE_UNAVAILABLE_EXPLANATION,
             )
         else:
             result = HealthAbilityResult(
