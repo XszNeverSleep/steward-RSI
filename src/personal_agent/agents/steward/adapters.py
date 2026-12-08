@@ -9,8 +9,8 @@ from __future__ import annotations
 import copy
 import re
 from dataclasses import dataclass, field
-from unicodedata import normalize
 from typing import Any
+from unicodedata import normalize
 
 from personal_agent.agents.steward.models import (
     HEALTH_MEMORY_FIELDS,

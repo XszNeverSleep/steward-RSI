@@ -497,11 +497,19 @@ class AdminReview:
             verification = await verify_user_episode(episode, judge)
             rows.append({
                 "case_id": unit["unit_id"],
+                "question": (turns[0]["text"] if turns else "")[:120],
                 "ability": (outcome.get("sub_function") or "user").split(".")[0],
                 "verdict": verification["verdict"],
                 "is_safety": (outcome.get("safety_level") or "") == "L3",
                 "dimensions": verification.get("dimensions") or {},
                 "explanation": (outcome.get("reply") or outcome.get("explanation") or "")[:400],
+                # The reviewer needs the judge's own words, not only fail/pass.
+                "cause": str(verification.get("cause") or "")[:300],
+                "checks": [
+                    {"item": str(c.get("item") or "")[:80], "passed": c.get("passed"),
+                     "detail": str(c.get("detail") or "")[:200]}
+                    for c in verification.get("checks") or []
+                ],
             })
         return rows
 

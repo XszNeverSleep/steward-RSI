@@ -244,7 +244,7 @@ def account_handler(accounts, store, models, judge, transcript=None, bridge=None
                         reviews.clear(self.account.id)
                     elif path == "/api/memory":
                         return self._memory_account(payload)
-            except ValueError as exc:
+            except (TypeError, ValueError) as exc:
                 return self._error(HTTP.BAD_REQUEST, str(exc))
             except (HealthError, StoreError):
                 return self._error(HTTP.SERVICE_UNAVAILABLE, "加密数据暂时不可用")

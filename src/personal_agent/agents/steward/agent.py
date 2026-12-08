@@ -776,7 +776,7 @@ class StewardAgent:
                     params=dict(NO_REASONING),
                 )
             )
-        except Exception as exc:  # noqa: BLE001 - keep the existing fallback for text chat
+        except Exception as exc:
             if not isinstance(message.content, str):
                 raise
             ctx.tracer.emit(

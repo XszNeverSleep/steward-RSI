@@ -298,19 +298,19 @@ class Handler(BaseHTTPRequestHandler):
         if items is None:
             return ()
         if not isinstance(items, list):
-            raise ValueError("images 必须是数组")
+            raise TypeError("images 必须是数组")
         if len(items) > MAX_IMAGES_PER_TURN:
             raise ValueError(f"一次最多上传 {MAX_IMAGES_PER_TURN} 张图片")
         images: list[tuple[str, bytes]] = []
         for item in items:
             if not isinstance(item, dict):
-                raise ValueError("图片信息必须是 JSON 对象")
+                raise TypeError("图片信息必须是 JSON 对象")
             mime = item.get("mime")
             if not isinstance(mime, str) or mime not in IMAGE_MIME_TYPES:
                 raise ValueError("图片格式只支持 PNG、JPEG、WebP")
             encoded = item.get("data_base64")
             if not isinstance(encoded, str):
-                raise ValueError("图片数据必须是 Base64 字符串")
+                raise TypeError("图片数据必须是 Base64 字符串")
             if len(encoded) > 4 * ((MAX_IMAGE_BYTES + 2) // 3):
                 raise ValueError("单张图片不能超过 8MB")
             try:

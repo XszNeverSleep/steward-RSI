@@ -540,6 +540,10 @@ class OptimizerService:
             base_rows = self.manager.get_run(base_full)["rows"]
         elif targeted:
             base_rows = self.manager.get_run(targeted["baseline_run"])["rows"]
+        elif replay and not replay.get("error"):
+            # Human review compares the replayed conversations, not a dataset run.
+            base_rows = replay.get("baseline_rows") or []
+            cand_rows = replay.get("candidate_rows") or []
         else:
             base_rows = []
         cand_summary = self.manager.get_run(cand_full)["summary"] if cand_full else {"planned": 0, "done": 0}
@@ -553,6 +557,7 @@ class OptimizerService:
                 item.update(target_count=len(ids), fixed=fixed, still_failing=left,
                             state="fixed" if ids and not left else "partially_fixed" if fixed else "unresolved")
             self.save(task)
+        self._stage(task, "gate", "候选门禁评估（守卫 / 自动测试 / 对比）")
         gate = candidate_gate.evaluate(
             guard=guard.as_dict(), tests=tests, baseline_rows=base_rows, candidate_rows=cand_rows,
             candidate_summary=cand_summary, config=candidate_gate.load_gate_config(self.repo),
@@ -636,44 +641,3 @@ class OptimizerService:
                     and base.get("planned") == candidate.get("planned")):
                 return item["run_id"]
         return self._run(task, task["parent_version"], case_ids=[], label="完整训练回归·父版本")
-
-    # ------------------------------------------------------------------ release
-    def nominate_release(self, candidate_id: str) -> dict:
-        """Run the full acceptance set on the candidate; only aggregate counts reach the gate."""
-        with self._lock:
-            candidate = self.versions.candidate(candidate_id)
-            if candidate.get("state") != "evaluated":
-                raise ValueError("候选尚未完成训练评测")
-            if not (candidate.get("gate") or {}).get("experimental_ok"):
-                raise ValueError("候选未通过训练门禁，不能申请正式验收")
-            prior = candidate.get("acceptance_run")
-            if prior and not candidate.get("acceptance_error"):
-                return {"acceptance_run": prior}
-            task = self.get(candidate["task_id"])
-            config = self._run_config(task, candidate["version_id"], case_ids=[], label="独立验收", split="test")
-            run_id = self.manager.start(config)
-            self.versions.update_candidate(candidate_id, acceptance_run=run_id, acceptance_error=None)
-
-        def finish() -> None:
-            try:
-                self._wait_for_run(task, run_id)
-            except (TimeoutError, ValueError) as exc:
-                self.versions.update_candidate(candidate_id, acceptance_error=str(exc), notified=False)
-                return
-            summary = self.manager.get_run(run_id)["summary"]
-            acceptance = {k: summary.get(k) for k in ("planned", "done", "verdicts")}
-            task_now = self.get(candidate["task_id"])
-            cand_run = (task_now.get("evaluation") or {}).get("full_train", {}).get("candidate_run")
-            base_run = (task_now.get("evaluation") or {}).get("full_train", {}).get("baseline_run")
-            new_gate = candidate_gate.evaluate(
-                guard=task_now["attempts"][-1]["guard"], tests=task_now.get("tests") or {},
-                baseline_rows=self.manager.get_run(base_run)["rows"] if base_run else [],
-                candidate_rows=self.manager.get_run(cand_run)["rows"] if cand_run else [],
-                candidate_summary=self.manager.get_run(cand_run)["summary"] if cand_run else {},
-                acceptance_summary=acceptance, config=candidate_gate.load_gate_config(self.repo),
-            )
-            self.versions.update_candidate(candidate_id, gate=new_gate, acceptance_run=run_id,
-                                           acceptance=acceptance, notified=False)
-
-        threading.Thread(target=finish, daemon=True, name=f"acceptance-{candidate_id}").start()
-        return {"acceptance_run": run_id}

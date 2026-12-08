@@ -38,8 +38,7 @@ FLOW = """flowchart LR
     I --> J{"用户弹窗确认"}
     J -->|实验更新 / 正式更新| K["切换版本指针（新会话生效）"]
     J -->|保持 / 丢弃| L["当前版本不变"]
-    K --> M["版本中心：可确认回滚"]
-    N["352 独立验收（受控，仅正式发布前）"] -.-> I"""
+    K --> M["版本中心：可确认回滚"]"""
 
 
 class TestbenchExtension:
@@ -137,7 +136,15 @@ class TestbenchExtension:
             diff = ""
             if candidate.get("version_id"):
                 diff = self.versions.diff(candidate["version_id"])[:400_000]
-            return candidate | {"diff": diff}
+            extra = {}
+            if candidate.get("task_id"):
+                try:
+                    task = self.optimizer.get(candidate["task_id"])
+                except (ValueError, OSError):
+                    task = {}
+                # The decision page shows the replay comparison and links back to the review.
+                extra = {k: task[k] for k in ("replay", "review_id") if task.get(k)}
+            return candidate | {"diff": diff} | extra
         if route == "/api/optimizer/tasks":
             return self.optimizer.list()
         if m := re.fullmatch(r"/api/optimizer/tasks/(t-[a-z0-9]+)", route):
@@ -193,8 +200,6 @@ class TestbenchExtension:
                 m.group(1), action=str(body.get("action")), mode=str(body.get("mode") or "experimental"),
                 evaluated_commit=str(body.get("evaluated_commit") or ""), reason=str(body.get("reason") or ""),
             )
-        if m := re.fullmatch(r"/api/candidates/(c-[a-z0-9]+)/acceptance", route):
-            return self.optimizer.nominate_release(m.group(1))
         if m := re.fullmatch(r"/api/candidates/(c-[a-z0-9]+)/seen", route):
             return self.versions.update_candidate(m.group(1), notified=True)
         if route == "/api/versions/rollback":

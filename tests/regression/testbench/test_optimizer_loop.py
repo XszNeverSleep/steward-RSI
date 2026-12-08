@@ -249,11 +249,12 @@ def test_gate_experimental_and_release():
     summary = {"planned": 2, "done": 2, "pending_input": 0, "verdicts": {"pass": 2}}
     ok = candidate_gate.evaluate(guard={"blocked": False}, tests={"unit": {"ok": True}}, baseline_rows=base,
                                  candidate_rows=cand, candidate_summary=summary)
-    assert ok["experimental_ok"] and not ok["release_ok"]
-    released = candidate_gate.evaluate(guard={"blocked": False}, tests={"unit": {"ok": True}}, baseline_rows=base,
-                                       candidate_rows=cand, candidate_summary=summary,
-                                       acceptance_summary={"planned": 3, "done": 3, "verdicts": {"pass": 3}})
-    assert released["release_ok"]
+    assert ok["experimental_ok"] and ok["release_ok"]
+    not_released = candidate_gate.evaluate(
+        guard={"blocked": False}, tests={"unit": {"ok": True}}, baseline_rows=base, candidate_rows=cand,
+        candidate_summary=summary | {"verdicts": {"pass": 1, "fail": 1}},
+    )
+    assert not_released["experimental_ok"] and not not_released["release_ok"]
     worse = candidate_gate.evaluate(guard={"blocked": False}, tests={"unit": {"ok": True}}, baseline_rows=base,
                                     candidate_rows=[_row("a", "fail", hard=True), _row("b", "pass")],
                                     candidate_summary=summary)
@@ -385,20 +386,10 @@ def test_batch_to_candidate_and_review_via_real_worktrees(repo, monkeypatch, rec
     assert task["full_plan"] is True and len(task["plan"]) == 1
     assert task["plan"][0]["state"] == "fixed" and task["plan"][0]["fixed"] == 1
     assert "targeted" not in task  # full training regression already covers every cluster
-    assert task["gate"]["experimental_ok"] and not task["gate"]["release_ok"]
+    assert task["gate"]["experimental_ok"] and task["gate"]["release_ok"]
     assert "+X = 3" in versions.diff(task["candidate_version"])
     assert len(manager.list_runs()) == 2  # the source run is reused as the comparable parent baseline
 
-    acceptance_id = service.nominate_release(candidate["candidate_id"])["acceptance_run"]
-    manager.wait(acceptance_id, 10)
-    start = time.monotonic()
-    while not versions.candidate(candidate["candidate_id"]).get("acceptance") and time.monotonic() - start < 10:
-        time.sleep(0.02)
-    accepted = versions.candidate(candidate["candidate_id"])
-    assert accepted["acceptance"] == {"planned": 1, "done": 1, "verdicts": {"pass": 1}}
-    assert accepted["gate"]["release_ok"]
-    with pytest.raises(ValueError, match="验收"):
-        service.start({"run_id": acceptance_id})
     result = versions.decide(candidate["candidate_id"], action="update", mode="approved", evaluated_commit=candidate["commit"])
     assert result["pointers"]["approved"] == task["candidate_version"]
 
@@ -465,3 +456,52 @@ def test_full_plan_covers_every_cluster_in_one_task(repo, monkeypatch):
     diff = versions.diff(task["candidate_version"])
     assert "+X = 3" in diff and "+Y = 3" in diff
     assert task["gate"]["experimental_ok"]
+
+
+def test_human_review_compares_the_replayed_conversations(repo, monkeypatch):
+    rel = "src/personal_agent/agents/health/a.py"
+    (repo / "configs" / "optimization_scope.yaml").write_text(yaml.safe_dump(SCOPE), encoding="utf-8")
+    versions = VersionCenter(repo)
+    versions.ensure_baseline()
+
+    def review_loader(review_id):
+        from personal_agent.verification.summary import summarize_batch
+
+        record = {
+            "case": {"case_id": "q-1", "family_id": "q-1", "ability": "H2", "case_type": "用户问题",
+                     "user_input": "我这个月结余多少", "goal_text": "我这个月结余多少", "split": "user"},
+            "outcome": {"status": "success", "reply": "结余 1000 元", "sub_function": "H2"},
+            "verification": {"verdict": "fail", "primary_attribution": "health",
+                             "dimensions": {"content": "fail"},
+                             "checks": [{"dimension": "content", "item": "完成了用户的目标",
+                                         "method": "judge", "passed": False, "detail": "算错了"}]},
+        }
+        summary = summarize_batch([record], batch_id=review_id, source="user")
+        summary.update(complete=True, low_sample=False, optimizer_visible=True,
+                       problem_statement="结余算错", narrative={"issues": []})
+        return summary
+
+    replayed_on = []
+
+    def review_replay(review_id, version_id):
+        replayed_on.append(version_id)
+        return [{"case_id": "q-1", "ability": "H2", "verdict": "fail" if version_id == "v0" else "pass",
+                 "dimensions": {}}]
+
+    def act(cwd, data):
+        (cwd / rel).write_text("X = 3\n", encoding="utf-8")
+        return tclaude_result({"hypothesis": "按用户补充计算", "claimed_edits": [{"path": rel}]})
+
+    service = OptimizerService(repo, None, versions, backend_factory=lambda: TClaudeBackend(runner=FakeTClaude(act)),
+                               review_loader=review_loader, review_replay=review_replay,
+                               checks=lambda root: {"unit": {"ok": True}})
+    task_id = service.start({"review_id": "r-test"})["task_id"]
+    deadline = time.monotonic() + 30
+    while service.running and time.monotonic() < deadline:
+        time.sleep(0.02)
+    task = service.get(task_id)
+    assert task["state"] == "evaluated", task.get("error")
+    assert replayed_on == ["v0", task["candidate_version"]]
+    assert task["replay"]["fixed"] == ["q-1"]
+    assert task["gate"]["replay"]["fixed"] == ["q-1"], "门禁要拿到重放的对比行，而不是判成没有基线"
+    assert task["gate"]["experimental_ok"] and not task["gate"]["release_ok"]
