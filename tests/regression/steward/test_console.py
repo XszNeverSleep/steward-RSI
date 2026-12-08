@@ -425,3 +425,10 @@ def test_sessions_survive_a_console_restart(tmp_path, monkeypatch):
     assert items[0]["session_id"] == "s1"
     assert items[0]["last_user"] == "帮我算预算"
     assert items[0]["messages"] == 2
+
+
+def test_testbench_opens_in_a_new_tab():
+    html = (STATIC_DIR / "index.html").read_text(encoding="utf-8")
+    assert 'window.open("/testbench/", "_blank", "noopener")' in html
+    assert 'window.open("/testbench/#review/" + result.id, "_blank", "noopener")' in html
+    assert 'location.assign("/testbench' not in html

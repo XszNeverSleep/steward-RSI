@@ -1313,10 +1313,10 @@ function initAccountControls() {
     reviewAvailable = false;
     status.textContent = `已提交任务评测（${verdictText.get(result.verdict) || "已记录"}），正在打开测试台…`;
     if (typeof result.id === "string" && /^r-[0-9a-f]{16}$/.test(result.id)) {
-      location.assign("/testbench/#review/" + result.id);
+      window.open("/testbench/#review/" + result.id, "_blank", "noopener");
     }
   }, "提交评测失败");
-  $("testbenchBtn").onclick = () => location.assign("/testbench/");
+  $("testbenchBtn").onclick = () => window.open("/testbench/", "_blank", "noopener");
   $("logoutBtn").onclick = () => runAction(async () => {
     await accountJSON("/api/account/logout", {});
     location.replace("/");

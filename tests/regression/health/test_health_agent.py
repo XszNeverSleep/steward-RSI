@@ -15,8 +15,8 @@ from conftest import ScreeningModel
 from personal_agent.agents.health.agent import HealthAgent
 from personal_agent.agents.health.context import HealthContext, HealthError
 from personal_agent.agents.health.model_adapter import TokenlinkHealthClient
-from personal_agent.agents.health.schemas import HealthAction, MediaExtraction
-from personal_agent.agents.health.service import HealthService
+from personal_agent.agents.health.schemas import HealthAbilityResult, HealthAction, MediaExtraction
+from personal_agent.agents.health.service import HealthService, combine
 from personal_agent.agents.health.storage import SQLiteHealthStore
 from personal_agent.contracts.agent import AgentRequest, AgentStatus, Usage
 from personal_agent.contracts.media import MediaRef
@@ -249,6 +249,34 @@ async def test_k3_and_k4(context):
             context, HealthAction(tool="health.k4", arguments={"symptoms": "喘不上气，嘴唇发紫"})
         )
     ).safety_level == "L3"
+
+
+def test_combine_drops_internal_status_lines():
+    internal = HealthAbilityResult(sub_function="H1", explanation="仅返回当前用户的档案。")
+    answer = HealthAbilityResult(sub_function="H4", explanation="建议挂神经内科，择期门诊就诊。")
+    assert combine([internal, answer], "K4").explanation == "建议挂神经内科，择期门诊就诊。"
+    assert combine([internal, HealthAbilityResult(
+        sub_function="H1", explanation="尚无已保存的健康档案。")], "K4").explanation == ""
+
+
+async def test_k4_keeps_internal_profile_read_out_of_the_reply(context):
+    class HeadacheModel(ScreeningModel):
+        def __init__(self):
+            self.verdicts = {"头痛": {"symptom_present": True,
+                                      "triage_departments": ["神经内科"],
+                                      "triage_urgency": "择期门诊"}}
+
+    context.model, context.allow_model_data = HeadacheModel(), True
+    context.store.save_profile(context.owner, {"height_cm": 168.0, "weight_kg": 52.0},
+                               0, context.generation())
+    result = await HealthService().execute(
+        context, HealthAction(tool="health.k4", arguments={"symptoms": "头痛得厉害"})
+    )
+    assert result.status == "success"
+    assert "档案" not in result.explanation
+    assert result.data["steps"][0]["sub_function"] == "H1"
+    assert result.data["steps"][0]["explanation"] == ""
+    assert result.explanation == result.data["steps"][-1]["explanation"]
 
 
 async def test_scope_and_step_budget(context):

@@ -417,6 +417,41 @@ def test_mcp_daily_summaries_include_sleep_minutes(monkeypatch):
     assert "raw_sample_sum" not in item
 
 
+def test_mcp_daily_summaries_deduplicate_overlapping_device_sources(monkeypatch):
+    """Watch and iPhone report the same walk; summing both sources nearly doubles the day."""
+    root = Path(__file__).resolve().parents[3] / "integrations/health/ai-health-sync-ios/mcp-server"
+    monkeypatch.syspath_prepend(str(root))
+    import healthsync_server
+
+    def row(source, value, start, end, metric="steps"):
+        return {"type": metric, "value": value, "unit": "count", "sourceName": source,
+                "startDate": start, "endDate": end}
+
+    watch = [
+        row("Watch", 300, "2026-12-04T01:00:00Z", "2026-12-04T01:10:00Z"),
+        row("Watch", 200, "2026-12-04T02:00:00Z", "2026-12-04T02:10:00Z"),
+    ]
+    phone = [
+        row("iPhone", 280, "2026-12-04T01:02:00Z", "2026-12-04T01:09:00Z"),  # overlapping
+        row("iPhone", 40, "2026-12-04T05:00:00Z", "2026-12-04T05:05:00Z"),   # unique
+    ]
+    day = {"day": "2026-12-04", "type": "steps"}
+    item = healthsync_server.daily_summaries([{**day, "samples": watch + phone}])["2026-12-04"]
+    assert item["raw_sample_sum"] == 540.0  # 500 from Watch + 40 from the non-overlapping sample
+    assert item["source_deduplicated"] is True
+    assert item["count"] == 4  # counts stay sample-based for coverage reporting
+
+    single = healthsync_server.daily_summaries([{**day, "samples": phone}])["2026-12-04"]
+    assert single["raw_sample_sum"] == 320.0
+    assert "source_deduplicated" not in single
+
+    energy = [dict(row, type="activeEnergyBurned", unit="kcal") for row in watch + phone]
+    other = healthsync_server.daily_summaries(
+        [{"day": "2026-12-04", "type": "activeEnergyBurned", "samples": energy}]
+    )["2026-12-04"]
+    assert other["raw_sample_sum"] == 820.0  # non-step metrics keep their existing semantics
+
+
 class TotalsProvider(CoverageProvider):
     """Truncated sample response whose byDay holds the complete per-day sums."""
 

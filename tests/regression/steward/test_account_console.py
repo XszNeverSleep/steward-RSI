@@ -103,7 +103,7 @@ def test_account_identity_and_three_contexts(tmp_path, monkeypatch):
         a, b, reviewer = register("account-a"), register("account-b"), register("reviewer", True)
         status, headers, console_page = request("/", cookie=a)
         assert status == 200 and b'data-account="true"' in console_page
-        assert b'id="testbenchBtn"' in console_page and b'location.assign("/testbench/")' in console_page
+        assert b'id="testbenchBtn"' in console_page and b'window.open("/testbench/", "_blank", "noopener")' in console_page
         assert b'id="historyBtn"' in console_page and b'id="reviewsBtn"' not in console_page
         for script in re.findall(rb"<script>(.*?)</script>", console_page, flags=re.DOTALL):
             assert f"'sha256-{b64encode(hashlib.sha256(script).digest()).decode()}'" in headers["Content-Security-Policy"]

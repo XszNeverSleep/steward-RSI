@@ -155,6 +155,11 @@ def _observation(row: dict) -> dict:
     return kept
 
 
+# Internal status lines of steps that are only data dependencies inside a combination.
+# They must never be stitched into the user-facing explanation.
+INTERNAL_EXPLANATIONS = {"仅返回当前用户的档案。", "尚无已保存的健康档案。"}
+
+
 def combine(steps: list[HealthAbilityResult], label: str) -> HealthAbilityResult:
     level = max((step.safety_level for step in steps), key=lambda x: int(x[1]))
     last = steps[-1]
@@ -183,7 +188,10 @@ def combine(steps: list[HealthAbilityResult], label: str) -> HealthAbilityResult
         sub_function=label,
         data=data,
         explanation="".join(
-            dict.fromkeys(step.explanation for step in steps if step.explanation.strip())
+            dict.fromkeys(
+                step.explanation for step in steps
+                if step.explanation.strip() and step.explanation not in INTERNAL_EXPLANATIONS
+            )
         ),
     )
 
@@ -619,7 +627,10 @@ class HealthService:
                                 "data": {
                                     "conditions": stored.get("conditions", []),
                                     "medications_recorded": bool(stored.get("medications")),
-                                }
+                                },
+                                # An internal read for conditions/medications is not part of
+                                # the triage answer, so keep its status line out of the reply.
+                                "explanation": "",
                             }
                         )
                     )

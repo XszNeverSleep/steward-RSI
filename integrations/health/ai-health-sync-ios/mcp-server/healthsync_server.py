@@ -7,6 +7,7 @@ TLS pinning and Keychain credentials; this process never loads those credentials
 import json
 import math
 import sys
+from collections import defaultdict
 from datetime import date, datetime, timedelta
 
 from cache_security import DEFAULT_TYPES, allowed_types, read_file, require_access
@@ -18,10 +19,12 @@ ADDITIVE_TYPES = {"steps", "activeEnergyBurned", "basalEnergyBurned",
 SLEEP_TYPES = {"sleepAnalysis", "sleepInBed", "sleepAsleep", "sleepAwake", "sleepREM", "sleepCore", "sleepDeep"}
 SLEEP_STAGE_NAMES = {0: "卧床", 1: "睡眠（未分期）", 2: "清醒", 3: "核心睡眠", 4: "深睡", 5: "快速眼动睡眠"}
 ASLEEP_STAGES = {1, 3, 4, 5}
+# HealthKit exports the same walk from the paired Watch and the iPhone. These are
+# additive per-device readings, so summing every source double counts the day.
+SOURCE_DEDUP_TYPES = {"steps", "distanceWalkingRunning", "distanceCycling", "flightsClimbed"}
 
 
-def merged_minutes(samples):
-    """Minutes covered by the union of sample intervals; overlapping sources are not double counted."""
+def merged_intervals(samples):
     intervals = []
     for row in samples:
         if not isinstance(row, dict):
@@ -41,7 +44,51 @@ def merged_minutes(samples):
             merged[-1] = (merged[-1][0], max(end, merged[-1][1]))
         else:
             merged.append((start, end))
-    return round(sum((end - start).total_seconds() for start, end in merged) / 60, 2)
+    return merged
+
+
+def merged_minutes(samples):
+    """Minutes covered by the union of sample intervals; overlapping sources are not double counted."""
+    return round(sum((end - start).total_seconds() for start, end in merged_intervals(samples)) / 60, 2)
+
+
+def deduplicated_additive_sum(rows, metric):
+    """Keep one source per overlapping interval; return (sum, was_deduplicated).
+
+    The source covering the longest union of intervals wins (normally the Watch), and samples
+    from other sources outside those intervals are still counted. A sample without usable
+    timestamps is kept rather than silently dropped. This is an estimate of the HealthKit
+    daily total, not Apple's own statistics query.
+    """
+    values = [float(row["value"]) for row in rows]
+    if metric not in SOURCE_DEDUP_TYPES:
+        return sum(values), False
+    groups = defaultdict(list)
+    for row in rows:
+        groups[str(row.get("sourceName") or "unknown")].append(row)
+    if len(groups) < 2:
+        return sum(values), False
+
+    def span(group):
+        return sum((end - start).total_seconds() for start, end in merged_intervals(group))
+
+    primary = max(
+        groups.items(),
+        key=lambda pair: (span(pair[1]), len(pair[1]), sum(float(row["value"]) for row in pair[1])),
+    )[0]
+    primary_intervals = merged_intervals(groups[primary])
+    total = sum(float(row["value"]) for row in groups[primary])
+    for name, items in groups.items():
+        if name == primary:
+            continue
+        for row in items:
+            intervals = merged_intervals([row])
+            if intervals:
+                start, end = intervals[0]
+                if any(start < end2 and start2 < end for start2, end2 in primary_intervals):
+                    continue
+            total += float(row["value"])
+    return total, True
 
 
 def validated_date(value):
@@ -140,7 +187,8 @@ def daily_summaries(objects):
             continue
         metric = obj.get("type")
         entry = grouped.setdefault(day, {"count": 0, "unit": "", "numeric": [], "categories": {},
-                                         "sleep": [], "additive": metric in ADDITIVE_TYPES})
+                                         "sleep": [], "rows": [], "metric": metric,
+                                         "additive": metric in ADDITIVE_TYPES})
         for sample in obj["samples"]:
             if not isinstance(sample, dict):
                 continue
@@ -156,6 +204,8 @@ def daily_summaries(objects):
                     entry["sleep"].append((value, sample))
             elif isinstance(value, (int, float)) and not isinstance(value, bool) and math.isfinite(value):
                 entry["numeric"].append(float(value))
+                if entry["additive"]:
+                    entry["rows"].append(sample)
     out = {}
     for day, entry in grouped.items():
         nums = entry["numeric"]
@@ -166,7 +216,10 @@ def daily_summaries(objects):
             item.update(average=round(sum(nums) / len(nums), 4),
                         minimum=round(min(nums), 4), maximum=round(max(nums), 4))
             if entry["additive"]:
-                item["raw_sample_sum"] = round(sum(nums), 4)
+                total, deduplicated = deduplicated_additive_sum(entry["rows"], entry["metric"])
+                item["raw_sample_sum"] = round(total, 4)
+                if deduplicated:
+                    item["source_deduplicated"] = True
         if entry["sleep"]:
             stages = {}
             for code, name in SLEEP_STAGE_NAMES.items():
@@ -206,7 +259,8 @@ def tool_get_health_data(args):
                     "coverage": sorted(coverage), "rangeComplete": bool(metric) and len(coverage) == expected_days,
                     "truncated": len(samples) > limit,
                     "byDay": daily_summaries(objects),
-                    "note": "快照按Mac自然日，分页可能受新增样本影响；没有样本不代表没有健康数据或权限已获准。"})
+                    "note": "快照按Mac自然日，分页可能受新增样本影响；没有样本不代表没有健康数据或权限已获准。"
+                            "步数等可累加指标的byDay合计已按来源与时间区间去重，仍非Apple健康官方日总量。"})
 
 
 def tool_health_data_summary(args):

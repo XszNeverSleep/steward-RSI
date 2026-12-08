@@ -320,7 +320,8 @@ def _with_coverage(
             "只能就已有记录的日子做描述性说明；缺测天不按 0 计算，也不能据此判断整周或长期情况。"
         ),
         totals_note=(
-            "coverage_by_day[day].totals 是当天全部缓存样本的原始合计（非Apple官方日总量），"
+            "coverage_by_day[day].totals 是当天缓存样本按来源与时间区间去重后的合计"
+            "（已避免Watch与iPhone同时段双计，仍非Apple官方日总量，可能有小幅差异），"
             "counts 只是样本条数，不能当成步数、千卡或分钟；逐日数值优先用 totals 或 metrics[*].byDay。"
         ),
     )
