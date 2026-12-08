@@ -251,7 +251,7 @@ def health_goal(
             for key, value in facts.items()
             if key in HEALTH_MEMORY_FIELDS
         ) + "]")
-    lines = [f"{m.get('role')}: {m.get('text')}" for m in history if m.get("domain") == HEALTH][-6:]
+    lines = [f"{m.get('role')}: {str(m.get('text') or '')[:300]}" for m in history if m.get("domain") == HEALTH][-20:]
     if lines:
         parts.append("[上文：" + "\n".join(lines) + "]")
     if passed:

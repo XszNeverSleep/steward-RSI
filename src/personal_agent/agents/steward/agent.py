@@ -1156,7 +1156,36 @@ def _pending_text(session: SessionState) -> str:
 
 
 def _history_text(session: SessionState) -> str:
-    return "\n".join(f"{m.get('role')}: {m.get('text')}" for m in session.messages[-6:]) or "无"
+    """Recent turns verbatim, older ones as a short digest so long sessions keep continuity."""
+    messages = session.messages
+    recent = messages[-HISTORY_RECENT:]
+    older = messages[:-HISTORY_RECENT]
+    digest = list(session.history_digest)
+    digest += [
+        f"{m.get('role')}: {_clip_line(m.get('text'), HISTORY_DIGEST_CHARS)}" for m in older
+    ]
+    parts: list[str] = []
+    if digest:
+        parts.append("[更早对话摘要]\n" + "\n".join(digest[-HISTORY_DIGEST_MESSAGES:]))
+    parts.append("\n".join(
+        f"{m.get('role')}: {_clip_line(m.get('text'), HISTORY_MESSAGE_CHARS)}" for m in recent
+    ))
+    text = "\n".join(parts)
+    if not text:
+        return "无"
+    return text[-HISTORY_TEXT_LIMIT:] if len(text) > HISTORY_TEXT_LIMIT else text
+
+
+HISTORY_RECENT = 20
+HISTORY_DIGEST_MESSAGES = 80
+HISTORY_MESSAGE_CHARS = 600
+HISTORY_DIGEST_CHARS = 80
+HISTORY_TEXT_LIMIT = 6000
+
+
+def _clip_line(value: Any, limit: int) -> str:
+    text = str(value or "").replace("\n", " ").strip()
+    return text[:limit] + ("…" if len(text) > limit else "")
 
 
 def _strip_fence(text: str) -> str:

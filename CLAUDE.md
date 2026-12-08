@@ -36,7 +36,7 @@ uv run python -m personal_agent.cli.account_console --help   # 账号控制台 /
 uv run python -m personal_agent.agents.financial.devtools.server --port 8767 --open  # 旧金融测试台（8765 已给 RSI 测试台）
 ```
 
-- CI 目前只跑 `uv run lint-imports`；`pytest` / `ruff` 需要本地跑。确定性测试 1342 条，跑完约 55s；live 测试 24 条。
+- CI 目前只跑 `uv run lint-imports`；`pytest` / `ruff` 需要本地跑。确定性测试 1344 条，跑完约 55s；live 测试 24 条。
 - `live` 测试从 `.env` 的 `TOKENLINK_API_KEY` 读取凭证；`.env` 已被 gitignore。
 - tokenlink 与模型绑定在 `configs/models.yaml`：`sub_agent` → `hy4-flash`；`steward` / `judge` / `verifier` → `hy4`。Optimizer 不走 tokenlink，而是调用本机已登录的 `tclaude`，模型固定为 tclaude 网关的 `claude-hy4[1m]`（`configs/models.yaml` 里的 `optimizer` 角色已不再使用）。各 provider 的 key 由 `cli/wiring._load_provider_keys` 从 `.env` 补进进程，不会静默降级到别的 key。
 - 控制台和测试台都只绑 `127.0.0.1`；局域网入口（`cli/lan*.py`、`cli/console/account_server.py`）是另外启动的 HTTPS 服务，只放行私网段，凭证用 `STEWARD_LAN_PASSWORD` 和邀请码。
@@ -180,7 +180,7 @@ artifacts/traces/<trace_id>.calls.jsonl  每次模型调用的完整 prompt 与�
 
 ## 当前开发状态（2026-12-08，基线版本）
 
-**基线分支是 `steward/tclaude-optimizer`**（已合入 `main` 的 `1875c5a`，`jollyFin` 于 12-08 把 `steward/fenhe` 与本分支合并进 `main`）。它包含 `steward/fenhe` 的全部内容，再加上 tclaude(HY4) Optimizer、RSI 自动迭代、样本预置状态、`cases_v5`、模型判断的请求审核、个股行情、控制台图片上传和化验单逐项解读。全量确定性测试 1342 条通过，ruff 与 import-linter 干净。
+**基线分支是 `steward/tclaude-optimizer`**（已合入 `main` 的 `1875c5a`，`jollyFin` 于 12-08 把 `steward/fenhe` 与本分支合并进 `main`）。它包含 `steward/fenhe` 的全部内容，再加上 tclaude(HY4) Optimizer、RSI 自动迭代、样本预置状态、`cases_v5`、模型判断的请求审核、个股行情、控制台图片上传和化验单逐项解读。全量确定性测试 1344 条通过，ruff 与 import-linter 干净。
 
 分支关系：`main` 已合并 `fin/sub-agent`、`health/sub-agent`、`steward/fenhe` 与 `steward/tclaude-optimizer`；**本分支已快进到 `main` 的 `1875c5a`，之后的修补提交继续在分支上，没有开 MR。** 金融后续开发仍走 `fin/sub-agent`，健康走 `health/sub-agent`。新 session 先读这张表 + `git status`，再决定从哪个能力继续。
 
@@ -344,6 +344,7 @@ artifacts/traces/<trace_id>.calls.jsonl  每次模型调用的完整 prompt 与�
 - `route.md` 必须保留 `{{memory}}` / `{{catalog}}` / `{{pending}}` / `{{history}}` 占位符（`_render` 单次正则替换）；"什么该上升"的细则写在该 prompt 的记忆一节，改规则先改 prompt 再补 fake-model 测试。
 - 汇总：子 Agent 的 explanation 原样分段；多域才调一次协调结论，句中数字不在子结果里就整段丢弃；L2 缺风险提示时追加一行而不是重写。
 - 测试台 `cli/console` 只组装、不写业务：`POST /api/chat|answer|memory` + SSE 事件流；健康令牌在内存，服务必须单进程长跑。
+- 控制台会话跨重启保存在对话日志库（`kind="session"`，加密）：每轮把 messages / Steward state / unit_id 写回；`GET /api/sessions` 给右侧「会话」列表，每项显示该会话最后一条用户消息（服务端截 60 字、界面截 40 字），点击用新的 `session_id` 重载即切换；「新会话」只换 id，旧会话保留在列表。模型上下文：`SessionState` 保留最近 40 条消息（`MAX_CONVERSATION`），路由 prompt 用最近 20 条原文 + 更早的摘要（`history_digest`，每条 80 字，最多 80 条，整体 6000 字上限）；健康 `[上文]` 取最近 20 条健康消息。
 - 控制台支持图片：`/api/chat` 收 `images`（每轮最多 4 张、每张 8MB，mime 白名单），界面有选择/粘贴/拖拽和缩略图。每轮建一个独立的 `InMemoryMediaStore`，只给 `MEDIA_READERS`（steward/financial/health）授权，并把这一轮的模型客户端换成带 media store 的（`build_models(media=media)`）；轮次之间不共享媒体。金融的票据/截图和健康报告/食物/设备截图都走这条路。测试台不同：它用的是 `SimulatedM0Parser`，只给图片的一句话描述。
 
 ## 测试断言约定

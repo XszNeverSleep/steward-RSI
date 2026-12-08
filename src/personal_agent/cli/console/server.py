@@ -271,10 +271,12 @@ class Handler(BaseHTTPRequestHandler):
             return self._send_json(HTTPStatus.OK, {"ok": True, "has_key": bool(ensure_api_key()), "catalog": catalog})
         if path.startswith("/api/events/"):
             return self._stream(path.rsplit("/", 1)[-1])
+        if path == "/api/sessions":
+            return self._send_json(HTTPStatus.OK, {"items": self.app.runtime.list_sessions()})
         if path.startswith("/api/sessions/"):
-            session = self.app.runtime.sessions.get(path.rsplit("/", 1)[-1])
+            session_id = path.rsplit("/", 1)[-1]
             return self._send_json(
-                HTTPStatus.OK, session.snapshot() if session else {"messages": [], "has_state": False}
+                HTTPStatus.OK, self.app.runtime.session(session_id).snapshot()
             )
         return self._send_json(HTTPStatus.NOT_FOUND, {"error": "not found"})
 

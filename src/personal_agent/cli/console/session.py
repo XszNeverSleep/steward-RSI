@@ -2,9 +2,12 @@
 
 from __future__ import annotations
 
+import sqlite3
+import sys
 import threading
 import uuid
 from dataclasses import dataclass, field
+from datetime import UTC, datetime
 from typing import Any
 
 from personal_agent.agents.financial.tools.executor import RetryingToolExecutor
@@ -36,6 +39,7 @@ from personal_agent.runtime.models.recording import (
     deactivate,
     logging_enabled,
 )
+from personal_agent.runtime.storage.encrypted import StoreError
 from personal_agent.runtime.tracing.sinks.jsonl import JsonlSink
 from personal_agent.runtime.tracing.tracer import EventTracer
 
@@ -64,9 +68,11 @@ class Session:
     messages: list[dict[str, Any]] = field(default_factory=list)
     busy: bool = False
     unit_id: str | None = None  # the logged question the next answer belongs to
+    updated_at: str = ""
 
     def snapshot(self) -> dict[str, Any]:
-        return {"session_id": self.session_id, "messages": self.messages, "has_state": bool(self.state)}
+        return {"session_id": self.session_id, "messages": self.messages,
+                "has_state": bool(self.state), "updated_at": self.updated_at}
 
 
 class ConsoleRuntime:
@@ -104,9 +110,83 @@ class ConsoleRuntime:
 
     def session(self, session_id: str) -> Session:
         with self._lock:
-            if session_id not in self.sessions:
-                self.sessions[session_id] = Session(session_id=session_id)
-            return self.sessions[session_id]
+            session = self.sessions.get(session_id)
+        if session is not None:
+            return session
+        session = self._load_session(session_id)
+        with self._lock:
+            return self.sessions.setdefault(session_id, session)
+
+    def _load_session(self, session_id: str) -> Session:
+        """A restarted console restores the conversation from the encrypted log."""
+        if self.transcript is not None:
+            try:
+                record = self.transcript.session(self.owner, session_id)
+            except (StoreError, OSError, ValueError, sqlite3.Error):
+                record = None
+            if record:
+                return Session(
+                    session_id=session_id,
+                    state=record.get("state") or {},
+                    messages=list(record.get("messages") or []),
+                    unit_id=record.get("unit_id"),
+                    updated_at=str(record.get("updated_at") or ""),
+                )
+        return Session(session_id=session_id)
+
+    def save_session(self, session: Session) -> None:
+        """Persist one conversation; a broken store must never fail the chat."""
+        if self.transcript is None:
+            return
+        record = {
+            "session_id": session.session_id,
+            "title": _session_title(session.messages),
+            "updated_at": session.updated_at or _now(),
+            "messages": session.messages,
+            "state": session.state,
+            "unit_id": session.unit_id,
+        }
+        try:
+            self.transcript.save_session(self.owner, record)
+        except (StoreError, OSError, ValueError, sqlite3.Error) as exc:
+            print(f"会话保存失败：{type(exc).__name__}", file=sys.stderr)
+
+    def list_sessions(self) -> list[dict]:
+        """Sidebar entries: newest first, showing the user's last message."""
+        records: dict[str, dict] = {}
+        if self.transcript is not None:
+            try:
+                for record in self.transcript.sessions(self.owner):
+                    records[str(record.get("session_id") or "")] = record
+            except (StoreError, OSError, ValueError, sqlite3.Error):
+                pass
+        with self._lock:
+            live = [(session_id, session) for session_id, session in self.sessions.items() if session.messages]
+        for session_id, session in live:
+            records[session_id] = {
+                "session_id": session_id,
+                "title": _session_title(session.messages),
+                "updated_at": session.updated_at,
+                "messages": session.messages,
+            }
+        items = []
+        for session_id, record in records.items():
+            if not session_id:
+                continue
+            messages = record.get("messages") or []
+            last_user = next(
+                (str(m.get("text") or "") for m in reversed(messages)
+                 if m.get("role") == "user" and m.get("text")),
+                "",
+            )
+            items.append({
+                "session_id": session_id,
+                "title": str(record.get("title") or "")[:60],
+                "last_user": last_user[:60],
+                "messages": len(messages),
+                "updated_at": str(record.get("updated_at") or ""),
+            })
+        return sorted(items, key=lambda item: item["updated_at"], reverse=True)
 
     def reset(self, session_id: str) -> None:
         with self._lock:
@@ -196,6 +276,8 @@ class ConsoleRuntime:
             session.state = output.get("session") or session.state
             session.messages.append({"role": "user", "text": turn.text or _answers_text(turn)})
             session.messages.append({"role": "steward", "text": output.get("explanation") or result.summary})
+            session.updated_at = _now()
+            self.save_session(session)
         payload = {
             "status": result.status.value,
             "text": output.get("explanation") or result.summary,
@@ -260,3 +342,14 @@ def _trace_emitter(emit):
             )
 
     return on_event
+
+
+def _now() -> str:
+    return datetime.now(UTC).isoformat(timespec="seconds")
+
+
+def _session_title(messages: list[dict[str, Any]]) -> str:
+    for message in messages:
+        if message.get("role") == "user" and message.get("text"):
+            return str(message["text"])[:60]
+    return ""

@@ -1067,3 +1067,21 @@ async def test_risk_assessment_can_be_cleared_from_the_drawer(tmp_path):
 
     await turn(steward, make_ctx("", model, constraints={"ui_action": {"action": "forget_risk"}}))
     assert store.load().domain_state["financial"]["risk_assessment"] is None
+
+
+def test_long_session_keeps_recent_turns_and_digests_older():
+    from personal_agent.agents.steward.agent import _history_text
+    from personal_agent.agents.steward.models import SessionState
+
+    session = SessionState()
+    for index in range(45):
+        session.remember("user", f"第 {index} 轮问题")
+        session.remember("steward", f"第 {index} 轮回答")
+
+    assert len(session.messages) == 40
+    assert session.history_digest and "第 0 轮问题" in session.history_digest[0]
+
+    text = _history_text(session)
+    assert "[更早对话摘要]" in text
+    assert "第 44 轮问题" in text and "第 44 轮回答" in text
+    assert "第 0 轮问题" in text  # folded, not forgotten
