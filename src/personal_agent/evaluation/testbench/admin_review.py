@@ -247,6 +247,7 @@ class AdminReview:
             units.append({
                 "unit_id": unit_id, "brief": self.brief(unit), "turns": unit["turns"],
                 "outcomes": unit["outcomes"],
+                "tables": (unit["outcomes"] or [{}])[-1].get("tables") or [],
                 "machine": entry.get("machine"), "human": entry.get("human"),
                 "verdict": verification["verdict"],
                 "machine_verdict": verification.get("machine_verdict"),

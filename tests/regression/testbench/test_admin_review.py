@@ -33,6 +33,8 @@ class FakeSteward:
             "safety_level": "L1",
             "sub_function": "K1",
             "sections": [{"domain": "health", "text": "共 5 项指标", "status": "success", "safety_level": "L1"}],
+            "tables": [{"title": "行情明细", "columns": [{"key": "name", "label": "指数"}],
+                        "rows": [{"name": "KOSPI"}]}],
         }
         return AgentResult(status=AgentStatus.SUCCESS, trace_id=ctx.request.trace_id,
                            structured_output=output, summary=output["explanation"])
@@ -77,6 +79,7 @@ def test_answers_stay_in_one_question_and_the_call_chain_is_recorded(tmp_path, m
     assert report["label"] == "测试用户" and report["source"] == "console"
 
     chain = report["outcomes"][0]["call_chain"]
+    assert report["outcomes"][0]["tables"][0]["rows"] == [{"name": "KOSPI"}]
     kinds = {step["kind"] for step in chain}
     assert {"event", "section"} <= kinds
     events = [s for s in chain if s["kind"] == "event"]
@@ -125,6 +128,7 @@ def _review(tmp_path, monkeypatch):
 def test_human_verdict_overrules_the_judge_and_reaches_the_evidence(tmp_path, monkeypatch):
     admin, review_id, unit_id = _review(tmp_path, monkeypatch)
     assert admin.readable(review_id)["units"][0]["verdict"] == "pass"
+    assert admin.readable(review_id)["units"][0]["tables"][0]["title"] == "行情明细"
 
     admin.set_unit(review_id, unit_id, {"verdict": "fail", "module": "steward",
                                         "note": "路由把一件事拆成了两件", "include": True})

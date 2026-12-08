@@ -213,6 +213,9 @@ const ADMIN = (() => {
       el("details", {}, el("summary", { class: "small" }, "对话原文"),
         ...(unit.turns || []).map((t) => el("div", { class: "small" },
           `${t.role === "user" ? "用户" : "总管"}：${t.text || ""}`))),
+      (unit.tables || []).length ? el("details", { open: "" },
+        el("summary", { class: "small" }, `数据表（${unit.tables.length}，Agent 当轮实际输出）`),
+        ...unit.tables.map(tableNode)) : null,
       el("details", { class: "chain-box" },
         el("summary", { class: "small" }, `调用链（${chain.length} 步，判分看到的就是这份）`),
         el("div", { class: "chain-summary" }, chainSummary(chain)),
@@ -223,6 +226,16 @@ const ADMIN = (() => {
         module, note,
         el("label", { class: "small" }, include, " 纳入本次优化"),
         el("button", { class: "btn primary mini", onclick: () => save(undefined) }, "保存")));
+  }
+
+  function tableNode(table) {
+    const cols = table.columns || [];
+    return el("div", { class: "admin-table" },
+      el("div", { class: "sub-label" }, table.title || ""),
+      el("div", { class: "table-scroll" }, el("table", {},
+        el("thead", {}, el("tr", {}, ...cols.map((c) => el("th", {}, c.label || c.key)))),
+        el("tbody", {}, ...(table.rows || []).map((row) => el("tr", {},
+          ...cols.map((c) => el("td", {}, row[c.key] ?? "—"))))))));
   }
 
   const EVENT_TEXT = {

@@ -125,7 +125,7 @@ src/personal_agent/
 自动迭代 `agent rsi` 全程无人；人工审定走另一条路，入口是测试台左栏带计数的「用户对话审定」和顶栏的「对话审定」（`static/admin.js`，全屏三栏面板，地址带 `#admin` 可直达）。三个人工关口：审定 Verify 结论、审定迭代目标、看 diff 决定。
 
 - **对话记录**（`cli/conversation_log.py`）：控制台（8766）和局域网账号控制台的每一轮都写进加密库 `artifacts/conversation-log/log.sqlite3`（密钥复用 `HEALTH_ENCRYPTION_KEY`，没配就不记录并在启动时打印）。钩子在 `ConsoleRuntime.run_turn`，账号控制台的 `AccountRuntime` 继承它，两边都覆盖到。**不提示用户**（用户决定）。
-- **问题单元**：一条用户消息加它的回复为一个单元；本轮带 `ask_id`，或 Steward 判定意图是 `answer` / `cancel`，就并入当前单元，换题才开新单元。确定性规则，不调模型分组。
+- **问题单元**：一条用户消息加它的回复为一个单元；本轮带 `ask_id`，或 Steward 判定意图是 `answer` / `cancel`，就并入当前单元，换题才开新单元。确定性规则，不调模型分组。每条 outcome 同时保存当轮的 `data.tables`（每表最多 4 张、120 行、12 列，单元格截断），审定页可以展开表核对 Agent 当时实际用的数值。
 - **步骤级调用链**：每轮把控制台调用链面板用的那份事件流压缩成 `outcome.call_chain`（路由意图与分步、交给子 Agent 的指令、工具事件、各段耗时、每个领域的结果、本轮后的记忆视图；上限 80 步）。完整 prompt 和模型原文**不**进日志。判分输入 `final.call_chain` 就是这份，`prompts/user_episode.md` 写了怎么用它归因。
 - **判分与改判**（`evaluation/testbench/admin_review.py`）：逐单元跑 `verify_user_episode`，审定单加密存在同一个库（`owner=admin`、`kind=review`）。判分调用统一带 `reasoning_effort="no_think"`（hy4 不关思考会把输出预算花在推理上、返回空 JSON，判成待定），单条 180s 超时。测试台重启后 `recover()` 会续判停在 `judging` 的审定单。页面每 6 秒自动刷新，新聊的内容会自己出现。页面按「通过/未通过 · 问题出在X」加逐项理由展示；调用链按事件类型翻成中文并给摘要（路由意图、交接指令、模型调用、行情加载/计算、反思、各阶段耗时），不再直接打印 JSON。人工可改判、改责任模块、写备注、决定是否纳入；改判会追加一条 `method="human"` 的检查，`summarize_batch` 的聚类键和 `top_checks` 直接带上人的判断。责任模块复用 `verification/attribution/modules.MODULES`，不另写一份措辞。
 - **迭代目标**：纳入的单元经 `summarize_batch(source="user")` 聚类，人工给每个簇写的改进目标按 `narrative.issues` 放进 summary，经现成的 `evidence_pack` 带给 tclaude；证据样例额外挂上调用链。「预览发给 Optimizer 的内容」调 `OptimizerService.preview`，和真正启动走同一条 `_prepare`。

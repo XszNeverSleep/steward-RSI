@@ -156,6 +156,20 @@ def compact(value: Any, depth: int = 0) -> Any:
     return value
 
 
+def table_view(output: dict[str, Any]) -> list[dict]:
+    """Keep the reply's tables small enough to encrypt with the turn and show in the review page."""
+    out = []
+    for table in (output.get("tables") or [])[:4]:
+        columns = [{"key": str(c.get("key") or "")[:40], "label": str(c.get("label") or c.get("key") or "")[:60]}
+                   for c in (table.get("columns") or [])[:12]]
+        rows = [
+            {key: str(value if value is not None else "—")[:120] for key, value in row.items()}
+            for row in (table.get("rows") or [])[:120]
+        ]
+        out.append({"title": str(table.get("title") or "")[:120], "columns": columns, "rows": rows})
+    return out
+
+
 def outcome_of(output: dict[str, Any], status: str, chain: list[dict], trace_id: str) -> dict[str, Any]:
     """One turn's result in the fields ``verify_user_episode`` reads, plus the call chain."""
     return {
@@ -164,6 +178,7 @@ def outcome_of(output: dict[str, Any], status: str, chain: list[dict], trace_id:
         "sub_function": output.get("sub_function"),
         "reply": str(output.get("explanation") or "")[:REPLY_LIMIT],
         "domains": [s.get("domain") for s in output.get("sections") or [] if s.get("domain")],
+        "tables": table_view(output),
         "trace_id": trace_id,
         "call_chain": chain,
     }
