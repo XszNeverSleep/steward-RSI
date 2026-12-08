@@ -451,7 +451,7 @@ const RSI = (() => {
   }
 
   const STAGE_TEXT = { queued: "排队", plan: "确定优化目标", workspace: "隔离工作区", patch: "HY4 生成修改", tests: "自动测试", targeted: "定向回归",
-    full_train: "完整训练回归", awaiting_user: "等待用户确认", done: "结束" };
+    full_train: "完整训练回归", gate: "门禁评估", awaiting_user: "等待用户确认", done: "结束" };
 
   async function openOptimizer() {
     try {
@@ -472,6 +472,24 @@ const RSI = (() => {
     } catch (e) { toast(e.message, true); }
   }
 
+  function taskProgress(t) {
+    const steps = [["plan", "确定目标"], ["workspace", "隔离工作区"], ["patch", "HY4 改代码"], ["tests", "自动测试"]];
+    if (t.human_review || (t.target_cases || []).length) steps.push(["targeted", t.human_review ? "重放对比" : "定向回归"]);
+    if (t.full_regression) steps.push(["full_train", "完整训练回归"]);
+    steps.push(["gate", "门禁评估"], ["awaiting_user", "等待决定"]);
+    const finished = t.state === "evaluated";
+    const failed = t.state === "error" || t.state === "no_candidate";
+    let current = steps.findIndex(([key]) => key === t.stage);
+    if (finished) current = steps.length;
+    else if (t.stage === "done") current = steps.findIndex(([key]) => key === "patch");
+    else if (current < 0) current = 0;
+    return el("div", { class: "progress" }, ...steps.flatMap(([, label], i) => {
+      const cls = i < current ? "done" : i === current ? (failed ? "failed" : "current") : "";
+      return [el("span", { class: `progress-step ${cls}` }, el("span", { class: "progress-dot" }), label),
+        i < steps.length - 1 ? el("span", { class: "progress-arrow" }, "›") : null];
+    }).filter(Boolean));
+  }
+
   async function openTask(taskId, isCurrent = () => true, onError = (e) => toast(e.message, true)) {
     let t;
     try { t = await api(`/api/optimizer/tasks/${encodeURIComponent(taskId)}`); }
@@ -482,6 +500,7 @@ const RSI = (() => {
       el("div", { class: "kvs" }, chip(STAGE_TEXT[t.stage] || t.stage, "brand"), chip(`父版本 ${t.parent_version}`, "muted"),
         t.candidate_version ? chip(`候选 ${t.candidate_version}`, "warn") : null,
         chip(t.user_batch ? `用户 batch ${t.user_batch}` : `来源 ${t.source_run}`, "muted")),
+      taskProgress(t),
       el("div", { class: "section-title" }, "过程"),
       ...(t.log || []).map((l) => el("div", { class: "small mono" }, `${l.at} [${STAGE_TEXT[l.stage] || l.stage}] ${l.message}`)),
     ];
@@ -607,8 +626,6 @@ const RSI = (() => {
       c.replay && !gate.replay
         ? el("div", { class: "warn-box" }, "重放已经跑过，对比见上方；清单里“没有重放基线”是旧版程序留下的记录。")
         : null,
-      c.acceptance ? el("div", { class: "small" }, `独立验收：${c.acceptance.done}/${c.acceptance.planned} · ${JSON.stringify(c.acceptance.verdicts)}`) : null,
-      c.acceptance_error ? el("div", { class: "warn-box" }, c.acceptance_error) : null,
       report.flowcharts ? el("details", {}, el("summary", {}, "修改前后流程图"), renderFlow(report.flowcharts.before), renderFlow(report.flowcharts.after)) : null,
       el("details", { open: true }, el("summary", {}, "diff"), renderDiff(c.diff)),
       el("div", { class: "form" }, ...field("理由", reason), reviewed),
@@ -620,12 +637,6 @@ const RSI = (() => {
         } }, "查看这次审定") : null,
         el("button", { class: "btn danger", onclick: decide("discard") }, "丢弃候选"),
         el("button", { class: "btn", onclick: decide("keep") }, "保持当前版本"),
-        el("button", { class: "btn", disabled: !gate.experimental_ok || (c.acceptance_run && !c.acceptance_error), onclick: async (e) => {
-          const button = e.currentTarget;
-          button.disabled = true;
-          try { const r = await api(`/api/candidates/${encodeURIComponent(candidateId)}/acceptance`, {}); toast(`独立验收 ${r.acceptance_run}`); }
-          catch (err) { toast(err.message, true); button.disabled = false; }
-        } }, c.acceptance_error ? "重试独立验收" : "申请正式验收（352）"),
         el("button", { class: "btn primary", disabled: !gate.experimental_ok || c.decision, onclick: decide("update", "experimental") }, "实验更新"),
         el("button", { class: "btn primary", disabled: !gate.release_ok || c.decision, onclick: decide("update", "approved") }, "正式更新")));
   }

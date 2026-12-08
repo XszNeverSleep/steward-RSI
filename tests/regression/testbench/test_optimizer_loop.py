@@ -249,11 +249,12 @@ def test_gate_experimental_and_release():
     summary = {"planned": 2, "done": 2, "pending_input": 0, "verdicts": {"pass": 2}}
     ok = candidate_gate.evaluate(guard={"blocked": False}, tests={"unit": {"ok": True}}, baseline_rows=base,
                                  candidate_rows=cand, candidate_summary=summary)
-    assert ok["experimental_ok"] and not ok["release_ok"]
-    released = candidate_gate.evaluate(guard={"blocked": False}, tests={"unit": {"ok": True}}, baseline_rows=base,
-                                       candidate_rows=cand, candidate_summary=summary,
-                                       acceptance_summary={"planned": 3, "done": 3, "verdicts": {"pass": 3}})
-    assert released["release_ok"]
+    assert ok["experimental_ok"] and ok["release_ok"]
+    not_released = candidate_gate.evaluate(
+        guard={"blocked": False}, tests={"unit": {"ok": True}}, baseline_rows=base, candidate_rows=cand,
+        candidate_summary=summary | {"verdicts": {"pass": 1, "fail": 1}},
+    )
+    assert not_released["experimental_ok"] and not not_released["release_ok"]
     worse = candidate_gate.evaluate(guard={"blocked": False}, tests={"unit": {"ok": True}}, baseline_rows=base,
                                     candidate_rows=[_row("a", "fail", hard=True), _row("b", "pass")],
                                     candidate_summary=summary)
@@ -385,20 +386,10 @@ def test_batch_to_candidate_and_review_via_real_worktrees(repo, monkeypatch, rec
     assert task["full_plan"] is True and len(task["plan"]) == 1
     assert task["plan"][0]["state"] == "fixed" and task["plan"][0]["fixed"] == 1
     assert "targeted" not in task  # full training regression already covers every cluster
-    assert task["gate"]["experimental_ok"] and not task["gate"]["release_ok"]
+    assert task["gate"]["experimental_ok"] and task["gate"]["release_ok"]
     assert "+X = 3" in versions.diff(task["candidate_version"])
     assert len(manager.list_runs()) == 2  # the source run is reused as the comparable parent baseline
 
-    acceptance_id = service.nominate_release(candidate["candidate_id"])["acceptance_run"]
-    manager.wait(acceptance_id, 10)
-    start = time.monotonic()
-    while not versions.candidate(candidate["candidate_id"]).get("acceptance") and time.monotonic() - start < 10:
-        time.sleep(0.02)
-    accepted = versions.candidate(candidate["candidate_id"])
-    assert accepted["acceptance"] == {"planned": 1, "done": 1, "verdicts": {"pass": 1}}
-    assert accepted["gate"]["release_ok"]
-    with pytest.raises(ValueError, match="验收"):
-        service.start({"run_id": acceptance_id})
     result = versions.decide(candidate["candidate_id"], action="update", mode="approved", evaluated_commit=candidate["commit"])
     assert result["pointers"]["approved"] == task["candidate_version"]
 

@@ -3,9 +3,7 @@
 * ``experimental_ok`` (§18.1): diff/scope guard clean, automated tests pass, the full training
   run finished with no pending samples, no *new* hard / safety / forbidden failure and no
   per-ability regression beyond the protected threshold.
-* ``release_ok`` (§18.3): experimental_ok + every current training revision passes + the full
-  acceptance (352) run was actually executed and passes. Acceptance only yields pass/fail
-  counts here; its evidence is never handed to the Optimizer.
+* ``release_ok`` (§18.3): experimental_ok + every current training revision passes.
 
 With ``human_review`` the candidate came from the admin review page: a person picked the
 conversations, wrote the goal and reads the diff, and no samples were re-run. Only the guard
@@ -65,7 +63,6 @@ def evaluate(
     baseline_rows: list[dict],
     candidate_rows: list[dict],
     candidate_summary: dict,
-    acceptance_summary: dict | None = None,
     config: dict | None = None,
     human_review: bool = False,
 ) -> dict:
@@ -101,7 +98,6 @@ def evaluate(
                   f"仍失败 {len(replayed['still_failing'])} 条", level="info")
         check("完整训练集全部通过（含追问通过）", False,
               "人工审定模式不做完整训练回归", level="release")
-        check("独立验收（352）已执行", False, "尚未运行；仅在提名正式发布时运行", level="release")
         return {
             "checks": checks,
             "experimental_ok": all(c["passed"] for c in checks if c["level"] == "experimental"),
@@ -151,16 +147,6 @@ def evaluate(
     not_pass = sum(v for k, v in verdicts.items() if k != "pass")
     check("完整训练集全部通过（含追问通过）", planned > 0 and not_pass == 0 and verdicts.get("pass") == planned,
           f"未通过 {not_pass}", level="release")
-    if acceptance_summary is None:
-        check("独立验收（352）已执行", False, "尚未运行；仅在提名正式发布时运行", level="release")
-    else:
-        a_planned = acceptance_summary.get("planned", 0)
-        a_verdicts = acceptance_summary.get("verdicts") or {}
-        a_bad = sum(v for k, v in a_verdicts.items() if k != "pass")
-        check("独立验收完整执行", a_planned > 0 and acceptance_summary.get("done", 0) >= a_planned,
-              f"{acceptance_summary.get('done', 0)}/{a_planned}", level="release")
-        check("独立验收全部通过", a_bad == 0 and a_verdicts.get("pass") == a_planned,
-              f"通过 {a_verdicts.get('pass', 0)}/{a_planned}（详情仅在受控验收页）", level="release")
     release_ok = experimental_ok and all(c["passed"] for c in checks if c["level"] == "release")
     return {
         "checks": checks,

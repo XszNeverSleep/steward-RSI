@@ -117,7 +117,7 @@ src/personal_agent/
 
 - Optimizer 只改 Agent 系统（`src/personal_agent/agents/**`，部分 runtime 目录需要完整回归）；`verification/`、`evaluation/`、`optimization/`、`cli/`、`runtime/models|storage`、`tests/`、`benchmarks/`、`configs/`、`.env*` 都在 `forbidden` 里。修改 `optimization_scope.yaml` 本身也属于人工维护。
 - 不训练、不改模型和推理参数：守卫会拦截 diff 里出现的 `temperature` / `reasoning_effort` / `max_tokens` / `thinking_enabled` / `model_id` 赋值。
-- 352 条 `access=acceptance_only` 的验收样本不进 Verifier 证据、RSI 任务包或 Optimizer；验收运行只能用冻结的数据版本。数据修复只走 `evaluation/testbench/audit.py` 生成新的不可变版本，不能改进行中轮次的分母或参考答案。
+- 352 条 `access=acceptance_only` 的验收样本不进 Verifier 证据、RSI 任务包或 Optimizer，也不能生成 RSI 任务包。**没有独立的验收入口**：正式版（`approved`）只看完整训练回归是否全部通过；数据修复只走 `evaluation/testbench/audit.py` 生成新的不可变版本，不能改进行中轮次的分母或参考答案。
 - 运行列表按 `origin`（`manual` / `optimizer`）分组，Optimizer 自己发起的回归不能混进人工训练评测。
 
 ### 人工审定闭环（真实对话 → Verify → 迭代目标 → Optimizer → 决定）
@@ -130,7 +130,7 @@ src/personal_agent/
 - **判分与改判**（`evaluation/testbench/admin_review.py`）：逐单元跑 `verify_user_episode`，审定单加密存在同一个库（`owner=admin`、`kind=review`）。判分调用统一带 `reasoning_effort="no_think"`（hy4 不关思考会把输出预算花在推理上、返回空 JSON，判成待定），单条 180s 超时。测试台重启后 `recover()` 会续判停在 `judging` 的审定单。页面每 6 秒自动刷新，新聊的内容会自己出现。页面按「通过/未通过 · 问题出在X」加逐项理由展示；调用链按事件类型翻成中文并给摘要（路由意图、交接指令、模型调用、行情加载/计算、反思、各阶段耗时），不再直接打印 JSON。人工可改判、改责任模块、写备注、决定是否纳入；改判会追加一条 `method="human"` 的检查，`summarize_batch` 的聚类键和 `top_checks` 直接带上人的判断。责任模块复用 `verification/attribution/modules.MODULES`，不另写一份措辞。
 - **迭代目标**：纳入的单元经 `summarize_batch(source="user")` 聚类，人工给每个簇写的改进目标按 `narrative.issues` 放进 summary，经现成的 `evidence_pack` 带给 tclaude；证据样例额外挂上调用链。「预览发给 Optimizer 的内容」调 `OptimizerService.preview`，和真正启动走同一条 `_prepare`。
 - **Optimizer 人工模式**：`start({"review_id": …})` → `human_review=True`，不跑定向回归和完整训练回归，但**会把本次审定的对话在父版本与候选版本上各重放一遍**（`AdminReview.replay`，经版本 worker 的 `chat_turn`，同一个判分）作为对比基线。驳回后可带 `feedback` 重试，原话进 `evidence.reviewer_feedback`。
-- **门禁**（`candidate_gate.evaluate(human_review=True)`）：`experimental_ok` 只看守卫、自动测试、有重放基线、且**没有把原本通过的对话改坏**；没有重放基线一律不允许更新实验版。`release_ok` 恒为 False，正式版仍要完整训练加验收。切版本仍走原有的 diff 弹窗确认，回滚入口也在审定页右栏。
+- **门禁**（`candidate_gate.evaluate(human_review=True)`）：`experimental_ok` 只看守卫、自动测试、有重放基线、且**没有把原本通过的对话改坏**；没有重放基线一律不允许更新实验版。`release_ok` 恒为 False，正式版仍要完整训练回归。切版本仍走原有的 diff 弹窗确认，回滚入口也在审定页右栏。
 - 接口在 `/api/admin/*`（已列入 `server.py` 的 `SENSITIVE`，POST 需同源 Origin）。局域网管理员经 `lan_viewer` 反代可用，普通成员访问不到。
 
 ### 样本的前置状态（`evaluation/testbench/fixtures.py`）
