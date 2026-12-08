@@ -36,7 +36,7 @@ uv run python -m personal_agent.cli.account_console --help   # 账号控制台 /
 uv run python -m personal_agent.agents.financial.devtools.server --port 8767 --open  # 旧金融测试台（8765 已给 RSI 测试台）
 ```
 
-- CI 目前只跑 `uv run lint-imports`；`pytest` / `ruff` 需要本地跑。确定性测试 1295 条，跑完约 50s；live 测试 24 条。
+- CI 目前只跑 `uv run lint-imports`；`pytest` / `ruff` 需要本地跑。确定性测试 1316 条，跑完约 50s；live 测试 24 条。
 - `live` 测试从 `.env` 的 `TOKENLINK_API_KEY` 读取凭证；`.env` 已被 gitignore。
 - tokenlink 与模型绑定在 `configs/models.yaml`：`sub_agent` → `hy4-flash`；`steward` / `judge` / `verifier` → `hy4`。Optimizer 不走 tokenlink，而是调用本机已登录的 `tclaude`，模型固定为 tclaude 网关的 `claude-hy4[1m]`（`configs/models.yaml` 里的 `optimizer` 角色已不再使用）。各 provider 的 key 由 `cli/wiring._load_provider_keys` 从 `.env` 补进进程，不会静默降级到别的 key。
 - 控制台和测试台都只绑 `127.0.0.1`；局域网入口（`cli/lan*.py`、`cli/console/account_server.py`）是另外启动的 HTTPS 服务，只放行私网段，凭证用 `STEWARD_LAN_PASSWORD` 和邀请码。
@@ -178,11 +178,11 @@ artifacts/traces/<trace_id>.calls.jsonl  每次模型调用的完整 prompt 与�
 - 分支：`fin/<capability>`、`health/<capability>`、`shared/<topic>`；`main` 只接受人工合并。
 - 每个能力单独一个测试文件；功能代码放在该能力的独立目录里，例如 `agents/financial/diagnosis/`。不要为每个能力散落一堆小文件。
 
-## 当前开发状态（2026-12-07，基线版本）
+## 当前开发状态（2026-12-08，基线版本）
 
-**基线分支是 `steward/tclaude-optimizer`**（当前 HEAD `51705df`）。它包含 `steward/fenhe` 的全部内容，再加上 tclaude(HY4) Optimizer、RSI 自动迭代、样本预置状态、`cases_v5`、模型判断的请求审核、个股行情、控制台图片上传和化验单逐项解读。全量确定性测试 1295 条通过，ruff 与 import-linter 干净。
+**基线分支是 `steward/tclaude-optimizer`**（当前 HEAD `e6b6a18`，已含 `jollyFin` 于 12-08 推送的 review 目标持久化、公开查看器等改动）。它包含 `steward/fenhe` 的全部内容，再加上 tclaude(HY4) Optimizer、RSI 自动迭代、样本预置状态、`cases_v5`、模型判断的请求审核、个股行情、控制台图片上传和化验单逐项解读。全量确定性测试 1316 条通过，ruff 与 import-linter 干净。
 
-分支关系：`main` 已合并 `fin/sub-agent` 与 `health/sub-agent`；RSI 闭环、账号控制台和局域网入口原先在 `steward/fenhe`（尚未合回 `main`）。**本分支领先 `main` 25 个提交，且只存在于本机，没有推送、没有开 MR。** 金融后续开发仍走 `fin/sub-agent`，健康走 `health/sub-agent`。新 session 先读这张表 + `git status`，再决定从哪个能力继续。
+分支关系：`main` 已合并 `fin/sub-agent` 与 `health/sub-agent`；RSI 闭环、账号控制台和局域网入口原先在 `steward/fenhe`（尚未合回 `main`）。**本分支领先 `main` 32 个提交，已推送到 `origin/steward/tclaude-optimizer`，没有开 MR；`origin/steward/fenhe` 当前与本分支同一提交。** 金融后续开发仍走 `fin/sub-agent`，健康走 `health/sub-agent`。新 session 先读这张表 + `git status`，再决定从哪个能力继续。
 
 版本中心（`refs/rsi/versions/*`）里：`approved` 仍是 `v0`；`experimental` 指向 **`v3`**，即基线提交 `cc3b4ae`（候选 `c-4191a989`，父版本 `v2`）。`v3` 是**人工登记**的：登记时没有跑自动回归评测，它的门禁记录为“未评测”，不代表通过了非退化检查。RSI 和测试台按版本运行时，现在用到的就是这份代码。`v3` 之后的改动（科室库拆分、个股行情、控制台图片上传、化验单逐项解读）**还没有登记成新版本**，按版本运行时仍跑 `v3` 的旧代码。
 
@@ -372,7 +372,7 @@ artifacts/traces/<trace_id>.calls.jsonl  每次模型调用的完整 prompt 与�
 - `agents/base.py` 的 `load_capabilities` / `load_stages` 是 stub；financial 暂时在 `agents/financial/agent.py` 里本地加载 YAML，等 shared loader 实现后替换。
 - `runtime/tools` 的共享 `ToolExecutor`、`UserProfileStore`、`runtime.models.replay` 仍是 stub；金融用自带 `RetryingToolExecutor`。
 - CLI 里 `run` / `console` / `testbench` / `rsi` 可用，`trace` / `verify` / `eval` / `optimize` / `compare` / `review` 仍是 `NotImplementedError`；这些仍需从测试台操作。`verification/verifier.py` 的通用 `Verifier` 协议也还没有实现，测试台用的是 `episode.py` 那一套。
-- **基线分支尚未合回 `main`，也未推送**：`steward/tclaude-optimizer` 领先 `main` 25 个提交，只在本机。合并前需要先确认下面这条 held-out 约定。
+- **基线分支尚未合回 `main`**：`steward/tclaude-optimizer` 领先 `main` 32 个提交，已推送到 origin。合并前需要先确认下面这条 held-out 约定。
 - **版本登记不会自动跟随工作区**：按版本运行（RSI、测试台里选版本）用的是版本中心里登记的那个提交，工作区里新改的代码不会自动生效。改完 Agent 或评测装置后，要把当前提交重新登记成新版本并移动 `experimental` 指针，否则下一轮跑的还是旧代码。当前 `v3` 是人工登记的，未经过自动回归评测。
 - **RSI 的通过率噪音较大**：同一批 64 条多次运行的通过数波动约 ±3，而目前每轮提升通常只有 1–2 条。单轮结果不足以说明改进，需要重复运行或换用更稳的判分方式；判定也没有防单条退化的门槛。
 - **测试台的图片样本仍只拿到一句话描述**：`steward_adapter` 默认用 `SimulatedM0Parser`，拿不到图片里的具体数字。`cases_v5` 已把 5 条这类样本的期望改成按描述可判断的内容；其余多模态样本在这条路径上仍可能失败，接真实读图通道前不要把它们当作 Agent 的缺陷。控制台已走真实的 `ModelMediaParser`，两条链路不一样。
