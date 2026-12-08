@@ -36,7 +36,7 @@ uv run python -m personal_agent.cli.account_console --help   # 账号控制台 /
 uv run python -m personal_agent.agents.financial.devtools.server --port 8767 --open  # 旧金融测试台（8765 已给 RSI 测试台）
 ```
 
-- CI 目前只跑 `uv run lint-imports`；`pytest` / `ruff` 需要本地跑。确定性测试 1316 条，跑完约 50s；live 测试 24 条。
+- CI 目前只跑 `uv run lint-imports`；`pytest` / `ruff` 需要本地跑。确定性测试 1342 条，跑完约 55s；live 测试 24 条。
 - `live` 测试从 `.env` 的 `TOKENLINK_API_KEY` 读取凭证；`.env` 已被 gitignore。
 - tokenlink 与模型绑定在 `configs/models.yaml`：`sub_agent` → `hy4-flash`；`steward` / `judge` / `verifier` → `hy4`。Optimizer 不走 tokenlink，而是调用本机已登录的 `tclaude`，模型固定为 tclaude 网关的 `claude-hy4[1m]`（`configs/models.yaml` 里的 `optimizer` 角色已不再使用）。各 provider 的 key 由 `cli/wiring._load_provider_keys` 从 `.env` 补进进程，不会静默降级到别的 key。
 - 控制台和测试台都只绑 `127.0.0.1`；局域网入口（`cli/lan*.py`、`cli/console/account_server.py`）是另外启动的 HTTPS 服务，只放行私网段，凭证用 `STEWARD_LAN_PASSWORD` 和邀请码。
@@ -180,11 +180,11 @@ artifacts/traces/<trace_id>.calls.jsonl  每次模型调用的完整 prompt 与�
 
 ## 当前开发状态（2026-12-08，基线版本）
 
-**基线分支是 `steward/tclaude-optimizer`**（当前 HEAD `e6b6a18`，已含 `jollyFin` 于 12-08 推送的 review 目标持久化、公开查看器等改动）。它包含 `steward/fenhe` 的全部内容，再加上 tclaude(HY4) Optimizer、RSI 自动迭代、样本预置状态、`cases_v5`、模型判断的请求审核、个股行情、控制台图片上传和化验单逐项解读。全量确定性测试 1316 条通过，ruff 与 import-linter 干净。
+**基线分支是 `steward/tclaude-optimizer`**（已合入 `main` 的 `1875c5a`，`jollyFin` 于 12-08 把 `steward/fenhe` 与本分支合并进 `main`）。它包含 `steward/fenhe` 的全部内容，再加上 tclaude(HY4) Optimizer、RSI 自动迭代、样本预置状态、`cases_v5`、模型判断的请求审核、个股行情、控制台图片上传和化验单逐项解读。全量确定性测试 1342 条通过，ruff 与 import-linter 干净。
 
-分支关系：`main` 已合并 `fin/sub-agent` 与 `health/sub-agent`；RSI 闭环、账号控制台和局域网入口原先在 `steward/fenhe`（尚未合回 `main`）。**本分支领先 `main` 32 个提交，已推送到 `origin/steward/tclaude-optimizer`，没有开 MR；`origin/steward/fenhe` 当前与本分支同一提交。** 金融后续开发仍走 `fin/sub-agent`，健康走 `health/sub-agent`。新 session 先读这张表 + `git status`，再决定从哪个能力继续。
+分支关系：`main` 已合并 `fin/sub-agent`、`health/sub-agent`、`steward/fenhe` 与 `steward/tclaude-optimizer`；**本分支已快进到 `main` 的 `1875c5a`，之后的修补提交继续在分支上，没有开 MR。** 金融后续开发仍走 `fin/sub-agent`，健康走 `health/sub-agent`。新 session 先读这张表 + `git status`，再决定从哪个能力继续。
 
-版本中心（`refs/rsi/versions/*`）里：`approved` 仍是 `v0`；`experimental` 指向 **`v3`**，即基线提交 `cc3b4ae`（候选 `c-4191a989`，父版本 `v2`）。`v3` 是**人工登记**的：登记时没有跑自动回归评测，它的门禁记录为“未评测”，不代表通过了非退化检查。RSI 和测试台按版本运行时，现在用到的就是这份代码。`v3` 之后的改动（科室库拆分、个股行情、控制台图片上传、化验单逐项解读）**还没有登记成新版本**，按版本运行时仍跑 `v3` 的旧代码。
+版本中心（`refs/rsi/versions/*`）里：`approved` 仍是 `v0`；`experimental` 指向 **`v6`**（候选 `c-8e6e42fb`，父版本 `v3`，提交 `f6fa8d8`），来自人工审定模式的一轮优化，门禁 `experimental_ok`，只修了 F4 的存款口径和按结余月数。`v3` 是人工登记的基线，没有跑自动回归评测。工作区里的新改动不会自动进入版本中心；按版本运行（RSI、测试台选版本）仍用登记的那个提交。
 
 | 能力 | 状态 | 位置 / 备注 |
 |---|---|---|
@@ -340,7 +340,7 @@ artifacts/traces/<trace_id>.calls.jsonl  每次模型调用的完整 prompt 与�
 - 调用方已有的状态（账本、风险测评结果等）通过 `constraints` 透传给金融 Agent，键名见 `adapters.SEED_KEYS`，与 `profile` 同一套约定；Steward 自己不保存账本，只负责往返传递。
 - 追问：金融直接用它的 `clarification.questions`；健康四种情况（补字段 / 确认 / L3 / 规划器追问）分别映射成 `resume_token`、`confirmation_id+approved`、直达、新任务。确认只认界面点击或明确肯定。
 - 记忆：金融事实与健康档案同存 `artifacts/health/health.sqlite3`（AES-GCM，按 owner + kind 分区；`kind=memory` / `kind=profile`）。健康删除只删自己的 kind，不会带走金融记忆。`HEALTH_DATA_DIR` / `HEALTH_ENCRYPTION_KEY` 同时配置才启用；缺一个直接报错，密钥错误不降级。旧 `artifacts/memory/<owner>.json` 首次启动迁移进加密库后删除。
-- 上升规则（代码）：路由模型从原话抽 `mentioned_facts`；答题卡里成功提交的财务字段按 `task_id` 累积，F2 整体 success 后一次性入库（`source=user_answer`）；F2 结论只进 `domain_state.financial.last_diagnosis`，永远不进 `facts` / `constraints.profile`。健康答题卡只把稳定身体字段（身高/体重/年龄/性别/活动量/目标）写进 `domain_state.health`（同一加密库，可在记忆面板清除）；症状、用药、报告值不自动入记忆。健康答案同时写一条本会话用户历史，健康追问的 `[上文]` 能看到；单位 `67KG`/`175cm` 在续跑前归一化成数字。`declined` 里的一律不再提。
+- 上升规则（代码）：路由模型从原话抽 `mentioned_facts`；答题卡里成功提交的财务字段按 `task_id` 累积，F2 整体 success 后一次性入库（`source=user_answer`）；F2 结论只进 `domain_state.financial.last_diagnosis`，永远不进 `facts` / `constraints.profile`。**完成的风险问卷**（F5 `data.assessment`，只认完成后的测评，不存半途答案）存进 `domain_state.financial.risk_assessment`（等级、分数、测评日期、8 题答案、有效期），之后每次给金融 Agent 的 handoff 自动填回 `constraints["risk_assessment"]`；有效期 1 年由 F5 判断，过期重新测评后用新结果覆盖。记忆面板里与健康档案平级展示，可单独清除。健康答题卡只把稳定身体字段（身高/体重/年龄/性别/活动量/目标）写进 `domain_state.health`（同一加密库，可在记忆面板清除）；症状、用药、报告值不自动入记忆。健康答案同时写一条本会话用户历史，健康追问的 `[上文]` 能看到；单位 `67KG`/`175cm` 在续跑前归一化成数字。`declined` 里的一律不再提。
 - `route.md` 必须保留 `{{memory}}` / `{{catalog}}` / `{{pending}}` / `{{history}}` 占位符（`_render` 单次正则替换）；"什么该上升"的细则写在该 prompt 的记忆一节，改规则先改 prompt 再补 fake-model 测试。
 - 汇总：子 Agent 的 explanation 原样分段；多域才调一次协调结论，句中数字不在子结果里就整段丢弃；L2 缺风险提示时追加一行而不是重写。
 - 测试台 `cli/console` 只组装、不写业务：`POST /api/chat|answer|memory` + SSE 事件流；健康令牌在内存，服务必须单进程长跑。
@@ -372,7 +372,7 @@ artifacts/traces/<trace_id>.calls.jsonl  每次模型调用的完整 prompt 与�
 - `agents/base.py` 的 `load_capabilities` / `load_stages` 是 stub；financial 暂时在 `agents/financial/agent.py` 里本地加载 YAML，等 shared loader 实现后替换。
 - `runtime/tools` 的共享 `ToolExecutor`、`UserProfileStore`、`runtime.models.replay` 仍是 stub；金融用自带 `RetryingToolExecutor`。
 - CLI 里 `run` / `console` / `testbench` / `rsi` 可用，`trace` / `verify` / `eval` / `optimize` / `compare` / `review` 仍是 `NotImplementedError`；这些仍需从测试台操作。`verification/verifier.py` 的通用 `Verifier` 协议也还没有实现，测试台用的是 `episode.py` 那一套。
-- **基线分支尚未合回 `main`**：`steward/tclaude-optimizer` 领先 `main` 32 个提交，已推送到 origin。合并前需要先确认下面这条 held-out 约定。
+- **held-out 约定仍待确认**：`steward/tclaude-optimizer` 已合入 `main`（`1875c5a`）。下面这条 held-out 约定仍需确认。
 - **版本登记不会自动跟随工作区**：按版本运行（RSI、测试台里选版本）用的是版本中心里登记的那个提交，工作区里新改的代码不会自动生效。改完 Agent 或评测装置后，要把当前提交重新登记成新版本并移动 `experimental` 指针，否则下一轮跑的还是旧代码。当前 `v3` 是人工登记的，未经过自动回归评测。
 - **RSI 的通过率噪音较大**：同一批 64 条多次运行的通过数波动约 ±3，而目前每轮提升通常只有 1–2 条。单轮结果不足以说明改进，需要重复运行或换用更稳的判分方式；判定也没有防单条退化的门槛。
 - **测试台的图片样本仍只拿到一句话描述**：`steward_adapter` 默认用 `SimulatedM0Parser`，拿不到图片里的具体数字。`cases_v5` 已把 5 条这类样本的期望改成按描述可判断的内容；其余多模态样本在这条路径上仍可能失败，接真实读图通道前不要把它们当作 Agent 的缺陷。控制台已走真实的 `ModelMediaParser`，两条链路不一样。

@@ -1012,6 +1012,15 @@ function renderMemorySheet(doc, health, text) {
   const fields = (health && health.fields) || [];
   const healthRows = fields.map((f) => `
     <div class="fact"><span class="k">${esc(f.label || f.key)}</span><span class="v">${esc(f.value || "已记录")}</span></div>`).join("");
+  const RISK_LEVEL_CN = { conservative: "保守型", moderate: "稳健型", balanced: "平衡型", growth: "成长型", aggressive: "进取型" };
+  const risk = (((doc.domain_state || {}).financial || {}).risk_assessment) || null;
+  const riskBlock = risk ? `
+    <div class="group">风险测评 · 加密</div>
+    <div class="fact"><span class="k">风险等级</span><span class="v">${esc(risk.level_cn || RISK_LEVEL_CN[risk.level] || risk.level)}${risk.score != null ? `（${esc(risk.score)} 分）` : ""}</span></div>
+    <div class="fact"><span class="k">测评日期</span><span class="v">${esc(risk.assessed_at || "")}${risk.expires_on ? ` · 有效期至 ${esc(risk.expires_on)}` : ""}</span></div>
+    <div class="sub">完成过的风险问卷会保存一年，下次做资产配置不用重答；过期后会自动重新测评。
+      <button class="small" id="forgetRisk">清除风险测评</button>
+    </div>` : "";
   const healthBlock = health ? `
     <div class="group">个人健康档案 · ${health.storage === "encrypted" ? "加密存储" : "临时存储"}</div>
     ${health.error ? `<div class="sub" style="color:var(--warn)">读取失败：${esc(health.error)}</div>` : ""}
@@ -1023,16 +1032,34 @@ function renderMemorySheet(doc, health, text) {
   $("memorySheet").innerHTML = `
     <button class="ghost small close" type="button" data-close-drawer>关闭</button>
     <h2>记忆</h2>
-    <div class="sub" style="margin-bottom:12px">只保存你明确说过的财务数字；健康档案由健康助手管理，同一加密库、按域分开。</div>
+    <div class="sub" style="margin-bottom:12px">只保存你明确说过的财务数字和完成过的风险测评；健康档案由健康助手管理，同一加密库、按域分开。</div>
     ${rows || `<div class="empty">还没有记住任何财务内容。试试说“我月收入 2 万”。</div>`}
     ${healthMemoryBlock}
     ${insight}
+    ${riskBlock}
     ${healthBlock}`;
   $("memorySheet").querySelectorAll("button[data-key]").forEach((b) => {
     b.onclick = () => forgetFact(b.dataset.key, null);
   });
   const forgetHealth = $("memorySheet").querySelector("#forgetHealth");
   if (forgetHealth) forgetHealth.onclick = forgetHealthMemory;
+  const forgetRisk = $("memorySheet").querySelector("#forgetRisk");
+  if (forgetRisk) forgetRisk.onclick = forgetRiskAssessment;
+}
+
+async function forgetRiskAssessment() {
+  try {
+    const resp = await fetch("/api/memory", {
+      method: "POST", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ ...sessionBody, action: "forget_risk", thinking_enabled: thinkingEnabled }),
+    });
+    const data = await resp.json();
+    if (accountMode && !resp.ok) throw new Error(data.error || `HTTP ${resp.status}`);
+    addMeta("已清除风险测评");
+    openMemory();
+  } catch (err) {
+    addMeta("清除失败：" + err.message);
+  }
 }
 
 async function forgetHealthMemory() {

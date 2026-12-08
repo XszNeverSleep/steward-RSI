@@ -1026,3 +1026,44 @@ async def test_health_memory_can_be_cleared_from_the_drawer(tmp_path):
     await turn(steward, make_ctx("", idle, constraints={"ui_action": {"action": "forget_health"}}))
 
     assert store.load().domain_state["health"]["fields"] == {}
+
+
+RISK_ASSESSMENT_DATA = {
+    "steps": [{
+        "capability": "F5",
+        "status": "need_info",
+        "data": {
+            "assessment": {"level": "balanced", "level_cn": "平衡型", "total_score": 24,
+                           "assessed_at": "2026-12-08", "expires_on": "2027-12-08"},
+            "state": {"answers": {"1": "B", "2": "E", "3": "C"}},
+        },
+    }]
+}
+
+
+async def test_completed_risk_assessment_is_remembered_and_reused(tmp_path):
+    model = FakeModel(routes=[plan(step("s1", "financial", "我有 20 万闲钱怎么理财")),
+                              plan(step("s1", "financial", "我有 20 万闲钱怎么理财"))])
+    financial = FakeAgent("financial", [product(data=RISK_ASSESSMENT_DATA), product(explanation="配置如下。")])
+    _, steward = build(tmp_path, model, financial=financial)
+
+    await turn(steward, make_ctx("我有 20 万闲钱怎么理财", model))
+    store = JsonMemoryStore(tmp_path, owner="tester")
+    saved = store.load().domain_state["financial"]["risk_assessment"]
+    assert saved["level"] == "balanced" and saved["score"] == 24
+    assert saved["level_cn"] == "平衡型" and saved["answers"] == {"1": "B", "2": "E", "3": "C"}
+
+    await turn(steward, make_ctx("我有 20 万闲钱怎么理财", model))
+    seeded = financial.requests[1].constraints["risk_assessment"]
+    assert seeded["level"] == "balanced" and seeded["assessed_at"] == "2026-12-08"
+    assert seeded["answers"] == {"1": "B", "2": "E", "3": "C"}
+
+
+async def test_risk_assessment_can_be_cleared_from_the_drawer(tmp_path):
+    store = JsonMemoryStore(tmp_path, owner="tester")
+    store.set_domain_state("financial", {"risk_assessment": {"level": "balanced", "assessed_at": "2026-12-08"}})
+    model = FakeModel()
+    _, steward = build(tmp_path, model, financial=FakeAgent("financial", []))
+
+    await turn(steward, make_ctx("", model, constraints={"ui_action": {"action": "forget_risk"}}))
+    assert store.load().domain_state["financial"]["risk_assessment"] is None

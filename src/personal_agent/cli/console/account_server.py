@@ -296,6 +296,12 @@ def account_handler(accounts, store, models, judge, transcript=None, bridge=None
                         raw.get("domain_state", {}).pop("health", None)
                     return raw
                 memory_store.mutate(owner, "memory", clear)
+            elif action == "forget_risk":
+                def clear_risk(raw):
+                    if raw is not None:
+                        (raw.get("domain_state", {}).get("financial") or {}).pop("risk_assessment", None)
+                    return raw
+                memory_store.mutate(owner, "memory", clear_risk)
             elif action != "view":
                 raise ValueError("未开放此操作")
             doc = memory.view()
