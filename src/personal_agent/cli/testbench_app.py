@@ -137,7 +137,15 @@ class TestbenchExtension:
             diff = ""
             if candidate.get("version_id"):
                 diff = self.versions.diff(candidate["version_id"])[:400_000]
-            return candidate | {"diff": diff}
+            extra = {}
+            if candidate.get("task_id"):
+                try:
+                    task = self.optimizer.get(candidate["task_id"])
+                except (ValueError, OSError):
+                    task = {}
+                # The decision page shows the replay comparison and links back to the review.
+                extra = {k: task[k] for k in ("replay", "review_id") if task.get(k)}
+            return candidate | {"diff": diff} | extra
         if route == "/api/optimizer/tasks":
             return self.optimizer.list()
         if m := re.fullmatch(r"/api/optimizer/tasks/(t-[a-z0-9]+)", route):

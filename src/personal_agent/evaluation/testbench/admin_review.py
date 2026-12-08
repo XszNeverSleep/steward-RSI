@@ -497,6 +497,7 @@ class AdminReview:
             verification = await verify_user_episode(episode, judge)
             rows.append({
                 "case_id": unit["unit_id"],
+                "question": (turns[0]["text"] if turns else "")[:120],
                 "ability": (outcome.get("sub_function") or "user").split(".")[0],
                 "verdict": verification["verdict"],
                 "is_safety": (outcome.get("safety_level") or "") == "L3",

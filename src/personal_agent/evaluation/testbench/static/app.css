@@ -146,6 +146,11 @@ input, select, textarea { font: inherit; }
 .bar-row .num { text-align: right; color: var(--muted); font-variant-numeric: tabular-nums; }
 .kv { display: flex; justify-content: space-between; font-size: 12px; padding: 4px 0; border-bottom: 1px dashed #eef0f3; }
 .kv:last-child { border-bottom: none; }
+.replay-row { display: grid; grid-template-columns: 7.5em 1.4fr auto 1.6fr; gap: 8px; align-items: center;
+  font-size: 12px; padding: 6px 0; border-bottom: 1px dashed #eef0f3; }
+.replay-row:last-child { border-bottom: none; }
+.replay-row .mono { overflow-wrap: anywhere; }
+.replay-verdict { display: flex; gap: 4px; align-items: center; white-space: nowrap; }
 
 .filters { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; margin-bottom: 10px; }
 .filters input, .dropdown-trigger { border: 1px solid var(--line); border-radius: 8px; padding: 6px 10px; background: #fff; }

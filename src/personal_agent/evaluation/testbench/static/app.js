@@ -675,7 +675,8 @@ function renderSpec(c) {
 function openModal(title, ...nodes) {
   closeDropdown();
   $("modal-title").textContent = title;
-  $("modal-body").replaceChildren(...nodes);
+  // null slips in whenever a section is conditionally omitted; replaceChildren would print "null".
+  $("modal-body").replaceChildren(...nodes.filter((node) => node !== null && node !== undefined && node !== false));
   $("modal").classList.remove("hidden");
 }
 function closeModal() {

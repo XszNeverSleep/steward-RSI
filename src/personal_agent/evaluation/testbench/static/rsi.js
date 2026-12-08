@@ -547,6 +547,27 @@ const RSI = (() => {
   }
 
   // ---------------------------------------------------------------- candidate decision
+  function replayBox(replay) {
+    const text = { pass: ["通过", "pass"], fail: ["未通过", "fail"], inconclusive: ["待定", "warn"] };
+    const mark = (row) => {
+      const [label, kind] = text[row?.verdict] || ["未比较", "muted"];
+      return chip(label, kind);
+    };
+    const base = Object.fromEntries((replay.baseline_rows || []).map((r) => [r.case_id, r]));
+    const cand = Object.fromEntries((replay.candidate_rows || []).map((r) => [r.case_id, r]));
+    const ids = [...new Set([...Object.keys(base), ...Object.keys(cand)])];
+    return el("div", {},
+      el("div", { class: "section-title" }, "重放对比"),
+      el("div", { class: "small muted" },
+        `同一批审定的对话在父版本 ${replay.parent_version || "?"} 与候选 ${replay.candidate_version || "?"} 上各跑一遍：` +
+        `修复 ${(replay.fixed || []).length} 条，退化 ${(replay.regressed || []).length} 条，仍失败 ${(replay.still_failing || []).length} 条`),
+      ...ids.map((id) => el("div", { class: "replay-row" },
+        el("span", { class: "mono" }, id),
+        el("span", {}, (base[id]?.question || cand[id]?.question || "").slice(0, 60) || "—"),
+        el("span", { class: "replay-verdict" }, mark(base[id]), el("span", { class: "muted" }, " → "), mark(cand[id])),
+        el("span", { class: "small muted" }, (cand[id]?.explanation || "").slice(0, 90)))));
+  }
+
   async function openDecision(candidateId) {
     let c;
     try { c = await api(`/api/candidates/${encodeURIComponent(candidateId)}`); } catch (e) { return toast(e.message, true); }
@@ -566,19 +587,28 @@ const RSI = (() => {
       } catch (e) { toast(e.message, true); }
     };
     const report = c.report || {};
-    openModal(`候选 ${candidateId} · 是否更新？`,
+    openModal(`候选 ${candidateId} · ${c.parent || "?"} → ${c.version_id || "?"} · 是否更新？`,
       el("div", { class: "kvs" }, chip(`父版本 ${c.parent}`, "muted"), chip(`候选版本 ${c.version_id || "—"}`, "warn"), chip(`commit ${(c.commit || "").slice(0, 10)}`, "muted"),
         chip(gate.experimental_ok ? "可实验更新" : "未满足实验更新条件", gate.experimental_ok ? "pass" : "fail"),
         chip(gate.release_ok ? "可正式更新" : "正式发布门禁未满足", gate.release_ok ? "pass" : "warn")),
       el("div", { class: "small muted" }, "更新只切换版本指针：新会话/新运行使用新版本，正在进行的会话继续使用旧版本；HY4 模型与参数不变；可随时确认回滚。"),
       report.summary ? el("pre", { class: "summary-text" }, report.summary) : null,
       el("div", { class: "section-title" }, "Gate 检查清单"), gateList(gate),
+      c.replay ? replayBox(c.replay) : null,
+      c.replay && !gate.replay
+        ? el("div", { class: "warn-box" }, "重放已经跑过，对比见上方；清单里“没有重放基线”是旧版程序留下的记录。")
+        : null,
       c.acceptance ? el("div", { class: "small" }, `独立验收：${c.acceptance.done}/${c.acceptance.planned} · ${JSON.stringify(c.acceptance.verdicts)}`) : null,
       c.acceptance_error ? el("div", { class: "warn-box" }, c.acceptance_error) : null,
       report.flowcharts ? el("details", {}, el("summary", {}, "修改前后流程图"), renderFlow(report.flowcharts.before), renderFlow(report.flowcharts.after)) : null,
       el("details", { open: true }, el("summary", {}, "diff"), renderDiff(c.diff)),
       el("div", { class: "form" }, ...field("理由", reason), reviewed),
       el("div", { class: "form-actions" },
+        c.review_id ? el("button", { class: "btn", onclick: () => {
+          closeModal();
+          location.hash = `#admin/${c.review_id}`;
+          window.ADMIN?.show?.();
+        } }, "查看这次审定") : null,
         el("button", { class: "btn danger", onclick: decide("discard") }, "丢弃候选"),
         el("button", { class: "btn", onclick: decide("keep") }, "保持当前版本"),
         el("button", { class: "btn", disabled: !gate.experimental_ok || (c.acceptance_run && !c.acceptance_error), onclick: async (e) => {
