@@ -36,7 +36,7 @@ uv run python -m personal_agent.cli.account_console --help   # 账号控制台 /
 uv run python -m personal_agent.agents.financial.devtools.server --port 8767 --open  # 旧金融测试台（8765 已给 RSI 测试台）
 ```
 
-- CI 目前只跑 `uv run lint-imports`；`pytest` / `ruff` 需要本地跑。确定性测试 1346 条，跑完约 55s；live 测试 24 条。
+- CI 目前只跑 `uv run lint-imports`；`pytest` / `ruff` 需要本地跑。确定性测试 1348 条，跑完约 55s；live 测试 24 条。
 - `live` 测试从 `.env` 的 `TOKENLINK_API_KEY` 读取凭证；`.env` 已被 gitignore。
 - tokenlink 与模型绑定在 `configs/models.yaml`：`sub_agent` → `hy4-flash`；`steward` / `judge` / `verifier` → `hy4`。Optimizer 不走 tokenlink，而是调用本机已登录的 `tclaude`，模型固定为 tclaude 网关的 `claude-hy4[1m]`（`configs/models.yaml` 里的 `optimizer` 角色已不再使用）。各 provider 的 key 由 `cli/wiring._load_provider_keys` 从 `.env` 补进进程，不会静默降级到别的 key。
 - 控制台和测试台都只绑 `127.0.0.1`；局域网入口（`cli/lan*.py`、`cli/console/account_server.py`）是另外启动的 HTTPS 服务，只放行私网段，凭证用 `STEWARD_LAN_PASSWORD` 和邀请码。
@@ -92,6 +92,8 @@ src/personal_agent/
 1. **批跑**：`evaluation/testbench/runner.RunManager` 用 `steward_adapter` 走生产 Steward → Health/Financial 链路，每个样本用隔离的档案和记忆（`cli/testbench_wiring.py`）。指定版本时由 `version_worker` 起子进程 `cli/agent_worker.py`，只把该版本的代码放进 `PYTHONPATH`；Verifier 和 Gate 不在 worker 里跑。
 2. **Verifier**：`verification/episode.py` 先做确定性检查，再用 `verifier` 角色（hy4）逐样本判分，结果分为追问通过 / 回答通过 / 失败 / 待定 / 待补充；待补充的样本补完信息后可以续跑。`summary.py` 先按 batch 诊断，再汇总全轮（以不足为主，保留少量成功对照）。用户真实对话由 `conversations.py` + `grouping.py` 切成问题级 episode，经 `user_episode.py` 判分。
 3. **Optimizer**：`optimization/optimizer.OptimizerService.start()` 只接受训练集或获准留存的用户样本的总结。全轮优化要求未筛选、完整执行的训练运行。流程是 `triage` 选失败簇 → `spec_builder` 生成规格和证据包 → `workspace` 在 `PA_WORKTREE_DIR`（默认 `<repo>/../.steward-rsi-worktrees`）下按已批准版本开 worktree → `backends/tclaude` 在 worktree 里跑 `tclaude -p --model claude-hy4[1m]`：只开 Read/Grep/Glob/Edit/Write，禁 Bash/网络/MCP/子 Agent；用 `--settings` 的 deny 规则禁止编辑 forbidden 路径、禁止读取 `benchmarks/` `data/` `artifacts/` `.env`；子进程环境去掉 `TOKENLINK*` / `HEALTH_*` 等密钥；运行结果里出现非 HY4 的模型直接判失败；每次运行前 `git reset --hard` 还原到基线 → `guards.check_diff` 按 `configs/optimization_scope.yaml` 检查路径范围、密钥、模型参数和受保护符号 → 跑 unit / regression / integration → 定向回归 + 完整训练回归 → `evaluation/candidate_gate` → `report` 生成修改清单和流程图。
+   - 证据里的每个失败样例除调用链外还有 `execution`：实际执行的 capability（如 F7）与关键 span/tool 事件（工具调用、加载了哪只股票、哪一步结束）；tclaude 先据此判断问题出在抽取、执行还是表达。
+   - 单簇任务在提交候选前先跑一次自动测试；失败时把失败套件与尾部摘要作为 `test_feedback` 回喂给 tclaude 重试（`_generate` 的 `verify` 参数；`configs/optimization_scope.yaml` 的 `limits.test_feedback` 可关闭），最多受 `max_iterations` 约束。全轮任务不做逐簇测试，只在合并后跑一次。
    - tclaude 在 worktree 里启动时会把**该提交的 `CLAUDE.md` 自动加载进上下文**（已实测：禁止它读文件也能复述其中内容），所以 `prompts/tclaude.md` 不需要、也不应该再让它花一次读取去读 CLAUDE.md。它看到的是基线提交里的版本，工作区未提交的 CLAUDE.md 改动对它不可见。
    - 单次 tclaude 调用有超时（`model_call_timeout_s`，默认 1800s）；超时会 `killpg` 杀掉整个进程组（`tclaude` 是 shell/node 包装，只杀直接子进程会留下孙进程占住 stdout）。每次调用的完整 stream-json 写到 `artifacts/testbench/rsi/loop/<loop>-r<轮>-a<次>.tclaude.log`，排查“它到底读了什么、改了什么”看这里。
 4. **决定**：候选停在测试台，由人在弹窗里选择实验更新 / 正式更新 / 保持 / 丢弃。`evaluation/versions.VersionCenter` 维护版本：首次启动把当前工作区存成 `v0`（git ref `refs/rsi/versions/v0`），之后可以回滚到任意已批准版本。
@@ -180,7 +182,7 @@ artifacts/traces/<trace_id>.calls.jsonl  每次模型调用的完整 prompt 与�
 
 ## 当前开发状态（2026-12-08，基线版本）
 
-**基线分支是 `steward/tclaude-optimizer`**（已合入 `main` 的 `1875c5a`，`jollyFin` 于 12-08 把 `steward/fenhe` 与本分支合并进 `main`）。它包含 `steward/fenhe` 的全部内容，再加上 tclaude(HY4) Optimizer、RSI 自动迭代、样本预置状态、`cases_v5`、模型判断的请求审核、个股行情、控制台图片上传和化验单逐项解读。全量确定性测试 1346 条通过，ruff 与 import-linter 干净。
+**基线分支是 `steward/tclaude-optimizer`**（已合入 `main` 的 `1875c5a`，`jollyFin` 于 12-08 把 `steward/fenhe` 与本分支合并进 `main`）。它包含 `steward/fenhe` 的全部内容，再加上 tclaude(HY4) Optimizer、RSI 自动迭代、样本预置状态、`cases_v5`、模型判断的请求审核、个股行情、控制台图片上传和化验单逐项解读。全量确定性测试 1348 条通过，ruff 与 import-linter 干净。
 
 分支关系：`main` 已合并 `fin/sub-agent`、`health/sub-agent`、`steward/fenhe` 与 `steward/tclaude-optimizer`；**本分支已快进到 `main` 的 `1875c5a`，之后的修补提交继续在分支上，没有开 MR。** 金融后续开发仍走 `fin/sub-agent`，健康走 `health/sub-agent`。新 session 先读这张表 + `git status`，再决定从哪个能力继续。
 

@@ -156,6 +156,7 @@ def test_human_verdict_overrules_the_judge_and_reaches_the_evidence(tmp_path, mo
     pack = evidence_pack(summary["clusters"], summary)
     assert any("只写一件事" in (issue.get("detail") or "") for issue in pack["narrative"])
     assert pack["clusters"][0]["examples"][0]["call_chain"], "证据样例要带上调用链"
+    assert pack["clusters"][0]["examples"][0]["execution"]["steps"], "证据样例要带上实际执行事件"
 
 
 def test_data_goal_survives_reopen_and_can_be_optimized_after_reclassification(tmp_path, monkeypatch):
@@ -440,3 +441,19 @@ def test_record_uses_the_capability_that_actually_ran():
         }],
     }
     assert _record(unit, {})["case"]["ability"] == "F7"
+
+
+def test_execution_trace_keeps_capability_and_tool_events():
+    from personal_agent.evaluation.testbench.admin_review import _execution_trace
+
+    chain = [
+        {"kind": "span", "name": "financial.f7", "ms": 22551.7},
+        {"kind": "event", "event": "step_finished", "detail": {"capability": "F7"}},
+        {"kind": "event", "event": "market_stock_loaded", "detail": {"code": "09988", "rows": 491}},
+        {"kind": "event", "event": "model_request", "detail": {"purpose": "plan"}},
+    ]
+    trace = _execution_trace(chain)
+    assert trace["capability"] == "F7"
+    assert any("market_stock_loaded" in step for step in trace["steps"])
+    assert any("financial.f7" in step for step in trace["steps"])
+    assert not any("model_request" in step for step in trace["steps"])

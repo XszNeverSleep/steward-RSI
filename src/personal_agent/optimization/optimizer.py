@@ -91,6 +91,20 @@ def run_checks(code_root: Path) -> dict:
     return results
 
 
+def _test_summary(tests: dict) -> list[dict]:
+    """The failing suites and their tails, bounded: this is fed back to tclaude for a retry."""
+    out = []
+    for name, result in tests.items():
+        if result.get("ok"):
+            continue
+        out.append({
+            "suite": name,
+            "seconds": result.get("seconds"),
+            "tail": str(result.get("tail") or "")[-1200:],
+        })
+    return out[:3]
+
+
 def _run(cmd: list[str], cwd: Path) -> dict:
     started = time.perf_counter()
     try:
@@ -343,7 +357,7 @@ class OptimizerService:
         raise ProposalError("tclaude 未返回修改")
 
     def _generate(self, task, spec, clusters, evidence, scope, backend, checkpoint, deadline, *, index=None,
-                  original=None, combined_scope=None):
+                  original=None, combined_scope=None, verify=None):
         limits = scope.get("limits") or {}
         max_attempts = int(limits.get("max_iterations", 3))
         feedback: dict = {}
@@ -379,6 +393,20 @@ class OptimizerService:
                                          "changed_paths": changed, "guard": guard.as_dict()})
                 self.save(task)
                 if run.ok and changed and not guard.blocked:
+                    if verify is not None:
+                        tests = verify(root)
+                        if not all(item.get("ok") for item in tests.values()):
+                            failing = _test_summary(tests)
+                            task["attempts"][-1]["tests"] = failing
+                            feedback = {
+                                "previous_rejection": [
+                                    f"自动测试 {item['suite']} 未通过" for item in failing
+                                ][:4],
+                                "test_feedback": failing,
+                            }
+                            reason = "自动测试未通过"
+                            self.save(task)
+                            continue
                     commit = workspace.commit(f"rsi {task['task_id']}: {proposal.get('hypothesis', '')[:60]}")
                     return (commit, diff, changed, guard, proposal), ""
                 reasons = (proposal.get("errors") or []) + guard.hard + guard.scope
@@ -463,7 +491,10 @@ class OptimizerService:
             self._stage(task, "plan", f"从批次诊断选出 {len(clusters)} 个问题簇，确定目标与修改范围")
             deadline = time.monotonic() + float(limits.get("max_wall_s", 3600))
             try:
-                accepted, reason = self._generate(task, spec, clusters, evidence, scope, backend, parent_commit, deadline)
+                accepted, reason = self._generate(
+                    task, spec, clusters, evidence, scope, backend, parent_commit, deadline,
+                    verify=self.checks if limits.get("test_feedback", True) else None,
+                )
             except ProposalError as exc:
                 accepted, reason = None, str(exc)
                 task["state"] = "error"

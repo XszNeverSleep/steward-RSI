@@ -318,7 +318,9 @@ class AdminReview:
         chains = {u["unit_id"]: (u["outcomes"] or [{}])[-1].get("call_chain") or [] for u in units}
         for cluster in summary["clusters"]:
             for example in cluster["examples"]:
-                example["call_chain"] = chains.get(example["case_id"], [])[:24]
+                chain = chains.get(example["case_id"], [])
+                example["call_chain"] = chain[:24]
+                example["execution"] = _execution_trace(chain)
         target = record.get("target") or {}
         goals = target.get("goals") or {}
         issues = [
@@ -592,4 +594,25 @@ def _chain_ability(call_chain: list[dict] | None) -> str:
             if len(todos) == 1 and isinstance(todos[0], str):
                 return todos[0]
     return ""
+
+
+EXECUTION_EVENTS = {
+    "intent_parsed", "agent_handoff", "plan_created", "todo_updated", "step_finished",
+    "tool_call", "tool_result", "market_stock_loaded", "memory_written", "memory_rejected",
+}
+
+
+def _execution_trace(call_chain: list[dict] | None, limit: int = 24) -> dict:
+    """What actually ran: the capability plus spans and tool/step events, without model prompts."""
+    steps: list[str] = []
+    for step in call_chain or []:
+        if step.get("kind") == "span":
+            name = step.get("name")
+            if name:
+                milliseconds = step.get("ms")
+                steps.append(f"span {name}" + (f" {milliseconds}ms" if milliseconds is not None else ""))
+        elif step.get("kind") == "event" and step.get("event") in EXECUTION_EVENTS:
+            detail = (step.get("detail") or {})
+            steps.append(f"{step.get('event')} {json.dumps(detail, ensure_ascii=False)[:200]}")
+    return {"capability": _chain_ability(call_chain), "steps": steps[-limit:]}
 
