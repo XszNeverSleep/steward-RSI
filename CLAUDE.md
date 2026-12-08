@@ -36,7 +36,7 @@ uv run python -m personal_agent.cli.account_console --help   # 账号控制台 /
 uv run python -m personal_agent.agents.financial.devtools.server --port 8767 --open  # 旧金融测试台（8765 已给 RSI 测试台）
 ```
 
-- CI 目前只跑 `uv run lint-imports`；`pytest` / `ruff` 需要本地跑。确定性测试 1344 条，跑完约 55s；live 测试 24 条。
+- CI 目前只跑 `uv run lint-imports`；`pytest` / `ruff` 需要本地跑。确定性测试 1346 条，跑完约 55s；live 测试 24 条。
 - `live` 测试从 `.env` 的 `TOKENLINK_API_KEY` 读取凭证；`.env` 已被 gitignore。
 - tokenlink 与模型绑定在 `configs/models.yaml`：`sub_agent` → `hy4-flash`；`steward` / `judge` / `verifier` → `hy4`。Optimizer 不走 tokenlink，而是调用本机已登录的 `tclaude`，模型固定为 tclaude 网关的 `claude-hy4[1m]`（`configs/models.yaml` 里的 `optimizer` 角色已不再使用）。各 provider 的 key 由 `cli/wiring._load_provider_keys` 从 `.env` 补进进程，不会静默降级到别的 key。
 - 控制台和测试台都只绑 `127.0.0.1`；局域网入口（`cli/lan*.py`、`cli/console/account_server.py`）是另外启动的 HTTPS 服务，只放行私网段，凭证用 `STEWARD_LAN_PASSWORD` 和邀请码。
@@ -128,7 +128,7 @@ src/personal_agent/
 - **问题单元**：一条用户消息加它的回复为一个单元；本轮带 `ask_id`，或 Steward 判定意图是 `answer` / `cancel`，就并入当前单元，换题才开新单元。确定性规则，不调模型分组。每条 outcome 同时保存当轮的 `data.tables`（每表最多 4 张、120 行、12 列，单元格截断），审定页可以展开表核对 Agent 当时实际用的数值。
 - **步骤级调用链**：每轮把控制台调用链面板用的那份事件流压缩成 `outcome.call_chain`（路由意图与分步、交给子 Agent 的指令、工具事件、各段耗时、每个领域的结果、本轮后的记忆视图；上限 80 步）。完整 prompt 和模型原文**不**进日志。判分输入 `final.call_chain` 就是这份，`prompts/user_episode.md` 写了怎么用它归因。
 - **判分与改判**（`evaluation/testbench/admin_review.py`）：逐单元跑 `verify_user_episode`，审定单加密存在同一个库（`owner=admin`、`kind=review`）。判分调用统一带 `reasoning_effort="no_think"`（hy4 不关思考会把输出预算花在推理上、返回空 JSON，判成待定），单条 180s 超时。测试台重启后 `recover()` 会续判停在 `judging` 的审定单。页面每 6 秒自动刷新，新聊的内容会自己出现。页面按「通过/未通过 · 问题出在X」加逐项理由展示；调用链按事件类型翻成中文并给摘要（路由意图、交接指令、模型调用、行情加载/计算、反思、各阶段耗时），不再直接打印 JSON。人工可改判、改责任模块、写备注、决定是否纳入；改判会追加一条 `method="human"` 的检查，`summarize_batch` 的聚类键和 `top_checks` 直接带上人的判断。责任模块复用 `verification/attribution/modules.MODULES`，不另写一份措辞。
-- **迭代目标**：纳入的单元经 `summarize_batch(source="user")` 聚类，人工给每个簇写的改进目标按 `narrative.issues` 放进 summary，经现成的 `evidence_pack` 带给 tclaude；证据样例额外挂上调用链。「预览发给 Optimizer 的内容」调 `OptimizerService.preview`，和真正启动走同一条 `_prepare`。
+- **迭代目标**：纳入的单元经 `summarize_batch(source="user")` 聚类，人工给每个簇写的改进目标按 `narrative.issues` 放进 summary，经现成的 `evidence_pack` 带给 tclaude；证据样例额外挂上调用链。簇的能力优先取调用链里实际执行的 `step_finished.capability`（如 F7），`context_files` 会先把该能力自己的目录（`financial/market`）放进上下文，避免整域按字母序被 f1/f2 模板占满。「预览发给 Optimizer 的内容」调 `OptimizerService.preview`，和真正启动走同一条 `_prepare`。
 - **Optimizer 人工模式**：`start({"review_id": …})` → `human_review=True`，不跑定向回归和完整训练回归，但**会把本次审定的对话在父版本与候选版本上各重放一遍**（`AdminReview.replay`，经版本 worker 的 `chat_turn`，同一个判分）作为对比基线。驳回后可带 `feedback` 重试，原话进 `evidence.reviewer_feedback`。
 - **门禁**（`candidate_gate.evaluate(human_review=True)`）：`experimental_ok` 只看守卫、自动测试、有重放基线、且**没有把原本通过的对话改坏**；没有重放基线一律不允许更新实验版。`release_ok` 恒为 False，正式版仍要完整训练回归。切版本仍走原有的 diff 弹窗确认，回滚入口也在审定页右栏。
 - 接口在 `/api/admin/*`（已列入 `server.py` 的 `SENSITIVE`，POST 需同源 Origin）。局域网管理员经 `lan_viewer` 反代可用，普通成员访问不到。
@@ -180,7 +180,7 @@ artifacts/traces/<trace_id>.calls.jsonl  每次模型调用的完整 prompt 与�
 
 ## 当前开发状态（2026-12-08，基线版本）
 
-**基线分支是 `steward/tclaude-optimizer`**（已合入 `main` 的 `1875c5a`，`jollyFin` 于 12-08 把 `steward/fenhe` 与本分支合并进 `main`）。它包含 `steward/fenhe` 的全部内容，再加上 tclaude(HY4) Optimizer、RSI 自动迭代、样本预置状态、`cases_v5`、模型判断的请求审核、个股行情、控制台图片上传和化验单逐项解读。全量确定性测试 1344 条通过，ruff 与 import-linter 干净。
+**基线分支是 `steward/tclaude-optimizer`**（已合入 `main` 的 `1875c5a`，`jollyFin` 于 12-08 把 `steward/fenhe` 与本分支合并进 `main`）。它包含 `steward/fenhe` 的全部内容，再加上 tclaude(HY4) Optimizer、RSI 自动迭代、样本预置状态、`cases_v5`、模型判断的请求审核、个股行情、控制台图片上传和化验单逐项解读。全量确定性测试 1346 条通过，ruff 与 import-linter 干净。
 
 分支关系：`main` 已合并 `fin/sub-agent`、`health/sub-agent`、`steward/fenhe` 与 `steward/tclaude-optimizer`；**本分支已快进到 `main` 的 `1875c5a`，之后的修补提交继续在分支上，没有开 MR。** 金融后续开发仍走 `fin/sub-agent`，健康走 `health/sub-agent`。新 session 先读这张表 + `git status`，再决定从哪个能力继续。
 
@@ -309,7 +309,7 @@ artifacts/traces/<trace_id>.calls.jsonl  每次模型调用的完整 prompt 与�
 - 标的目录 `market/catalog.yaml` 渲染进抽取 prompt，模型只输出 id / 分组 / 国家名；只收录实测能取到数据的标的。东方财富接口限流，全部走新浪 / 外汇局 / 上金所 / 乐咕乐股。
 - **AKShare 不是线程安全的**：它内嵌的 mini_racer (V8) 被多线程同时首次调用会直接 `FATAL address_pool_manager.cc` 杀掉进程，`fx_central_parity_safe` 等还会抛 AttributeError。所以 `tools/market.py` 用模块级 `threading.Lock` 把所有 AKShare 调用串行化（`fetch_history` / `fetch_valuation` 先进锁）；F7 服务层的 `asyncio.gather + Semaphore(4)` 只负责并发等待，真正拉数据是排队。回归测试 `test_akshare_fetches_are_serialized` 守住这条。
 - `daily` 指标（逐日走势）返回窗口内每个交易日的收盘与日涨跌幅：`data.daily` + `data.tables`（前端表格）+ `data.charts`（线图）。表格用通用格式 `{title, columns[{key,label}], rows[{key:值}]}`，主干 `_build_output` 和 Steward 都会把它和 charts 一起上浮，两个测试台直接渲染。
-- **个股不在 `catalog.yaml` 里**：抽取 prompt 只把用户点名的具体股票填进 `stocks`，行业/板块/商品仍按 `unsupported`。`market/stocks.py` 负责把名称或代码解析成一只股票：6 位代码是 A 股（含北交所 4/8 开头），5 位是港股；精确名称/代码优先，短名命中多只时以选项让用户选（港股人民币柜台 8/9 开头从候选里剔除），找不到就说没找到，不猜。市场判断 A 股走东方财富 `stock_value_em`（收盘、涨跌幅、PE/PB、市值），港股走新浪 `stock_hk_hist_sina` / `stock_hk_spot_sina`（没有估值数据），两者都进 `_AKSHARE_LOCK`，失败读磁盘缓存。
+- **个股不在 `catalog.yaml` 里**：抽取 prompt 只把用户点名的具体股票填进 `stocks`，行业/板块/商品仍按 `unsupported`。`market/stocks.py` 负责把名称或代码解析成一只股票：6 位代码是 A 股（含北交所 4/8 开头），5 位是港股；精确名称/代码优先，短名命中多只时以选项让用户选（港股人民币柜台 8/9 开头从候选里剔除），找不到就说没找到，不猜。**一轮里点名多只股票时逐只加载、逐只解释**（每只一张收盘图 + 一张表，风险提示只出现一次）；某只拉取失败只跳过它并写备注，全部失败才报可重试错误。市场判断 A 股走东方财富 `stock_value_em`（收盘、涨跌幅、PE/PB、市值），港股走新浪 `stock_hk_hist_sina` / `stock_hk_spot_sina`（没有估值数据），两者都进 `_AKSHARE_LOCK`，失败读磁盘缓存。
 - **新浪的部分指数历史会在最新一日返回 `close=0.0`**（KOSPI、N225、SENSEX、JCI 都出现过），最高/最低却正常。`tools/market.py` 的 `_valid_rows` 在写入和读取缓存时都丢弃非正收盘，否则区间收益会被算成 -100%。
 - `return` 指标除了文字和柱状图，还输出 `data.tables` 里的「区间涨跌幅明细」：每个指数的起始日/起始收盘、结束日/期末收盘、涨跌幅和数据来源（实时/缓存）。控制台会直接把这张表渲染出来，核对接口原始数值时看它；完整逐日序列在 `artifacts/market_cache/history_<id>.json`。
 - 个股没给时间范围时默认**近 3 个月**（`STOCK_DEFAULT_MONTHS`），窗口按日期切而不是按交易日数（两地交易日历不同）；输出日收盘线图 + 最近 30 个交易日表格。问“该不该买/会不会涨”只给 L2 的历史行情和估值陈述，不给买卖建议；要求代下单是 L3。

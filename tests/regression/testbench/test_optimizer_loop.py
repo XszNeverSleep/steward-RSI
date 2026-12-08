@@ -214,6 +214,14 @@ def test_context_files_keep_ability_prompts_of_the_cluster(tmp_path):
     assert "src/personal_agent/agents/financial/prompts/f4_extract.md" in files
     assert len(files) <= MAX_CONTEXT_FILES
 
+    # 具体能力目录优先于整个 financial 根目录：F7 的实现文件必须进上下文。
+    market = base / "market"
+    market.mkdir()
+    (market / "service.py").write_text("z = 3\n", encoding="utf-8")
+    f7 = context_files(tmp_path, [{"module": "financial", "ability": "F7"}])
+    assert "src/personal_agent/agents/financial/market/service.py" in f7
+    assert len(f7) <= MAX_CONTEXT_FILES
+
     # 其他能力簇仍按自己的能力取模板，不会互相挤占。
     other = context_files(tmp_path, [{"module": "financial", "ability": "F2"}])
     assert "src/personal_agent/agents/financial/prompts/f2_extract.md" in other

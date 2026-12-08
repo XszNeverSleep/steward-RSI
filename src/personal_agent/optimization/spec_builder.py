@@ -34,6 +34,16 @@ ABILITY_FILES = {
     "C": "src/personal_agent/agents/financial",
     "R": "src/personal_agent/agents/financial",
 }
+# A narrow capability wins over the whole domain: the F7 question belongs in market/, not f1/f2.
+ABILITY_DIRS = {
+    "F1": "src/personal_agent/agents/financial/ledger",
+    "F2": "src/personal_agent/agents/financial/diagnosis",
+    "F3": "src/personal_agent/agents/financial/budget",
+    "F4": "src/personal_agent/agents/financial/planning",
+    "F5": "src/personal_agent/agents/financial/allocation",
+    "F6": "src/personal_agent/agents/financial/fraud",
+    "F7": "src/personal_agent/agents/financial/market",
+}
 MAX_CONTEXT_FILES = 8
 MAX_FILE_BYTES = 60_000
 NON_GOALS = [
@@ -114,8 +124,11 @@ def context_files(root: Path, clusters: list[dict]) -> list[str]:
     prefixes = _ability_prefixes(clusters)
     dirs: list[str] = []
     for cluster in clusters:
-        dirs += MODULE_PATHS.get(cluster["module"], [])
         ability = cluster.get("ability") or ""
+        for code, path in ABILITY_DIRS.items():
+            if ability.startswith(code):
+                dirs.append(path)
+        dirs += MODULE_PATHS.get(cluster["module"], [])
         for prefix, path in ABILITY_FILES.items():
             if ability.startswith(prefix):
                 dirs.append(path)

@@ -571,9 +571,25 @@ def _record(unit: dict, verification: dict) -> dict:
     first = next((t["text"] for t in unit["turns"] if t["role"] == "user"), "")
     return {
         "case": {"case_id": unit["unit_id"], "family_id": unit["unit_id"],
-                 "ability": outcome.get("sub_function") or "user", "case_type": "用户问题",
+                 "ability": _chain_ability(outcome.get("call_chain")) or outcome.get("sub_function") or "user",
+                 "case_type": "用户问题",
                  "user_input": first[:500], "goal_text": first[:200], "split": "user"},
         "outcome": outcome,
         "verification": verification,
     }
+
+
+def _chain_ability(call_chain: list[dict] | None) -> str:
+    """The capability the financial step actually ran (F7 …), so context files can be narrowed."""
+    for step in reversed(call_chain or []):
+        if step.get("kind") == "event" and step.get("event") == "step_finished":
+            capability = str((step.get("detail") or {}).get("capability") or "")
+            if capability:
+                return capability
+    for step in reversed(call_chain or []):
+        if step.get("kind") == "event" and step.get("event") == "plan_created":
+            todos = (step.get("detail") or {}).get("todos") or []
+            if len(todos) == 1 and isinstance(todos[0], str):
+                return todos[0]
+    return ""
 

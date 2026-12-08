@@ -426,3 +426,17 @@ def test_replay_rows_keep_the_judge_reasons(tmp_path, monkeypatch):
     assert rows[0]["question"].startswith("帮我看看")
     assert rows[0]["checks"] and rows[0]["checks"][0]["item"], "重放行要带上 judge 的逐项检查"
     assert "cause" in rows[0]
+
+
+def test_record_uses_the_capability_that_actually_ran():
+    from personal_agent.evaluation.testbench.admin_review import _record
+
+    unit = {
+        "unit_id": "q-1",
+        "turns": [{"role": "user", "text": "我想看看阿里巴巴和腾讯控股的近2年股价"}],
+        "outcomes": [{
+            "sub_function": "financial",
+            "call_chain": [{"kind": "event", "event": "step_finished", "detail": {"capability": "F7"}}],
+        }],
+    }
+    assert _record(unit, {})["case"]["ability"] == "F7"
