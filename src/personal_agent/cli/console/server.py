@@ -111,7 +111,11 @@ def health_section(store: Any, owner: str, *, include_values: bool = True) -> di
             fields.append({"key": key, "label": label})
     observations = profile.get("observations") or []
     if observations:
-        fields.append({"key": "observations", "label": "指标记录", "value": f"{len(observations)} 条"})
+        entry = {"key": "observations", "label": "指标记录", "value": f"{len(observations)} 条"}
+        if include_values:
+            entry["details"] = [_observation_line(item) for item in observations
+                                if isinstance(item, dict)][:200]
+        fields.append(entry)
     daily = profile.get("daily_records") or {}
     if isinstance(daily, dict):
         for day in sorted(daily, reverse=True)[:MAX_DAILY_ROWS]:
@@ -123,6 +127,26 @@ def health_section(store: Any, owner: str, *, include_values: bool = True) -> di
                 entry["value"] = _daily_value(record)
             fields.append(entry)
     return {"storage": storage, "version": version, "has_profile": bool(profile), "fields": fields}
+
+
+def _observation_line(item: dict[str, Any]) -> str:
+    name = str(item.get("name") or "指标")
+    value = item.get("value")
+    if value is None:
+        shown = str(item.get("result_text") or "")
+    else:
+        shown = f"{value:g}" if isinstance(value, int | float) and not isinstance(value, bool) else str(value)
+        shown = f"{shown} {item.get('unit') or ''}".strip()
+    reference = str(item.get("reference_text") or "")
+    if not reference and item.get("lower") is not None and item.get("upper") is not None:
+        reference = f"{item['lower']}–{item['upper']}"
+    line = f"{name} {shown}".strip()
+    if reference:
+        line += f"（参考 {reference}）"
+    flag = item.get("report_flag")
+    if flag in ("↑", "↓"):
+        line += f" {flag}"
+    return line
 
 
 def _display_field(key: str, value: Any) -> str:

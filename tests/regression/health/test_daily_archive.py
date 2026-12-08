@@ -144,16 +144,24 @@ def test_memory_drawer_shows_archived_days(tmp_path):
     store = make_store(tmp_path)
     payload = archived_profile(DAY, raw_sample_sum=30.0)
     payload["height_cm"] = 175
+    payload["observations"] = [
+        {"row_id": "r1", "name": "淋巴细胞计数", "value": 0.95, "unit": "10^9/L",
+         "lower": 1.2, "upper": 3.8, "report_flag": "↓"},
+    ]
     store.save_profile(OWNER, payload, 0, store.generation(OWNER))
     view = health_section(store, OWNER)
     labels = {item["label"]: item.get("value") for item in view["fields"]}
     assert view["has_profile"] is True
     assert labels["身高"] == "175 cm"
     assert "步数 30" in labels[f"健康数据 · {DAY}"]
+    observation = next(item for item in view["fields"] if item["key"] == "observations")
+    assert observation["value"] == "1 条"
+    assert observation["details"] == ["淋巴细胞计数 0.95 10^9/L（参考 1.2–3.8） ↓"]
 
     remote = health_section(store, OWNER, include_values=False)
     assert any(item["label"] == f"健康数据 · {DAY}" and "value" not in item
                for item in remote["fields"])
+    assert all("details" not in item for item in remote["fields"])
 
 
 class CaptureModel:
