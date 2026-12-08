@@ -16,9 +16,17 @@ from urllib.parse import urlsplit
 
 MAX_BODY = 12 * 1024 * 1024
 ASSETS = {"/static/app.css", "/static/app.js", "/static/rsi.css", "/static/rsi.js",
+          "/static/chat.css", "/static/chat.js", "/static/admin.css", "/static/admin.js",
           "/static/viewer-login.js"}
 DETAIL_ROUTE = re.compile(r"/api/account/reviews/(r-[0-9a-f]{16})")
-RUNS_ROUTE = re.compile(r"/api/runs(?:/[A-Za-z0-9_-]+(?:/[A-Za-z0-9_-]+)?)?")
+# Admin requests go to the viewer, which proxies them to the local testbench engine.
+# /api/chat alone is the console's chat endpoint; only /api/chat/<...> is an engine route.
+ADMIN_ROUTE = re.compile(
+    r"/api/(?:status|datasets|compare|flow|versions|candidates|optimizer|state|conversations|"
+    r"user-batches|admin|rsi|runs)(?:/[A-Za-z0-9_.%+-]+)*"
+    r"|/api/chat/[A-Za-z0-9_.%+-]+(?:/[A-Za-z0-9_.%+-]+)*"
+    r"|/media/[A-Za-z0-9_.%+-]+"
+)
 FORWARD = {"cookie", "content-type", "accept", "x-chat-session", "x-testbench",
            "cf-connecting-ip", "cf-ipcountry", "cf-ray", "user-agent"}
 HOP_BY_HOP = {"connection", "keep-alive", "proxy-authenticate", "proxy-authorization",
@@ -28,9 +36,9 @@ HOP_BY_HOP = {"connection", "keep-alive", "proxy-authenticate", "proxy-authoriza
 def viewer_path(path: str) -> str | None:
     if path in ("/testbench", "/testbench/"):
         return "/"
-    if path in ASSETS or path in ("/api/viewer/me", "/api/runs"):
+    if path in ASSETS or path in ("/api/viewer/me", "/__logout"):
         return path
-    if RUNS_ROUTE.fullmatch(path) or DETAIL_ROUTE.fullmatch(path):
+    if DETAIL_ROUTE.fullmatch(path) or ADMIN_ROUTE.fullmatch(path):
         return path
     return None
 
@@ -93,8 +101,9 @@ def site_handler(*, hostname: str, console_authority: str, console_host: str = "
             connection = (http.client.HTTPConnection("127.0.0.1", viewer_port, timeout=180) if to_viewer
                           else http.client.HTTPSConnection(console_host, console_port, timeout=180,
                                                            context=unverified))
+            target = route if to_viewer and path in ("/testbench", "/testbench/") else self.path
             try:
-                connection.request(self.command, route if to_viewer else self.path, body=body, headers=headers)
+                connection.request(self.command, target, body=body, headers=headers)
                 response = connection.getresponse()
                 data = response.read()
                 self.send_response(response.status)

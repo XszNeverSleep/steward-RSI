@@ -16,9 +16,10 @@ from personal_agent.contracts.capability import CapabilitySpec, StageSpec
 from personal_agent.runtime.context.execution_context import ExecutionContext
 
 REPLY_TIMEOUT_S = 45
-# Sub-functions whose result is too dense to leave as the tool's short explanation: a report's
-# per-item reading and an exercise plan's week. The finalize stage turns them into prose.
-REPLY_SUBFUNCTIONS = {"H6", "H3.2", "K1"}
+# Sub-functions whose raw tool explanation is unfit to show the user: a report's per-item reading,
+# an exercise plan's week, and phone-data queries (whose explanation is an internal note, not an
+# answer). The finalize stage rewrites them into a direct, human reply via reply.md/reply_phone.md.
+REPLY_SUBFUNCTIONS = {"H6", "H3.2", "K1", "HEALTH_DATA"}
 
 
 class HealthAgent:
@@ -37,6 +38,8 @@ class HealthAgent:
         health_data=None,
         phone_metrics: frozenset[str] = frozenset(),
         allow_phone_sync: bool = False,
+        allow_phone_values_to_model: bool = False,
+        model_phone_metrics: frozenset[str] = frozenset(),
         auto_archive_daily: bool = False,
         native_tools: bool = False,
         observer=None,
@@ -50,6 +53,8 @@ class HealthAgent:
         self.health_data = health_data
         self.phone_metrics = phone_metrics
         self.allow_phone_sync = allow_phone_sync
+        self.allow_phone_values_to_model = allow_phone_values_to_model
+        self.model_phone_metrics = model_phone_metrics
         self.auto_archive_daily = auto_archive_daily
         self.native_tools = native_tools
         self.observer = observer  # optional event sink (tool args/results) for trace logs
@@ -124,6 +129,8 @@ class HealthAgent:
             health_data=self.health_data,
             phone_metrics=self.phone_metrics,
             allow_phone_sync=self.allow_phone_sync,
+            allow_phone_values_to_model=self.allow_phone_values_to_model,
+            model_phone_metrics=self.model_phone_metrics or self.phone_metrics,
             auto_archive_daily=self.auto_archive_daily,
             native_tools=self.native_tools,
             media_parser=self.media_parser,

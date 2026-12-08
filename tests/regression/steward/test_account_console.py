@@ -312,3 +312,30 @@ async def test_account_profile_request_keeps_intent_across_plain_text_followup(t
     if confirmed and not use_saved:
         assert "仅在本会话" in done["text"] and "可跨会话" not in done["text"]
         assert runtime.store.read_profile("fixture")[0] == {"height_cm": 172, "weight_kg": 60}
+
+
+def test_account_chat_forwards_persist_traces(monkeypatch):
+    import personal_agent.cli.console.account_runtime as runtime_module
+    from personal_agent.cli.console.session import Turn
+
+    class FakeApp:
+        def __init__(self, runtime):
+            self.runtime = runtime
+            self.queues = {}
+
+        def start_turn(self, turn, on_done=None):
+            return "request-1"
+
+        def release(self, key):
+            pass
+
+    monkeypatch.setattr(runtime_module, "ConsoleApp", FakeApp)
+    monkeypatch.setattr(runtime_module, "build_agent_registry", lambda **kwargs: object())
+
+    def start(persist_traces):
+        chat = runtime_module.AccountChat("owner", object(), object(), persist_traces=persist_traces)
+        chat.start(Turn("account", text="hi"), use_saved=False, evaluate=False, continuation=False)
+        return chat.app.runtime
+
+    assert start(False).persist_traces is False
+    assert start(True).persist_traces is True

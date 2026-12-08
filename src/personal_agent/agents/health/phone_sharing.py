@@ -105,6 +105,79 @@ def sleep_summary(records):
     return summary
 
 
+def sleep_assessment(periods, available_days=None, missing_days=None):
+    """Describe what the recorded nights look like. Descriptive only: no diagnosis, no guessed days."""
+    if not isinstance(periods, list) or not periods:
+        return ""
+    items = []
+    for period in periods[:7]:
+        minutes = period.get("asleep_minutes") if isinstance(period, dict) else None
+        if not isinstance(minutes, (int, float)) or minutes <= 0:
+            continue
+        try:
+            day = datetime.fromisoformat(
+                str(period.get("local_end") or period.get("last_asleep_end"))
+            ).date().isoformat()
+        except (ValueError, TypeError):
+            day = ""
+        label = ("明显偏短" if minutes < 360 else
+                 "略短" if minutes < 420 else
+                 "在常见的 7–9 小时区间" if minutes <= 540 else "偏长")
+        text = f"{day + ' ' if day else ''}睡 {int(minutes // 60)} 小时 {round(minutes % 60):02d} 分（{label}）"
+        items.append((minutes, text))
+    if not items:
+        return ""
+    result = "从有记录的这几晚看：" + "；".join(text for _, text in items)
+    if len(items) > 1 and max(x for x, _ in items) - min(x for x, _ in items) > 120:
+        result += "，两晚差异较大"
+    if missing_days:
+        result += f"；其余 {len(missing_days)} 天没有或没取到数据，不能代表整周或长期睡眠质量"
+    return result + "。"
+
+
+ADDITIVE_LABELS = {
+    "steps": ("步数", {"count": "步"}),
+    "activeEnergyBurned": ("活动能量", {"kcal": "千卡"}),
+    "exerciseTime": ("锻炼时长", {"min": "分钟"}),
+}
+
+
+def daily_totals_assessment(coverage_by_day, missing_days=None):
+    """Describe recorded days from per-day raw-sample totals; never invent missing days."""
+    if not isinstance(coverage_by_day, dict):
+        return ""
+    rows, peaks = [], {}
+    for day in sorted(coverage_by_day):
+        info = coverage_by_day[day]
+        totals = info.get("totals") if isinstance(info, dict) else None
+        if not isinstance(totals, dict):
+            continue
+        parts = []
+        for metric, (label, units) in ADDITIVE_LABELS.items():
+            item = totals.get(metric)
+            value = item.get("value") if isinstance(item, dict) else None
+            if (not isinstance(value, (int, float)) or isinstance(value, bool)
+                    or not math.isfinite(value) or value <= 0):
+                continue
+            unit = units.get(item.get("unit"), "") if isinstance(item.get("unit"), str) else ""
+            parts.append(f"{label} {value:g}{unit}")
+            if metric not in peaks or value > peaks[metric][1]:
+                peaks[metric] = (day, value, label, unit)
+        if parts:
+            rows.append(f"{day} " + "、".join(parts))
+    if not rows:
+        return ""
+    text = "从有记录的这些天看：" + "；".join(rows[-7:])
+    if peaks:
+        preferred = "steps" if "steps" in peaks else next(iter(peaks))
+        day, value, label, unit = peaks[preferred]
+        text += f"；其中 {day} 的{label}最高（{value:g}{unit}）"
+    if missing_days:
+        text += (f"；其余 {len(missing_days)} 天没有或没取到数据，"
+                 "缺测不按 0 计算，不能代表整周或长期情况")
+    return text + "。"
+
+
 def authorized_measurements(metric, samples, remaining):
     records = [record for sample in (samples or []) if (record := measurement(metric, sample))]
     records.sort(key=lambda row: datetime.fromisoformat(row["endDate"]))

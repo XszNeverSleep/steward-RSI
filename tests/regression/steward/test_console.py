@@ -8,7 +8,7 @@ import pytest
 from personal_agent.agents.registry import AgentRegistry
 from personal_agent.agents.steward.agent import StewardAgent
 from personal_agent.agents.steward.memory import JsonMemoryStore
-from personal_agent.cli.console.server import make_server
+from personal_agent.cli.console.server import STATIC_DIR, make_server
 from personal_agent.cli.console.session import ConsoleRuntime
 from personal_agent.contracts.agent import AgentResult, AgentStatus, Usage
 from personal_agent.contracts.capability import CapabilitySpec
@@ -386,3 +386,12 @@ async def test_isolated_console_injects_market_tools(tmp_path, monkeypatch):
     await runtime.run_turn(Turn("account", text="最近半年全球主要指数涨幅排序"), lambda _: None)
     assert len(captured) == 1
     assert set(TOOLS).issubset(captured[0].tools)
+
+
+def test_save_consent_dialog_is_wired_to_the_answer_endpoint():
+    html = (STATIC_DIR / "index.html").read_text(encoding="utf-8")
+    assert 'id="consentDialog"' in html and 'id="consentApprove"' in html
+    assert "确认保存到健康档案？" in html
+    assert "syncConsentDialog(payload.ask)" in html
+    assert 'answers: { confirm: approved ? "确认" : "拒绝" }' in html
+    assert 'post("/api/answer", { ask_id: ask.ask_id' in html

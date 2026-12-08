@@ -1,7 +1,7 @@
 import base64
 import json
 import os
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 
 import pytest
@@ -96,6 +96,24 @@ async def test_cache_first_and_refresh_fallback():
     )
     assert result.data["stale"] and result.data["sync_error"]
     assert any(name == "sync_from_iphone" for name, _ in provider.calls)
+
+
+async def test_explanations_are_plain_and_free_of_internal_jargon():
+    # Successful cache read: a short human note, no "external model"/diagnostic jargon.
+    ok = await query_phone_health_data(context(Provider()), PhoneDataRequest(metrics=["height"]))
+    # Explicit sync that fails: a plain, actionable message.
+    fail_ctx = context(Provider(stale=True, offline=True))
+    fail_ctx.allow_phone_sync = True
+    bad = await query_phone_health_data(
+        fail_ctx, PhoneDataRequest(metrics=["height"], sync_mode="sync_now")
+    )
+    assert bad.status == "fail"
+    assert "再试一次" in bad.explanation and "近 7 天" in bad.explanation
+    assert bad.data["retry_hint"]
+    for text in (ok.explanation, bad.explanation):
+        for jargon in ("未发送到外部模型", "过期/截断", "不作实时或诊断依据",
+                       "不把旧缓存", "加密缓存", "未归档"):
+            assert jargon not in text
 
 
 async def test_successful_refresh_and_registered_function():
@@ -336,6 +354,117 @@ async def test_explicit_sleep_refresh_syncs_two_days():
     ctx.allow_phone_sync = True
     result = await query_phone_health_data(ctx, PhoneDataRequest(metrics=["sleepAnalysis"], sync_mode="sync_now"))
     sync_args = [args for name, args in provider.calls if name == "sync_from_iphone"]
-    assert sync_args == [{"days": 2, "types": ["sleepAnalysis"]}]
+    assert sync_args == [{"types": ["sleepAnalysis"],
+                          "start": (date.today() - timedelta(days=1)).isoformat(),
+                          "end": date.today().isoformat()}]
     assert result.data["sync_completed"] is True
+    assert "available_days" in result.data and "inferred_summary" in result.data
     assert provider.calls[-1][1]["start"] == (datetime.now().date() - timedelta(days=1)).isoformat()
+
+
+class CoverageProvider(Provider):
+    """Two cache files, only one holding samples; the other days have no local data."""
+
+    async def call(self, name, arguments):
+        self.calls.append((name, arguments))
+        if name == "sync_from_iphone":
+            return {"status": "ok"}
+        return {
+            "samples": [],
+            "coverage": ["2026-12-03", "2026-12-04"],
+            "byDay": {"2026-12-03": {"count": 2}, "2026-12-04": {"count": 0}},
+            "lastSuccessfulSync": datetime.now(UTC).isoformat(),
+            "rangeComplete": True,
+            "truncated": False,
+        }
+
+
+def interval():
+    return PhoneDataRequest(metrics=["height"], start=date(2026, 12, 1), end=date(2026, 12, 5))
+
+
+async def test_coverage_report_names_available_and_missing_days():
+    ctx = context(CoverageProvider())
+    result = await query_phone_health_data(ctx, interval())
+    assert result.data["available_days"] == ["2026-12-03"]
+    assert result.data["missing_days"] == ["2026-12-01", "2026-12-02", "2026-12-04", "2026-12-05"]
+    assert result.data["coverage_by_day"]["2026-12-04"]["empty_cache_file"] is True
+    assert "共 5 天" in result.data["inferred_summary"] and "1 天有记录" in result.data["inferred_summary"]
+    assert "不能据此判断整周" in result.data["inferred_summary"]
+
+
+def test_mcp_daily_summaries_include_sleep_minutes(monkeypatch):
+    root = Path(__file__).resolve().parents[3] / "integrations/health/ai-health-sync-ios/mcp-server"
+    monkeypatch.syspath_prepend(str(root))
+    import healthsync_server
+
+    def row(code, start, end):
+        return {"type": "sleepAnalysis", "value": code, "unit": "category",
+                "startDate": start, "endDate": end}
+
+    objects = [{"day": "2026-12-03", "type": "sleepAnalysis", "samples": [
+        row(3, "2026-12-02T23:00:00Z", "2026-12-03T01:00:00Z"),
+        row(3, "2026-12-02T23:30:00Z", "2026-12-03T00:30:00Z"),  # overlapping source
+        row(4, "2026-12-03T01:00:00Z", "2026-12-03T02:00:00Z"),
+        row(2, "2026-12-03T06:00:00Z", "2026-12-03T07:00:00Z"),
+    ]}]
+    item = healthsync_server.daily_summaries(objects)["2026-12-03"]
+    assert item["asleep_minutes"] == 180.0
+    assert item["stage_minutes"]["核心睡眠"] == 120.0
+    assert item["stage_minutes"]["深睡"] == 60.0
+    assert item["stage_minutes"]["清醒"] == 60.0
+    assert item["categories"]["3"] == 2
+    assert "raw_sample_sum" not in item
+
+
+class TotalsProvider(CoverageProvider):
+    """Truncated sample response whose byDay holds the complete per-day sums."""
+
+    async def call(self, name, arguments):
+        self.calls.append((name, arguments))
+        if name == "sync_from_iphone":
+            return {"status": "ok"}
+        stamp = datetime.now(UTC)
+        return {
+            "samples": [{"id": "one", "type": "steps", "value": 77, "unit": "count",
+                         "startDate": stamp.isoformat(), "endDate": stamp.isoformat()}],
+            "lastSuccessfulSync": stamp.isoformat(),
+            "rangeComplete": True,
+            "truncated": True,
+            "count": 10334,
+            "returned": 200,
+            "coverage": ["2026-12-03", "2026-12-04", "2026-12-05"],
+            "byDay": {
+                "2026-12-03": {"count": 261, "unit": "count", "raw_sample_sum": 10334.0},
+                "2026-12-04": {"count": 218, "unit": "count", "raw_sample_sum": 21812.0},
+                "2026-12-05": {"count": 0, "unit": "count"},
+            },
+        }
+
+
+async def test_coverage_report_exposes_per_day_totals_separately_from_counts():
+    ctx = context(TotalsProvider())
+    result = await query_phone_health_data(
+        ctx, PhoneDataRequest(metrics=["steps"], start=date(2026, 12, 1), end=date(2026, 12, 5))
+    )
+    by_day = result.data["coverage_by_day"]
+    assert by_day["2026-12-03"]["counts"]["steps"] == 261  # sample count, not steps
+    assert by_day["2026-12-03"]["totals"]["steps"] == {"value": 10334.0, "unit": "count"}
+    assert by_day["2026-12-04"]["totals"]["steps"]["value"] == 21812.0
+    assert by_day["2026-12-05"]["totals"] == {}
+    assert "counts" in result.data["totals_note"]
+    assert "不能据此判断整周" in result.data["inferred_summary"]
+
+
+async def test_archive_first_syncs_only_the_missing_day_ranges():
+    provider = CoverageProvider()
+    ctx = context(provider)
+    ctx.allow_phone_sync = True
+    result = await query_phone_health_data(ctx, interval())
+    syncs = [args for name, args in provider.calls if name == "sync_from_iphone"]
+    assert syncs == [
+        {"start": "2026-12-01", "end": "2026-12-02", "types": ["height"]},
+        {"start": "2026-12-04", "end": "2026-12-05", "types": ["height"]},
+    ]
+    assert result.data["sync_completed"] is True
+    assert result.data["available_days"] == ["2026-12-03"]  # still missing after the sync

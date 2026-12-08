@@ -183,6 +183,10 @@ def build_agent_registry(*, owner: str = DEFAULT_OWNER, models=None, store=None,
             health_data=phone,
             phone_metrics=phone.allowed_metrics if phone else frozenset(),
             allow_phone_sync=phone is not None and os.environ.get("HEALTHSYNC_ALLOW_PHONE_SYNC") == "yes",
+            # Owner has authorised sending health values to the configured model, so the reply
+            # writer can answer sleep/steps questions with real numbers instead of asking for consent.
+            allow_phone_values_to_model=phone is not None,
+            model_phone_metrics=phone.allowed_metrics if phone else frozenset(),
             auto_archive_daily=phone is not None and os.environ.get("HEALTHSYNC_AUTO_ARCHIVE_DAILY") == "yes",
             observer=_health_tool_observer,
         ),

@@ -11,7 +11,7 @@ import subprocess
 import sys
 import tempfile
 import time
-from datetime import datetime, timedelta, timezone
+from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 
 from cache_security import (
@@ -129,8 +129,9 @@ def read_page(cli, start, end, metric, offset, deadline):
     return page
 
 
-def sync(days=1, types=None, timeout=90, cli=None, directory=None):
-    if not isinstance(days, int) or isinstance(days, bool) or not 1 <= days <= 7:
+def sync(days=1, types=None, timeout=90, cli=None, directory=None, *, start=None, end=None):
+    if (start is None and end is None
+            and (not isinstance(days, int) or isinstance(days, bool) or not 1 <= days <= 7)):
         raise SyncError("days 必须在 1 到 7 之间。")
     if not 5 <= timeout <= 300:
         raise SyncError("timeout 必须在 5 到 300 秒之间。")
@@ -156,9 +157,20 @@ def sync(days=1, types=None, timeout=90, cli=None, directory=None):
             raise SyncError("已有同步正在运行，请稍后重试。") from None
         deadline = time.monotonic() + timeout
         now = datetime.now().astimezone()
+        if start is not None or end is not None:
+            try:
+                last = date.fromisoformat(end) if isinstance(end, str) else (end or now.date())
+                first = date.fromisoformat(start) if isinstance(start, str) else (start or last)
+            except (TypeError, ValueError):
+                raise SyncError("同步日期区间无效，请使用 YYYY-MM-DD。") from None
+            if first > last or (last - first).days > 30 or last > now.date():
+                raise SyncError("同步区间最多31个自然日，且不能包含未来日期。")
+            day_list = [last - timedelta(days=i) for i in range((last - first).days + 1)]
+            status.update(start=first.isoformat(), end=last.isoformat())
+        else:
+            day_list = [now.date() - timedelta(days=previous) for previous in range(days)]
         try:
-            for previous in range(days):
-                day = now.date() - timedelta(days=previous)
+            for day in day_list:
                 # Derive local midnight via astimezone for each date (DST-safe).
                 start = datetime.combine(day, datetime.min.time()).astimezone()
                 end = datetime.combine(day + timedelta(days=1), datetime.min.time()).astimezone()

@@ -7,15 +7,41 @@ TLS pinning and Keychain credentials; this process never loads those credentials
 import json
 import math
 import sys
-from datetime import date, timedelta
+from datetime import date, datetime, timedelta
 
-from cache_security import allowed_types, read_file, require_access
+from cache_security import DEFAULT_TYPES, allowed_types, read_file, require_access
 from local_sync import SyncError, data_dir, sync
 
 DATA_DIR = data_dir()
 ADDITIVE_TYPES = {"steps", "activeEnergyBurned", "basalEnergyBurned",
                   "distanceWalkingRunning", "distanceCycling", "flightsClimbed", "exerciseTime"}
 SLEEP_TYPES = {"sleepAnalysis", "sleepInBed", "sleepAsleep", "sleepAwake", "sleepREM", "sleepCore", "sleepDeep"}
+SLEEP_STAGE_NAMES = {0: "卧床", 1: "睡眠（未分期）", 2: "清醒", 3: "核心睡眠", 4: "深睡", 5: "快速眼动睡眠"}
+ASLEEP_STAGES = {1, 3, 4, 5}
+
+
+def merged_minutes(samples):
+    """Minutes covered by the union of sample intervals; overlapping sources are not double counted."""
+    intervals = []
+    for row in samples:
+        if not isinstance(row, dict):
+            continue
+        try:
+            start = datetime.fromisoformat(str(row.get("startDate")))
+            end = datetime.fromisoformat(str(row.get("endDate")))
+        except (ValueError, TypeError):
+            continue
+        if start.tzinfo is None or end.tzinfo is None or end <= start:
+            continue
+        intervals.append((start, end))
+    intervals.sort()
+    merged = []
+    for start, end in intervals:
+        if merged and start <= merged[-1][1]:
+            merged[-1] = (merged[-1][0], max(end, merged[-1][1]))
+        else:
+            merged.append((start, end))
+    return round(sum((end - start).total_seconds() for start, end in merged) / 60, 2)
 
 
 def validated_date(value):
@@ -104,7 +130,8 @@ def daily_summaries(objects):
 
     Sample startDate can fall on the previous day in UTC (e.g. a 2026-12-08 steps file
     whose first sample starts 2026-12-07), so the file's `day` is the authoritative key.
-    Sleep categories are counted, never summed into hours.
+    Sleep categories are counted, never summed into hours; sleep minutes come from the
+    union of observed intervals rather than from category values.
     """
     grouped = {}
     for obj in objects:
@@ -113,7 +140,7 @@ def daily_summaries(objects):
             continue
         metric = obj.get("type")
         entry = grouped.setdefault(day, {"count": 0, "unit": "", "numeric": [], "categories": {},
-                                         "additive": metric in ADDITIVE_TYPES})
+                                         "sleep": [], "additive": metric in ADDITIVE_TYPES})
         for sample in obj["samples"]:
             if not isinstance(sample, dict):
                 continue
@@ -125,6 +152,8 @@ def daily_summaries(objects):
             if metric in SLEEP_TYPES:
                 key = str(value) if value is not None else "unknown"
                 entry["categories"][key] = entry["categories"].get(key, 0) + 1
+                if isinstance(sample.get("startDate"), str) and isinstance(sample.get("endDate"), str):
+                    entry["sleep"].append((value, sample))
             elif isinstance(value, (int, float)) and not isinstance(value, bool) and math.isfinite(value):
                 entry["numeric"].append(float(value))
     out = {}
@@ -138,6 +167,21 @@ def daily_summaries(objects):
                         minimum=round(min(nums), 4), maximum=round(max(nums), 4))
             if entry["additive"]:
                 item["raw_sample_sum"] = round(sum(nums), 4)
+        if entry["sleep"]:
+            stages = {}
+            for code, name in SLEEP_STAGE_NAMES.items():
+                minutes = merged_minutes([row for value, row in entry["sleep"] if value == code])
+                if minutes:
+                    stages[name] = minutes
+            asleep = merged_minutes([
+                row for value, row in entry["sleep"]
+                if isinstance(value, (int, float)) and not isinstance(value, bool)
+                and value in ASLEEP_STAGES
+            ])
+            if asleep:
+                item["asleep_minutes"] = asleep
+            if stages:
+                item["stage_minutes"] = stages
         out[day] = item
     return out
 
@@ -196,7 +240,24 @@ def tool_sync_from_iphone(args):
     types = args.get("types")
     if types is not None and (not isinstance(types, list) or any(not isinstance(t, str) for t in types)):
         raise ValueError("types 必须是指标字符串数组。")
-    return encoded(sync(days=args.get("days", 1), types=types, timeout=45, directory=DATA_DIR))
+    start, end = args.get("start"), args.get("end")
+    if start is not None or end is not None:
+        try:
+            last = date.fromisoformat(end) if end else date.today()
+            first = date.fromisoformat(start) if start else last
+            span = (last - first).days + 1
+        except (TypeError, ValueError):
+            raise ValueError("同步日期区间无效，请使用 YYYY-MM-DD。") from None
+        if span < 1 or span > 31:
+            raise ValueError("同步区间最多31个自然日。")
+        days = span
+    else:
+        days = args.get("days", 1)
+    # Time scales with (day x metric) fetch batches; a 7-day x 10-metric sync cannot fit 45s.
+    n_types = len(types) if types else len(DEFAULT_TYPES)
+    timeout = min(300, max(60, days * n_types * 3))
+    return encoded(sync(days=days, types=types, timeout=timeout, directory=DATA_DIR,
+                        start=start, end=end))
 
 
 TOOLS = [
@@ -208,9 +269,11 @@ TOOLS = [
          "limit": {"type": "integer", "minimum": 1, "maximum": 2000, "default": 200}}}},
     {"name": "health_data_summary", "description": "统计本地缓存，按指标分组。步数/能量仅原始样本和，睡眠类别值不作为时长。",
      "inputSchema": {"type": "object", "properties": {"start": {"type": "string"}, "end": {"type": "string"}}}},
-    {"name": "sync_from_iphone", "description": "通过已有 TLS/证书固定/Keychain 配对，Mac 主动拉取局域网 iPhone 健康数据并更新缓存。手机须解锁且 HealthSync 前台 Start Sharing；不使用云端、隧道或 Mac 接收端口。需要缓存同意及精确配对IP授权；可能等待最多45秒。",
+    {"name": "sync_from_iphone", "description": "通过已有 TLS/证书固定/Keychain 配对，Mac 主动拉取 iPhone 健康数据并更新缓存。支持 start/end 指定最多31个自然日的区间，或 days 指定近N天；手机须解锁且 HealthSync 前台 Start Sharing；不使用云端、隧道或 Mac 接收端口。需要缓存同意及精确配对IP授权。",
      "inputSchema": {"type": "object", "properties": {
          "days": {"type": "integer", "minimum": 1, "maximum": 7, "default": 1},
+         "start": {"type": "string", "description": "YYYY-MM-DD，区间开始；与 end 搭配覆盖最多31天。"},
+         "end": {"type": "string", "description": "YYYY-MM-DD，区间结束，不能是未来日期。"},
          "types": {"type": "array", "items": {"type": "string"}, "description": "例如 steps、heartRate、sleepAnalysis；默认7类。"}}}},
 ]
 TOOL_DISPATCH = {"list_available_data": tool_list_available_data,

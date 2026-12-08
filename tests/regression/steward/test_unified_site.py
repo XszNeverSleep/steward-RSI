@@ -68,8 +68,15 @@ def test_unified_site_routes_console_testbench_and_review_detail(tmp_path):
         assert request("/api/runs")[2]["path"] == "/api/runs"
         detail = "/api/account/reviews/r-0123456789abcdef"
         assert request(detail)[2]["path"] == detail
+        assert request("/static/admin.js")[2]["path"] == "/static/admin.js"
+        assert request("/static/chat.css")[2]["host"] == "site.example.com"
+        assert request("/api/versions", {"confirm": True})[2]["host"] == "site.example.com"
+        assert request("/api/chat/new", {})[2]["host"] == "site.example.com"
+        assert request("/api/admin/reviews?archived=1")[2]["path"] == "/api/admin/reviews?archived=1"
+        assert request("/__logout")[2]["host"] == "site.example.com"
         status, _, result = request("/api/account/review", {"submit": 1})
         assert status == 200 and result["host"] == "10.2.39.116:8886" and result["body"] == '{"submit": 1}'
+        assert request("/api/chat", {"text": "hi"})[2]["host"] == "10.2.39.116:8886"
         assert request("/", host="other.example")[0] == 403
         assert request("/", origin="https://other.example")[0] == 403
         assert request("/api/account/review", {}, origin=None)[0] == 403

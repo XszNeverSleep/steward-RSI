@@ -244,6 +244,8 @@ class HealthContext:
     clarifications: ClarificationVault = field(default_factory=ClarificationVault)
     continuation_state: dict[str, Any] = field(default_factory=dict)
     conversation_history: str = ""
+    user_goal: str = ""
+    skip_auto_sync: bool = False  # contextual review: answer from known data, never re-sync
     prior_usage: Usage = field(default_factory=Usage)
     accepted_confirmations: frozenset[str] = frozenset()
     model: ModelClient | None = None

@@ -92,6 +92,8 @@ def main(argv: list[str] | None = None) -> int:
     serve.add_argument("--host", required=True)
     serve.add_argument("--subnet", required=True)
     serve.add_argument("--port", type=int, default=8886)
+    serve.add_argument("--persist-traces", action="store_true",
+                       help="落盘调用链 trace 与模型原文日志（默认关闭，保护登录用户隐私）")
     args = parser.parse_args(argv)
     try:
         if ROOT.is_symlink():
@@ -141,7 +143,8 @@ def main(argv: list[str] | None = None) -> int:
         models = build_models()
         bridge = local_bridge()
         handler = account_handler(accounts, store, models, judge_for(models),
-                                  transcript=open_transcript(), bridge=bridge)
+                                  transcript=open_transcript(), bridge=bridge,
+                                  persist_traces=args.persist_traces)
         cert_path = ROOT / "certificate.pem"
         context, fingerprint = tls_context(address, cert_path)
         with LanTransport(address, args.port, handler, network=network, context=context) as server:

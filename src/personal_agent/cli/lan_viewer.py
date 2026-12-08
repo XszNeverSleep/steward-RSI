@@ -80,9 +80,10 @@ LOGIN_PAGE = """<!doctype html>
 </body>
 </html>
 """.encode()
-# Hints shown to an admin on the proxied full UI so they can end the privileged session.
-LOGOUT_LINK = ('<a href="/__logout" class="btn ghost" id="lan-admin-logout">退出管理员</a>'
-               '</body>').encode()
+# The proxied full UI is the engine's index.html, so PUBLIC_VIEWER is false and app.js does
+# not insert the console link itself. Give admin sessions a way home and a way to log out.
+PROXY_LINKS = ('<a href="/" class="btn ghost" id="lan-console-home">控制台</a>'
+               '<a href="/__logout" class="btn ghost" id="lan-admin-logout">退出管理员</a>').encode()
 
 
 class ViewerTransport(LanTransport):
@@ -146,7 +147,7 @@ def viewer_handler(selected: list[str], *, repo: Path = ROOT, manager: RunManage
                    accounts: Accounts | None = None, backend: tuple[str, int] = ("127.0.0.1", 8765),
                    public: bool = False, review_bridge=None):
     if public and (accounts is None or manager is not None or review_bridge is None):
-        raise ValueError("网站入口必须启用登录和本人评测结果服务，且只允许读取评测摘要")
+        raise ValueError("网站入口必须启用登录和本人评测结果服务；仅管理员可代理本机测试台引擎")
     cookie_name = PUBLIC_COOKIE if public else COOKIE
     if (not selected and manager is None) or any(not re.fullmatch(RUN_ID, run_id) for run_id in selected):
         raise ValueError("请指定有效的共享运行 ID")
@@ -323,13 +324,17 @@ def viewer_handler(selected: list[str], *, repo: Path = ROOT, manager: RunManage
             finally:
                 conn.close()
             if "text/html" in mime:
-                data = data.replace(b"</body>", LOGOUT_LINK, 1)
+                nav = b'<nav class="top-actions">'
+                data = (data.replace(nav, nav + PROXY_LINKS, 1) if nav in data
+                        else data.replace(b"</body>", PROXY_LINKS + b"</body>", 1))
             self._raw(mime, data, HTTP(status), csp=PROXY_CSP)
 
         # ------------------------------------------------------------ dispatch
         def do_GET(self):
             try:
                 self._identity()
+                if self.path == "/__logout":
+                    return self._logout_redirect()
                 if public:
                     if self.path == "/static/viewer-login.js":
                         return self._body("text/javascript", (STATIC / "viewer-login.js").read_bytes())
@@ -338,8 +343,6 @@ def viewer_handler(selected: list[str], *, repo: Path = ROOT, manager: RunManage
                             return self._raw("text/html; charset=utf-8", LOGIN_PAGE)
                         if self.path != "/static/app.css":
                             return self._json({"error": "请先登录"}, HTTP.UNAUTHORIZED)
-                elif self.path == "/__logout":
-                    return self._logout_redirect()
                 if self.path == "/api/viewer/me":
                     return self._member_identity()
                 if public and (match := re.fullmatch(r"/api/account/reviews/(r-[0-9a-f]{16})", self.path)):
@@ -347,7 +350,7 @@ def viewer_handler(selected: list[str], *, repo: Path = ROOT, manager: RunManage
                     if entry is None:
                         return self._json({"error": "请先登录或检查评测记录"}, HTTP.NOT_FOUND)
                     return self._json({"review": entry})
-                if not public and self._is_admin:
+                if self._is_admin:
                     return self._proxy("GET")
                 if self.path == "/":
                     self._raw("text/html; charset=utf-8", page)
@@ -443,9 +446,9 @@ def viewer_handler(selected: list[str], *, repo: Path = ROOT, manager: RunManage
                         accounts.revoke(self.token)
                     self.browser_cookie = ""
                     return self._json({"ok": True})
-                if public:
+                if public and not self._is_admin:
                     status = HTTP.UNAUTHORIZED if self.account is None else HTTP.METHOD_NOT_ALLOWED
-                    return self._json({"error": "请先登录" if self.account is None else "公网入口仅提供只读摘要"}, status)
+                    return self._json({"error": "请先登录" if self.account is None else "仅管理员可操作测试台"}, status)
                 if self._is_admin:
                     return self._proxy("POST")
                 if manager is None:

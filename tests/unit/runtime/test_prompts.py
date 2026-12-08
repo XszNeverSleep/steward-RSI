@@ -8,7 +8,7 @@ from personal_agent.agents.health import service
 from personal_agent.runtime.prompts import PromptError, load_prompt, prompt_hashes, render_prompt
 
 HEALTH_TEMPLATES = {
-    "plan.md": {"catalog"},
+    "plan.md": {"catalog", "today"},
     "plan_push.md": set(),
     "plan_cache_only.md": set(),
     "plan_phone_values.md": {"metrics"},
@@ -28,7 +28,7 @@ def test_health_templates_declare_exact_variables():
 
 
 def test_planner_first_line_keeps_routing_words():
-    text = service.health_prompt("plan.md", catalog=json.dumps({"health.k1": {}}))
+    text = service.health_prompt("plan.md", catalog=json.dumps({"health.k1": {}}), today="2026-12-08")
     assert "健康" in text.splitlines()[0] and "规划器" in text.splitlines()[0]
     assert text.endswith('{"health.k1": {}}')
 

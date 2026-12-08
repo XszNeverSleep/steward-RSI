@@ -56,6 +56,8 @@ class DailyMetricSummary(HealthModel):
     minimum: float | None = None
     maximum: float | None = None
     categories: dict[str, int] = Field(default_factory=dict)  # sleep categories are not hours
+    asleep_minutes: float | None = None  # merged asleep intervals, never a sum of categories
+    stage_minutes: dict[str, float] = Field(default_factory=dict)  # per-stage merged minutes
 
 
 class DailyHealthRecord(HealthModel):

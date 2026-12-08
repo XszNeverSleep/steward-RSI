@@ -154,6 +154,10 @@ class SessionState(BaseModel):
     pending_plan: dict[str, Any] | None = None  # plan waiting for cross-domain consent
     financial_state: dict[str, Any] | None = None  # financial orchestrator state
     last_domain: str | None = None
+    # Most recent failed task (domain/goal/reason). A short "现在可以了"/"再试一次" replays it.
+    last_failed: dict[str, Any] | None = None
+    # Structured answer to the last health-data query, for "这睡眠ok吗"-style follow-ups.
+    last_health_query: dict[str, Any] | None = None
     # Answers submitted so far per sub-agent task; promoted once the task succeeds.
     collected_answers: dict[str, dict[str, Any]] = Field(default_factory=dict)
     # Consecutive health free-form re-asks (no resume token). Reset when the user starts a new task.

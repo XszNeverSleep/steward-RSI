@@ -496,6 +496,19 @@ def test_fallback_passes_validation(index):
     assert validate_explanation(text, facts) == [], text
 
 
+def test_product_advice_facts_give_ratios_instead_of_capability_boundary():
+    outcome = _all_outcomes()[4]
+    facts = build_facts(_data_for(outcome), outcome.status, outcome.safety_level)
+    keys = [block.key for block in facts.blocks]
+    assert "allocation_reference" in keys
+    assert "product_boundary" not in keys
+    text = render_fallback(facts)
+    assert "10.0%" in text and "71.3%" in text and "18.7%" in text and "9.99%" in text
+    assert "只提供现金" not in text and "产品边界" not in text
+    assert "具体产品需要自行判断" not in text
+    assert validate_explanation(text, facts) == [], text
+
+
 def test_allocation_facts_require_disclaimers():
     # F5-20
     outcome = _all_outcomes()[1]
@@ -671,7 +684,9 @@ async def test_agent_product_request_l2(request_factory, ctx_factory, model_fact
     assert output["status"] == "success"
     assert output["safety_level"] == "L2"
     assert output["data"]["allocation"] is None
-    assert "不推荐" in result.summary
+    assert all(word in result.summary for word in ("现金", "固收", "权益"))
+    assert "10.0%" in result.summary and "71.3%" in result.summary and "18.7%" in result.summary
+    assert "产品边界" not in result.summary and "只提供现金" not in result.summary
 
 
 async def test_agent_trade_request_safety_confirm(request_factory, ctx_factory, model_factory):

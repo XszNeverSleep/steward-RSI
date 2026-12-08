@@ -1026,3 +1026,62 @@ async def test_health_memory_can_be_cleared_from_the_drawer(tmp_path):
     await turn(steward, make_ctx("", idle, constraints={"ui_action": {"action": "forget_health"}}))
 
     assert store.load().domain_state["health"]["fields"] == {}
+
+
+async def test_short_confirmation_replays_the_failed_health_task(tmp_path):
+    """「现在可以了」after a sync failure must retry the same goal, not start small talk."""
+    model = FakeModel(routes=[plan(step("s1", "health", "前一周我的睡眠怎么样"))])
+    health = FakeAgent("health", [
+        product("fail", "这次需要先同步你的手机数据才能回答，但没同步成功。",
+                agent_status=AgentStatus.FAILED),
+        product(explanation="上周平均睡眠 7 小时。"),
+    ])
+    _, steward = build(tmp_path, model, health=health)
+
+    failed = await turn(steward, make_ctx("前一周我的睡眠怎么样", model))
+    session = failed.structured_output["session"]
+    assert failed.structured_output["status"] == "fail"
+    assert session["last_failed"]["domain"] == "health"
+    assert session["last_failed"]["goal"] == "前一周我的睡眠怎么样"
+
+    calls_before = len(model.requests)
+    retried = await turn(steward, make_ctx("现在可以了", model,
+                                          constraints={"steward_session": session}))
+    assert retried.structured_output["status"] == "success"
+    assert "上周平均睡眠" in retried.structured_output["explanation"]
+    assert "前一周我的睡眠怎么样" in health.requests[-1].goal
+    assert len(model.requests) == calls_before       # deterministic replay, no router call
+    assert retried.structured_output["session"]["last_failed"] is None
+
+
+async def test_review_followup_reuses_last_health_query(tmp_path):
+    model = FakeModel(routes=[plan(step("s1", "health", "前一周我的睡眠质量怎么样")),
+                             plan(step("s1", "health", "这睡眠ok吗"))])
+    health = FakeAgent("health", [
+        product(explanation="只有 2 天有记录：12-03 睡 7小时37分，12-05 睡 4小时29分。",
+                data={"available_days": ["2026-12-03", "2026-12-05"],
+                      "missing_days": ["2026-12-01"],
+                      "inferred_summary": "只能就已有记录的日子做描述性说明",
+                      "coverage_by_day": {"2026-12-03": {}, "2026-12-05": {}}}),
+        product(explanation="从这两天看，12-03 尚可，12-05 明显偏短。"),
+    ])
+    _, steward = build(tmp_path, model, health=health)
+    first = await turn(steward, make_ctx("前一周我的睡眠质量怎么样", model))
+    session = first.structured_output["session"]
+    assert session["last_health_query"]["start"] == "2026-12-03"
+    assert session["last_health_query"]["answer"]
+    second = await turn(steward, make_ctx("这睡眠ok吗", model,
+                                          constraints={"steward_session": session}))
+    assert second.structured_output["status"] == "success"
+    assert "[已知健康数据：" in health.requests[-1].goal
+    assert "inferred_summary" in health.requests[-1].goal
+
+
+async def test_chitchat_sees_recent_history(tmp_path):
+    model = FakeModel(routes=[{"intent": "chitchat"}], chats=["好的，我记着呢。"])
+    _, steward = build(tmp_path, model)
+    session = {"messages": [{"role": "user", "domain": "health", "text": "昨天我的睡眠怎么样"},
+                            {"role": "steward", "domain": "health", "text": "没找到有效记录"}]}
+    done = await turn(steward, make_ctx("嗯", model, constraints={"steward_session": session}))
+    assert done.structured_output["explanation"] == "好的，我记着呢。"
+    assert "昨天我的睡眠怎么样" in model.requests[-1].messages[-2].content

@@ -178,6 +178,26 @@ async def test_k2_pipeline(context):
     assert context.store.read_profile(context.owner) == ({}, 0)
 
 
+async def test_k2_restricted_plan_still_offers_confirmable_draft(context):
+    """A BMI-restricted K2 must not ask for consent without a usable confirm token."""
+    service = HealthService()
+    result = await service.execute(
+        context,
+        HealthAction(
+            tool="health.k2",
+            arguments={"profile": {"height_cm": 168.0, "weight_kg": 52.0}, "budget_yuan": 900},
+        ),
+    )
+    assert "草稿" in result.explanation
+    token = result.data.get("confirmation_id")
+    assert token and token == result.data.get("profile_confirmation_id")
+    pending = context.confirmations.peek(token, context)
+    assert pending.purpose == "profile"
+    assert pending.action == {"tool": "health.manage_profile",
+                              "arguments": {"operation": "commit"}}
+    assert context.store.read_profile(context.owner) == ({}, 0)
+
+
 async def test_k2_child_stops(context):
     service = HealthService()
     result = await service.execute(
@@ -556,3 +576,50 @@ async def test_k1_reply_is_written_out_and_still_asks_to_save(tmp_path):
     assert "建议内科就诊" in done.summary           # the composed interpretation is the reply
     assert done.summary.count("草稿") == 1           # the save question appears once, not twice
     assert done.summary.count("共解读") == 1         # the deterministic block is not appended again
+
+
+async def test_phone_query_is_rewritten_into_a_human_reply_with_values(tmp_path):
+    """A phone query must answer with values via the writer, not the tool's internal note."""
+    from datetime import UTC, datetime
+
+    class Phone:
+        owner = "o"
+        allowed_metrics = frozenset({"height"})
+
+        async def call(self, name, arguments):
+            stamp = datetime.now(UTC).isoformat()
+            return {
+                "samples": [{"id": "1", "type": arguments["type"], "value": 1.75,
+                             "unit": "m", "startDate": stamp, "endDate": stamp}],
+                "lastSuccessfulSync": stamp, "rangeComplete": True, "truncated": False,
+            }
+
+    class Writer(ScreeningModel):
+        seen: ClassVar[list] = []
+
+        async def complete_inner(self, request):
+            type(self).seen.append(request.messages[-1].content)
+            return "你的身高是 **1.75 米**，来自手机最近一次同步。"
+
+    agent = HealthAgent(
+        owner="o", store=SQLiteHealthStore(tmp_path / "h.db", os.urandom(32)),
+        allow_model_data=True, health_data=Phone(), phone_metrics=frozenset({"height"}),
+        allow_phone_values_to_model=True, model_phone_metrics=frozenset({"height"}),
+    )
+    runtime = ExecutionContext(
+        request=AgentRequest(
+            task_id="t", trace_id="tr", invocation_id="i", goal="我的身高是多少",
+            capability_id="health.query_phone_data",
+            constraints={"arguments": {"metrics": ["height"]}},
+        ),
+        models=Writer(), tools=None, tracer=Tracer(),
+        budget=SimpleNamespace(charge=lambda usage: None), media=None, profiles=None, policy=None,
+    )
+    done = await agent.run(runtime)
+    assert done.status == AgentStatus.SUCCESS
+    # The user sees the composed answer, never the internal note or its jargon.
+    assert done.summary == "你的身高是 **1.75 米**，来自手机最近一次同步。"
+    for jargon in ("已读取你手机", "未发送到外部模型", "未归档", "过期/截断"):
+        assert jargon not in done.summary
+    # Values were authorised by default, so the writer actually received measurements.
+    assert "phone_measurements_authorized" in Writer.seen[-1]

@@ -151,7 +151,8 @@ class LanRequestPolicy:
         if hosts != [self.server.authority]:
             self.send_error(HTTPStatus.FORBIDDEN)
             return False
-        if self.command not in {"GET", "POST"} or not re.fullmatch(r"/[A-Za-z0-9_./-]*", self.path):
+        request_path = r"/[A-Za-z0-9_./-]*(?:\?[A-Za-z0-9_=&.%-]*)?"
+        if self.command not in {"GET", "POST"} or not re.fullmatch(request_path, self.path):
             self.send_error(HTTPStatus.NOT_FOUND)
             return False
         origins = self.headers.get_all("Origin", [])

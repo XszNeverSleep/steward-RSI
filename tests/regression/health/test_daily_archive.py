@@ -25,6 +25,14 @@ STEPS_BY_DAY = {
 SLEEP_BY_DAY = {
     DAY: {"count": 4, "unit": "category", "categories": {"0": 2, "2": 2}},
 }
+RICH_SLEEP_BY_DAY = {
+    DAY: {"count": 39, "unit": "category", "categories": {"3": 12},
+          "asleep_minutes": 457.0,
+          "stage_minutes": {"核心睡眠": 250.67, "深睡": 61.2, "快速眼动睡眠": 144.78}},
+}
+EXERCISE_BY_DAY = {
+    DAY: {"count": 9, "unit": "min", "raw_sample_sum": 9.0},
+}
 
 
 class Provider:
@@ -62,7 +70,7 @@ def make_ctx(provider, *, store=None, archive=False):
     return HealthContext(
         owner=OWNER, task_id="archive-task", store=store,
         health_data=provider,
-        phone_metrics=frozenset({"steps", "sleepAnalysis"}),
+        phone_metrics=frozenset({"steps", "sleepAnalysis", "exerciseTime"}),
         auto_archive_daily=archive, max_steps=30,
     )
 
@@ -117,9 +125,21 @@ async def test_query_archives_each_mac_calendar_day(tmp_path):
     assert "raw_sample_sum" not in days[DAY]["metrics"]["sleepAnalysis"]
 
 
-async def test_incomplete_cache_is_not_archived(tmp_path):
+async def test_truncated_samples_still_archive_complete_by_day_aggregates(tmp_path):
+    """byDay comes from every cache file, so the `limit` cap on samples cannot invalidate it."""
     store = make_store(tmp_path)
     ctx = make_ctx(Provider(truncated=True), store=store, archive=True)
+    result = await query_phone_health_data(ctx, request())
+    assert result.data["stored_in_profile"] is True
+    profile, _ = store.read_profile(OWNER)
+    day = profile["daily_records"][DAY]
+    assert day["complete"] is False  # bounded sample response is still flagged
+    assert day["metrics"]["steps"]["raw_sample_sum"] == 30.0
+
+
+async def test_no_by_day_summary_is_not_archived(tmp_path):
+    store = make_store(tmp_path)
+    ctx = make_ctx(Provider(by_metric={"steps": {}}), store=store, archive=True)
     result = await query_phone_health_data(ctx, request())
     assert result.data["stored_in_profile"] is False
     assert "未归档" in result.data["archive_error"]
@@ -140,6 +160,26 @@ async def test_second_query_merges_days_without_losing_earlier_ones(tmp_path):
     assert profile["daily_records"][DAY]["metrics"]["steps"]["count"] == 9
 
 
+async def test_later_exercise_query_keeps_sleep_on_the_same_day(tmp_path):
+    """Regression: a per-day `records.update(days)` used to wipe the earlier sleep summary."""
+    store = make_store(tmp_path)
+    sleep_ctx = make_ctx(
+        Provider(by_metric={"sleepAnalysis": RICH_SLEEP_BY_DAY}), store=store, archive=True
+    )
+    first = await query_phone_health_data(sleep_ctx, request(["sleepAnalysis"]))
+    assert first.data["archived_days"] == [DAY]
+    exercise_ctx = make_ctx(
+        Provider(by_metric={"exerciseTime": EXERCISE_BY_DAY}), store=store, archive=True
+    )
+    await query_phone_health_data(exercise_ctx, request(["exerciseTime"]))
+
+    metrics = store.read_profile(OWNER)[0]["daily_records"][DAY]["metrics"]
+    assert set(metrics) == {"sleepAnalysis", "exerciseTime"}
+    assert metrics["sleepAnalysis"]["asleep_minutes"] == 457.0
+    assert metrics["sleepAnalysis"]["stage_minutes"]["核心睡眠"] == 250.67
+    assert metrics["exerciseTime"]["raw_sample_sum"] == 9.0
+
+
 def test_memory_drawer_shows_archived_days(tmp_path):
     store = make_store(tmp_path)
     payload = archived_profile(DAY, raw_sample_sum=30.0)
@@ -154,6 +194,23 @@ def test_memory_drawer_shows_archived_days(tmp_path):
     remote = health_section(store, OWNER, include_values=False)
     assert any(item["label"] == f"健康数据 · {DAY}" and "value" not in item
                for item in remote["fields"])
+
+
+def test_memory_drawer_shows_sleep_duration_and_stages(tmp_path):
+    store = make_store(tmp_path)
+    payload = archived_profile(
+        DAY, metric="sleepAnalysis", unit="category", count=39,
+        asleep_minutes=457.0,
+        stage_minutes={"核心睡眠": 250.67, "深睡": 61.2, "快速眼动睡眠": 144.78},
+    )
+    store.save_profile(OWNER, payload, 0, store.generation(OWNER))
+    view = health_section(store, OWNER)
+    labels = {item["label"]: item.get("value") for item in view["fields"]}
+    value = labels[f"健康数据 · {DAY}"]
+    assert "睡眠 7小时37分" in value
+    assert "核心 250.67分钟" in value and "深睡 61.2分钟" in value
+    assert "快速眼动 144.78分钟" in value
+    assert "睡眠分期" not in value
 
 
 class CaptureModel:

@@ -63,6 +63,26 @@ DAILY_UNIT_LABELS = {"kcal": "kcal", "bpm": "bpm", "min": "分钟", "ms": "ms", 
 MAX_DAILY_ROWS = 7
 
 
+def _sleep_value(item: dict[str, Any]) -> str:
+    """Human-readable sleep duration and stages from the archived per-day aggregates."""
+    try:
+        minutes = float(item.get("asleep_minutes"))
+    except (TypeError, ValueError):
+        return ""
+    if not 0 < minutes < 1e9:
+        return ""
+    hours, rest = divmod(round(minutes), 60)
+    parts = [f"睡眠 {hours}小时{rest:02d}分"]
+    stages = item.get("stage_minutes") or {}
+    if isinstance(stages, dict):
+        for name, short in (("核心睡眠", "核心"), ("深睡", "深睡"),
+                            ("快速眼动睡眠", "快速眼动")):
+            value = stages.get(name)
+            if isinstance(value, (int, float)) and not isinstance(value, bool) and value > 0:
+                parts.append(f"{short} {_display_number(value).strip()}分钟")
+    return " · ".join(parts)
+
+
 def _daily_value(record: dict[str, Any]) -> str:
     parts = []
     for name in sorted(record.get("metrics") or {}):
@@ -71,7 +91,10 @@ def _daily_value(record: dict[str, Any]) -> str:
             continue
         label = DAILY_METRIC_LABELS.get(name, name)
         count = item.get("count", 0)
-        if item.get("categories"):
+        sleep = _sleep_value(item)
+        if sleep:
+            parts.append(sleep)
+        elif item.get("categories"):
             parts.append(f"{label} {count} 条")
         elif item.get("raw_sample_sum") is not None:
             unit = DAILY_UNIT_LABELS.get(item.get("unit"), "")

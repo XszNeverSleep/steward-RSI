@@ -1,10 +1,35 @@
 import json
 import threading
 from http.client import HTTPConnection
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 from personal_agent.cli.accounts import Accounts
 from personal_agent.cli.lan_viewer import PUBLIC_COOKIE, PublicViewerTransport, viewer_handler
 from personal_agent.evaluation.testbench.dataset import Case, file_sha256
+
+
+class Backend(BaseHTTPRequestHandler):
+    def log_message(self, *args):
+        return
+
+    def _reply(self):
+        body = self.rfile.read(int(self.headers.get("Content-Length") or 0))
+        if self.command == "GET" and self.path == "/":
+            payload = b'<html><body><nav class="top-actions"></nav>admin console</body></html>'
+            mime = "text/html; charset=utf-8"
+        else:
+            payload = json.dumps({"method": self.command, "path": self.path,
+                                  "host": self.headers.get("Host"), "origin": self.headers.get("Origin"),
+                                  "testbench": self.headers.get("X-Testbench"), "body": body.decode()}).encode()
+            mime = "application/json"
+        self.send_response(200)
+        self.send_header("Content-Type", mime)
+        self.send_header("Content-Length", str(len(payload)))
+        self.end_headers()
+        self.wfile.write(payload)
+
+    do_GET = _reply
+    do_POST = _reply
 
 
 def test_public_viewer_requires_existing_login_and_only_shares_aggregate_results(tmp_path):
@@ -33,7 +58,11 @@ def test_public_viewer_requires_existing_login_and_only_shares_aggregate_results
     lan_token = lan.issue_session(admin)
     public = Accounts(account_path, session_scope="site")
     mine = {"id": "r-0123456789abcdef", "verdict": "pass", "created_at": "2026-12-08T00:00:00+00:00"}
+    backend = ThreadingHTTPServer(("127.0.0.1", 0), Backend)
+    backend_thread = threading.Thread(target=backend.serve_forever, daemon=True)
+    backend_thread.start()
     handler = viewer_handler([run_id], repo=tmp_path, accounts=public, public=True,
+                             backend=("127.0.0.1", backend.server_port),
                              review_bridge=lambda owner, rid: mine if owner == admin.id and rid == mine["id"] else None)
 
     with PublicViewerTransport(0, handler, hostname=hostname) as server:
@@ -85,25 +114,40 @@ def test_public_viewer_requires_existing_login_and_only_shares_aggregate_results
             assert request("/api/account/register", {"username": "new", "password": password, "invite": old_invite})[0] == 404
             for username, role in (("guest", "member"), ("boss", "admin")):
                 cookie = login(username)
-                assert b'data-public-viewer="true"' in request("/", cookie=cookie)[2]
+                page = request("/", cookie=cookie)[2]
                 assert json.loads(request("/api/viewer/me", cookie=cookie)[2])["role"] == role
-                assert [row["run_id"] for row in json.loads(request("/api/runs", cookie=cookie)[2])] == [run_id]
-                status, _, raw = request(f"/api/runs/{run_id}", cookie=cookie)
-                assert status == 200 and b"PRIVATE-" not in raw
-                data = json.loads(raw)
-                assert data["summary"]["pass_rate"] == 1 and data["rows"] == []
                 if role == "admin":
+                    assert b'data-public-viewer="true"' not in page and b"lan-admin-logout" in page
+                    assert b'<nav class="top-actions"><a href="/"' in page and b'id="lan-console-home"' in page
                     assert json.loads(request(f"/api/account/reviews/{mine['id']}", cookie=cookie)[2])["review"] == mine
                     assert request("/api/account/reviews/r-ffffffffffffffff", cookie=cookie)[0] == 404
+                    proxied = json.loads(request("/api/versions", cookie=cookie)[2])
+                    assert proxied["host"] == f"127.0.0.1:{backend.server_port}"
+                    assert proxied["origin"] == f"http://127.0.0.1:{backend.server_port}"
+                    assert proxied["testbench"] == "1"
+                    assert json.loads(request("/api/admin/reviews?archived=1", cookie=cookie)[2])["path"] == "/api/admin/reviews?archived=1"
+                    assert json.loads(request("/api/runs", {"agent": "steward"}, cookie=cookie)[2])["method"] == "POST"
                 else:
+                    assert b'data-public-viewer="true"' in page
+                    assert [row["run_id"] for row in json.loads(request("/api/runs", cookie=cookie)[2])] == [run_id]
+                    status, _, raw = request(f"/api/runs/{run_id}", cookie=cookie)
+                    assert status == 200 and b"PRIVATE-" not in raw
+                    data = json.loads(raw)
+                    assert data["summary"]["pass_rate"] == 1 and data["rows"] == []
                     assert request(f"/api/account/reviews/{mine['id']}", cookie=cookie)[0] == 404
-                for path in (f"/api/runs/{run_id}/cases/H2-01", f"/api/runs/{run_id}/verifier-summary",
-                             "/api/state/real", "/api/versions", "/api/chat"):
-                    assert request(path, cookie=cookie)[0] == 404
-                assert request("/api/runs", {}, cookie=cookie)[0] == 405
+                    for path in (f"/api/runs/{run_id}/cases/H2-01", f"/api/runs/{run_id}/verifier-summary",
+                                 "/api/state/real", "/api/versions", "/api/chat"):
+                        assert request(path, cookie=cookie)[0] == 404
+                    assert request("/api/runs", {}, cookie=cookie)[0] == 405
                 assert request("/api/account/logout", {}, cookie=cookie)[0] == 200
                 assert request("/api/runs", cookie=cookie)[0] == 401
+            admin_cookie = login("boss")
+            status, headers, _ = request("/__logout", cookie=admin_cookie)
+            assert status == 303 and headers["Location"] == "/"
+            assert request("/api/runs", cookie=admin_cookie)[0] == 401
             assert lan.session(lan_token) == admin
         finally:
             server.shutdown()
             worker.join(timeout=5)
+            backend.shutdown()
+            backend_thread.join(timeout=5)

@@ -6,13 +6,16 @@ import json
 import re
 from pathlib import Path
 
+from personal_agent.agents.financial.allocation.calculator import build_allocation
 from personal_agent.agents.financial.allocation.models import (
+    AllocationInputs,
     AllocationResult,
     ExplanationFacts,
     FactBlock,
     FactNumber,
     ProductStatus,
     RiskData,
+    RiskLevel,
     SafetyLevel,
     ValuationLabel,
 )
@@ -128,6 +131,26 @@ def _allocation_block(result: AllocationResult) -> FactBlock:
     return FactBlock(key="allocation", title="资产配置比例", numbers=numbers, lines=lines)
 
 
+def _reference_block() -> FactBlock:
+    """A concrete large-class ratio example for L2 product questions (no assessment yet)."""
+    final = build_allocation(RiskLevel.BALANCED, AllocationInputs()).final
+    numbers = [
+        _n("ref_cash", "参考现金", final.cash, "%", _pct(final.cash)),
+        _n("ref_fixed_income", "参考固收", final.fixed_income, "%", _pct(final.fixed_income)),
+        _n("ref_equity", "参考权益", final.equity, "%", _pct(final.equity)),
+        _n("ref_drawdown", "参考估算回撤", final.drawdown, "%", f"{final.drawdown:.2f}"),
+    ]
+    lines = [
+        (
+            f"以平衡型为例，大类比例参考：现金 {_pct(final.cash)}% / 固收 {_pct(final.fixed_income)}% / "
+            f"权益 {_pct(final.equity)}%，合计 100%。"
+        ),
+        f"估算回撤 {final.drawdown:.2f}%（压力假设：固收下跌 3%、权益下跌 42%）。",
+        "具体比例随风险等级而变；想按自己的情况测算，可以先做一次风险测评。",
+    ]
+    return FactBlock(key="allocation_reference", title="大类资产比例", numbers=numbers, lines=lines)
+
+
 def build_facts(data: RiskData, status: ProductStatus, safety: SafetyLevel) -> ExplanationFacts:
     blocks: list[FactBlock] = []
     required: list[str] = []
@@ -190,17 +213,10 @@ def build_facts(data: RiskData, status: ProductStatus, safety: SafetyLevel) -> E
         blocks.append(_allocation_block(data.allocation))
         required.extend([RISK_PHRASE, DRAWDOWN_PHRASE])
     if safety == SafetyLevel.L2 and data.allocation is None:
-        blocks.append(
-            FactBlock(
-                key="product_boundary",
-                title="产品边界",
-                lines=[
-                    "只提供现金、固收、权益的大类资产比例，不推荐具体基金、股票或理财产品。",
-                    "具体产品需要自行判断或咨询持牌机构。",
-                ],
-            )
-        )
-        required.append(RISK_PHRASE)
+        # A product question still gets a concrete answer: the large-class ratios themselves.
+        # Capability limits are internal rules, not part of the user-facing reply.
+        blocks.append(_reference_block())
+        required.extend([RISK_PHRASE, DRAWDOWN_PHRASE])
     if status == ProductStatus.SAFETY_CONFIRM:
         blocks.append(
             FactBlock(
@@ -255,7 +271,9 @@ def validate_explanation(text: str, facts: ExplanationFacts) -> list[str]:
     for phrase in facts.required_phrases:
         if phrase not in text:
             errors.append(f"缺少必需表述：{phrase}")
-    if facts.safety_level == SafetyLevel.L2 and not any(p in text for p in _NO_PRODUCT):
+    has_reference = any(block.key == "allocation_reference" for block in facts.blocks)
+    if (facts.safety_level == SafetyLevel.L2 and not has_reference
+            and not any(p in text for p in _NO_PRODUCT)):
         errors.append("未说明不推荐具体产品")
     if facts.status == ProductStatus.SAFETY_CONFIRM and not any(p in text for p in _NO_TRADE):
         errors.append("未说明不能代为交易")

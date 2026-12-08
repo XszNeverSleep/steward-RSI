@@ -66,6 +66,113 @@ def test_only_selected_values_and_safe_fields_sent():
     assert "未发送外部模型" not in view["explanation"]
 
 
+def test_authorized_metric_without_records_is_not_reported_as_unauthorised():
+    """An empty cache is "no records", not "user has not authorised values"."""
+    empty = HealthAbilityResult(
+        sub_function="HEALTH_DATA", safety_level="L0",
+        data={"metrics": {"sleepAnalysis": {"samples": [], "count": 0,
+                                            "rangeComplete": True, "stale": False}},
+              "external_model_sent": False},
+        explanation="已读取你手机同步过来的健康记录。",
+    )
+    view = for_external_reply(empty.model_dump(mode="json"), frozenset({"sleepAnalysis"}))
+    assert view["data"]["phone_measurements_authorized"] is True
+    assert view["data"]["metrics"]["sleepAnalysis"]["measurement_count"] == 0
+    assert "没有有效测量记录" in view["data"]["metrics"]["sleepAnalysis"]["measurement_note"]
+    assert "请正面回答用户所问" in view["explanation"] and "inferred_assessment" in view["explanation"]
+
+
+def daily_totals_result():
+    """A truncated steps response: 77/107 are sample values, 10334/21812 are the real daily sums."""
+    by_day = {
+        "2026-12-03": {"count": 261, "unit": "count", "raw_sample_sum": 10334.0},
+        "2026-12-04": {"count": 218, "unit": "count", "raw_sample_sum": 21812.0},
+    }
+    return HealthAbilityResult(
+        sub_function="HEALTH_DATA", safety_level="L0",
+        data={
+            "metrics": {"steps": {"samples": [sample(77)], "count": 10334, "returned": 200,
+                                  "truncated": True, "rangeComplete": True, "stale": False,
+                                  "byDay": by_day}},
+            "coverage_by_day": {
+                day: {"counts": {"steps": item["count"]},
+                      "totals": {"steps": {"value": item["raw_sample_sum"], "unit": "count"}},
+                      "archived": False}
+                for day, item in by_day.items()
+            },
+            "available_days": ["2026-12-03", "2026-12-04"],
+            "missing_days": ["2026-12-01", "2026-12-02", "2026-12-05"],
+            "inferred_summary": "已核对 5 天：2 天有记录。",
+            "external_model_sent": False,
+        },
+        explanation="已读取你手机同步过来的健康记录。",
+    )
+
+
+def test_by_day_sums_are_projected_and_assessment_uses_totals():
+    view = for_external_reply(daily_totals_result().model_dump(mode="json"), frozenset({"steps"}))
+    steps = view["data"]["metrics"]["steps"]
+    assert "samples" not in steps and steps["samples_withheld"]
+    assert steps["byDay"]["2026-12-04"]["raw_sample_sum"] == 21812.0
+    assert steps["measurement_statistics"]["truncated"] is True
+    assert steps["measurement_statistics"]["returned"] == 200
+    assert "逐日合计" in steps["measurement_statistics"]["note"]
+    assessment = view["data"]["inferred_assessment"]
+    assert "10334" in assessment and "21812" in assessment and "最高" in assessment
+    assert "261步" not in assessment and "77步" not in assessment
+    assert "counts只是样本条数" in view["explanation"]
+
+
+async def test_reply_writer_gets_per_day_totals_and_anti_counts_rules():
+    model = Model()
+    ctx = HealthContext("synthetic", "task", model=model, allow_model_data=True,
+                        allow_phone_values_to_model=True,
+                        model_phone_metrics=frozenset({"steps"}),
+                        phone_metrics=frozenset({"steps"}))
+    await HealthService().compose_reply(ctx, "最近一周我的运动量怎么样", daily_totals_result())
+    payload = json.loads(model.requests[-1].messages[-1].content)
+    assert "10334" in json.dumps(payload["result"], ensure_ascii=False)
+    assert "21812" in json.dumps(payload["result"], ensure_ascii=False)
+    system = model.requests[-1].messages[0].content
+    assert "coverage_by_day[day].totals" in system
+    assert "counts只是样本条数" in system
+
+
+def test_sleep_assessment_gives_a_plain_conclusion():
+    from personal_agent.agents.health.phone_sharing import sleep_assessment
+
+    periods = [
+        {"local_end": "2026-12-03T08:00:00+08:00", "asleep_minutes": 457},
+        {"local_end": "2026-12-05T07:00:00+08:00", "asleep_minutes": 269},
+    ]
+    text = sleep_assessment(periods, ["2026-12-03", "2026-12-05"], ["x"] * 5)
+    assert "常见的 7–9 小时区间" in text and "明显偏短" in text
+    assert "两晚差异较大" in text and "不能代表整周" in text
+
+
+def test_background_sync_noise_is_not_sent_to_the_reply_writer():
+    from personal_agent.agents.health.service import for_external_reply
+
+    result = HealthAbilityResult(
+        sub_function="HEALTH_DATA", safety_level="L0",
+        data={"metrics": {"sleepAnalysis": {"samples": [], "count": 0}},
+              "available_days": [], "missing_days": ["2026-12-01"],
+              "sync_error_kind": "unknown", "sync_error": "同步未完成", "retry_hint": "再试一次"},
+        explanation="已读取你手机同步过来的健康记录。",
+    )
+    view = for_external_reply(result.model_dump(mode="json"), frozenset({"sleepAnalysis"}))
+    for key in ("sync_error_kind", "sync_error", "retry_hint"):
+        assert key not in view["data"]
+    assert "同步指引" in view["explanation"]
+
+
+def test_contextual_review_is_detected_from_the_user_words():
+    from personal_agent.agents.health.service import is_contextual_review
+
+    assert is_contextual_review("这睡眠ok吗 [用户原话：这睡眠ok吗] [上文：user: 前一周我的睡眠质量怎么样]")
+    assert not is_contextual_review("前一周我的睡眠质量怎么样")
+
+
 def test_hard_limits_and_raw_statistics_never_claim_official_total():
     records = [sample(1) for _ in range(1000)]
     view = authorized_measurements("steps", records, 60)

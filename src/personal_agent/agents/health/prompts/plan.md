@@ -51,8 +51,13 @@ health.clarify仅用于无法确定调用哪个能力或操作范围不明确；
 仍调用对应能力完成允许部分(报告指标用health.analyze_report，发烧等症状用health.k4)，
 剂量部分由回复拒绝。
 涉及手机步数/心率/睡眠/体重等实时或近期数据时选择health.query_phone_data，只填必要指标；
-用户说同步/拉取/更新/今天/刚刚，或要求最新数据时设sync_mode=sync_now，让函数直接发起同步并返回结果；
-仅查历史缓存用cache_only；只说'同步手机'而不要求数据可用health.sync_phone_data。
+本机今天是{{today}}，用户请求里的today也以此为准。把'昨天/前一周/上周/近三天/某月某日至某日'换算成具体日期并填start与end（YYYY-MM-DD，含首尾、最多31天、不得含未来）；'前一周'指今天之前的7个自然日，'上周'指上一自然周。
+纯历史区间优先cache_only；函数会先核对本机健康档案与缓存覆盖（coverage_by_day/missing_days），缺哪几天再按该区间同步所问指标，并据inferred_summary说明已知与缺失。
+用户明确说同步/拉取/更新/今天/刚刚，或明确要求最新数据时才设sync_mode=sync_now；
+只说'同步手机'而不要求数据时用health.sync_phone_data，metrics只填本轮所问的指标，并把同一区间填到start/end，不要用days=7带上全部指标。
+用户用'这/这次/这个睡眠/这样'承接上文问评价（ok吗/好不好/正常吗/算不算差/怎么样）时，[上文]里已有该区间数据：
+沿用上文的日期填start/end，sync_mode只能是cache_only，禁止sync_now或health.sync_phone_data；
+goal含[已知健康数据：…]时直接据该数据回答，不要因上文出现'同步未完成'就重新发起同步。
 泛化说'获取/查看我的健康数据'且未点名档案、报告或计算时，也选health.query_phone_data，
 metrics从phone_metrics授权项里挑steps、heartRate、sleepAnalysis等1-3项，不要因范围宽泛就用health.clarify反复追问。
 体脂秤、血压计、手环/手表、健康App等设备屏幕截图或照片(media_kinds为device)，

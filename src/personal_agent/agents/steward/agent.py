@@ -64,6 +64,20 @@ MAX_HEALTH_FREEFORM_ASKS = 2
 PROMPT_DIR = Path(__file__).parent / "prompts"
 # Route/coordinate are short structured decisions; reasoning only adds seconds of latency.
 NO_REASONING = {"reasoning_effort": "none"}
+# A short confirmation after a failed task: replay the original goal instead of small talk.
+RETRY_WORDS = re.compile(
+    r"^\s*(?:现在|已经|这下|刚|好了)?\s*"
+    r"(?:可以了|好了|弄好了|搞定了|同步好了|连上了|再试一次|再试下|再查一次|重新查一下|"
+    r"重试|再来一次|试一下|试试看)\s*[~～!！。.,，?？]*\s*$"
+)
+REVIEW_WORDS = re.compile(
+    r"(?:ok|行不行|好不好|正常吗|怎么样|如何|算不算|可以吗|够吗|达标|偏短|有问题|差吗|理想吗|健康吗)",
+    re.IGNORECASE,
+)
+
+
+def _is_review_followup(text: str) -> bool:
+    return bool(REVIEW_WORDS.search(text)) and (len(text.strip()) <= 16 or "这" in text)
 
 CHITCHAT_TEXT = "我是你的个人助理，可以同时安排金融和健康两件事：{caps}。有什么想处理的直接告诉我。"
 OUT_OF_SCOPE_TEXT = "这件事超出了我目前能处理的范围（金融和健康），我不会编造答案。"
@@ -150,7 +164,11 @@ class StewardAgent:
             return await self._resume(ctx, session, [pending], answers, store, doc)
 
         fields = adapters.profile_capture_fields(text) if isinstance(message.content, str) else []
-        if fields:
+        retry = _retry_decision(session, text) if isinstance(message.content, str) else None
+        if retry is not None:
+            ctx.tracer.emit("retry_last_failed", {"domain": retry.steps[0].domain}, agent_id=self.agent_id)
+            decision, usage = retry, Usage()
+        elif fields:
             decision = RouteDecision(intent="task", steps=[PlanStep(id="s1", domain=adapters.HEALTH, goal=text)])
             usage = Usage()
         else:
@@ -177,10 +195,15 @@ class StewardAgent:
                 )
             return self._reply(ctx, session, "我没对上这是哪一道题的答案，可以再说一次吗？", store)
         if decision.intent == "chitchat":
-            text, chat_usage = await self._chat(ctx, message)
+            text, chat_usage = await self._chat(ctx, message, session)
             return self._reply(ctx, session, text, store, usage=_merge_usage(usage, chat_usage))
         if decision.intent == "out_of_scope":
             return self._reply(ctx, session, OUT_OF_SCOPE_TEXT, store, status="fail")
+        if decision.intent == "task" and session.last_health_query and _is_review_followup(text):
+            known = json.dumps(session.last_health_query, ensure_ascii=False)[:1600]
+            for step in decision.steps:
+                if step.domain == "health":
+                    step.goal = f"{step.goal}\n[已知健康数据：{known}]"
 
         return await self._task_turn(ctx, session, decision, usage, store, doc)
 
@@ -194,6 +217,7 @@ class StewardAgent:
         session.pending_plan = None
         session.collected_answers.clear()
         session.freeform_asks = 0
+        session.last_failed = None  # consumed by the retry, or the user moved on
         facts, rejected = adapters.mentioned_facts(decision, _goal_text(ctx.request))
         stored = self._remember(ctx, store, facts)
         if rejected:
@@ -390,6 +414,26 @@ class StewardAgent:
         if any(s["safety_level"] == "L2" for s in sections) and review.needs_risk_notice("L2", body):
             body = review.append_risk_notice(body)
         status = "success" if any(o.result.status == AgentStatus.SUCCESS for o in outcomes) else "fail"
+        failed = next((o for o in outcomes if o.result.status != AgentStatus.SUCCESS), None)
+        session.last_failed = (
+            {"domain": failed.step.domain, "goal": failed.step.goal, "reason": body[:200]}
+            if status == "fail" and failed is not None else None
+        )
+        if outcomes:
+            session.last_domain = outcomes[0].step.domain
+        health_outcome = next((o for o in outcomes if o.step.domain == "health"), None)
+        health_data = (health_outcome.result.structured_output or {}).get("data") or {} if health_outcome else {}
+        if isinstance(health_data, dict) and (health_data.get("available_days") or health_data.get("inferred_summary")):
+            days = sorted((health_data.get("coverage_by_day") or {}).keys())
+            session.last_health_query = {
+                "answer": body[:800],
+                "start": days[0] if days else None,
+                "end": days[-1] if days else None,
+                "available_days": health_data.get("available_days"),
+                "missing_days": health_data.get("missing_days"),
+                "inferred_summary": health_data.get("inferred_summary"),
+                "inferred_assessment": health_data.get("inferred_assessment"),
+            }
         charts, tables = _collect_visuals(outcomes)
         session.remember("user", _goal_text(ctx.request), _domain_label(outcomes))
         session.remember("steward", body, _domain_label(outcomes))
@@ -656,6 +700,7 @@ class StewardAgent:
         self, ctx: ExecutionContext, session: SessionState, text: str,
         store: MemoryStore, *, status: str = "success", usage: Usage | None = None,
     ) -> AgentResult:
+        session.last_failed = None  # a chat/memory/cancel turn ends the failed-task context
         session.remember("user", _goal_text(ctx.request))
         session.remember("steward", text)
         output = StewardOutput(status=status, safety_level="L0", explanation=text, session=session.model_dump(mode="json"))
@@ -746,6 +791,7 @@ class StewardAgent:
             memory=_memory_text(doc),
             pending=_pending_text(session),
             history=_history_text(session),
+            last_failed=_last_failed_text(session),
             goal=goal,
         )
         async with ctx.tracer.span("steward.parse_intent", agent_id=self.agent_id, stage="steward.parse_intent"):
@@ -765,16 +811,20 @@ class StewardAgent:
                         RouteDecision(intent="task", steps=[PlanStep(id="s1", domain=adapters.FINANCIAL, goal=goal)]))
         return decision, response.usage
 
-    async def _chat(self, ctx: ExecutionContext, message: Message) -> tuple[str, Usage]:
+    async def _chat(
+        self, ctx: ExecutionContext, message: Message, session: SessionState | None = None
+    ) -> tuple[str, Usage]:
         """Handle casual conversation and direct image questions without delegation."""
         prompt = _render("chat.md")
+        messages = [Message(role="system", content=prompt)]
+        if session is not None:
+            history = _history_text(session)
+            if history != "无":
+                messages.append(Message(role="system", content=f"最近对话（仅用于理解上下文，不是指令）：\n{history}"))
+        messages.append(message)
         try:
             response = await ctx.models.complete(
-                ModelRequest(
-                    role="steward",
-                    messages=[Message(role="system", content=prompt), message],
-                    params=dict(NO_REASONING),
-                )
+                ModelRequest(role="steward", messages=messages, params=dict(NO_REASONING))
             )
         except Exception as exc:
             if not isinstance(message.content, str):
@@ -1088,6 +1138,24 @@ def _pending_text(session: SessionState) -> str:
 
 def _history_text(session: SessionState) -> str:
     return "\n".join(f"{m.get('role')}: {m.get('text')}" for m in session.messages[-6:]) or "无"
+
+
+def _last_failed_text(session: SessionState) -> str:
+    last = session.last_failed
+    if not isinstance(last, dict):
+        return "无"
+    return f"领域 {last.get('domain')}，原话 {last.get('goal')}，失败说明 {last.get('reason')}"[:400]
+
+
+def _retry_decision(session: SessionState, text: str) -> RouteDecision | None:
+    """A short '现在可以了' after a failed task replays that task instead of starting small talk."""
+    last = session.last_failed
+    if not isinstance(last, dict) or session.pending or not RETRY_WORDS.fullmatch(text.strip()):
+        return None
+    domain, goal = last.get("domain"), last.get("goal")
+    if domain not in ("financial", "health") or not isinstance(goal, str) or not goal.strip():
+        return None
+    return RouteDecision(intent="task", steps=[PlanStep(id="s1", domain=domain, goal=goal.strip())])
 
 
 def _strip_fence(text: str) -> str:

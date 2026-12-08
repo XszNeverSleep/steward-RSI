@@ -206,6 +206,10 @@
   .account-status:not(:empty) { margin-top: 6px; color: var(--text); overflow-wrap: anywhere; }
   #historyDialog { color: var(--text); }
   #historyDialog::backdrop { background: rgba(24,38,66,.36); }
+  #consentDialog { width: min(460px, 92vw); color: var(--text); }
+  #consentDialog::backdrop { background: rgba(24,38,66,.36); }
+  #consentText { color: var(--dim); font-size: 13px; line-height: 1.6; margin: 10px 0 4px; }
+  :root[data-theme="dark"] #consentDialog::backdrop { background: rgba(4,6,10,.7); }
   .history-item { display: flex; align-items: center; gap: 10px; padding: 9px 0; border-bottom: 1px solid var(--line-soft); font-size: 13px; }
   .history-item .k { flex: 1; overflow-wrap: anywhere; }
   .history-item .when { color: var(--faint); font-size: 12px; }
@@ -406,6 +410,15 @@
   <div id="historyList"></div>
   <p class="empty">每次点“新会话”会把当前对话存到这里，最多保留三个；点“继续该会话”可回到该对话接着聊。</p>
 </dialog>
+<dialog class="sheet" id="consentDialog" aria-labelledby="consentTitle">
+  <h2 id="consentTitle">确认保存到健康档案？</h2>
+  <p id="consentText">这是一份尚未保存的草稿，只有你明确确认后才会写入加密健康档案；未确认或选择暂不保存都不会写入。</p>
+  <div class="ask-foot">
+    <button class="ghost" id="consentReject" type="button">暂不保存</button>
+    <span class="spacer"></span>
+    <button class="primary" id="consentApprove" type="button">确认保存</button>
+  </div>
+</dialog>
 
 <script>
 const accountMode = document.body.dataset.account === "true";
@@ -582,6 +595,7 @@ function renderResult(payload) {
   if (visuals.childElementCount) bubble.appendChild(visuals);
   renderReceipt(payload);
   renderAsk(payload.ask);
+  syncConsentDialog(payload.ask);
   if (mem.view) {
     if ($("memoryDrawer").classList.contains("open")) openMemory();
     else renderMemorySheet(mem.view);
@@ -627,12 +641,40 @@ function renderReceipt(payload) {
 }
 
 /* ---------- ask card ---------- */
+let pendingConsentAsk = null;
+
+function syncConsentDialog(ask) {
+  const confirm = ((ask && ask.questions) || []).find((q) => q.kind === "confirm");
+  const dialog = $("consentDialog");
+  if (!confirm) {
+    pendingConsentAsk = null;
+    if (dialog.open) dialog.close();
+    return;
+  }
+  pendingConsentAsk = ask;
+  if (!dialog.open) dialog.showModal();
+}
+
+function submitConsent(approved) {
+  if (accountMode && !canSendAccountTurn()) return;
+  const ask = pendingConsentAsk;
+  pendingConsentAsk = null;
+  const dialog = $("consentDialog");
+  if (dialog.open) dialog.close();
+  if (!ask) return;
+  renderAsk(null);
+  addMessage("user", approved ? "确认保存到健康档案" : "暂不保存");
+  post("/api/answer", { ask_id: ask.ask_id, answers: { confirm: approved ? "确认" : "拒绝" } });
+}
+
 function renderAsk(ask) {
   currentAsk = ask;
   answerState = {};
   const box = $("ask");
   box.innerHTML = "";
   if (!ask || !ask.questions || !ask.questions.length) { box.style.display = "none"; return; }
+  // A save-consent ask is shown as an explicit modal, not as a "fill in some info" card.
+  if (ask.questions.some((q) => q.kind === "confirm")) { box.style.display = "none"; return; }
 
   const card = document.createElement("div");
   card.className = "ask-card";
@@ -1301,6 +1343,10 @@ async function addImages(files) {
 
 $("attachBtn").onclick = () => $("imageInput").click();
 $("imageInput").onchange = (ev) => { addImages(ev.target.files); ev.target.value = ""; };
+$("consentApprove").onclick = () => submitConsent(true);
+$("consentReject").onclick = () => submitConsent(false);
+// Escaping the dialog counts as an explicit "not now": the draft is never written.
+$("consentDialog").addEventListener("cancel", (ev) => { ev.preventDefault(); submitConsent(false); });
 // Paste a screenshot straight into the box, or drop pictures on the composer.
 $("input").addEventListener("paste", (ev) => {
   const files = [...(ev.clipboardData?.files || [])];

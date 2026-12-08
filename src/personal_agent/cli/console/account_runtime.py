@@ -77,12 +77,14 @@ class AccountProfile:
 
 
 class AccountRuntime(ConsoleRuntime):
-    def __init__(self, *, owner, models, database, use_saved, transcript=None, label=None):
+    def __init__(self, *, owner, models, database, use_saved, transcript=None, label=None,
+                 persist_traces: bool = False):
         self.profile = AccountProfile(database, owner) if use_saved else None
         self.memory = AccountMemory(database, owner=owner) if use_saved else EphemeralMemoryStore(owner=owner)
         store = self.profile if self.profile is not None else MemoryHealthStore()
         registry = build_agent_registry(owner=owner, store=store, memory=self.memory)
-        super().__init__(owner=owner, models=models, registry=registry, store=store, persist_traces=False,
+        super().__init__(owner=owner, models=models, registry=registry, store=store,
+                         persist_traces=persist_traces,
                          transcript=transcript, source="account", label=label)
         self.use_saved = use_saved
         self.collecting = False
@@ -150,9 +152,10 @@ class AccountRuntime(ConsoleRuntime):
 
 
 class AccountChat:
-    def __init__(self, owner, models, store, *, transcript=None, label=None):
+    def __init__(self, owner, models, store, *, transcript=None, label=None, persist_traces: bool = False):
         self.owner, self.models, self.store = owner, models, store
         self.transcript, self.label = transcript, label
+        self.persist_traces = persist_traces
         self.app: ConsoleApp | None = None
         self.lock = threading.Lock()
         self.last_seen = monotonic()
@@ -189,7 +192,8 @@ class AccountChat:
         self.history = [entry for entry in self.history if entry["id"] != history_id]
         if self.app is None:
             self.app = ConsoleApp(AccountRuntime(owner=self.owner, models=self.models, database=self.store,
-                                                 use_saved=True, transcript=self.transcript, label=self.label))
+                                                 use_saved=True, transcript=self.transcript, label=self.label,
+                                                 persist_traces=self.persist_traces))
         runtime = self.app.runtime
         session = runtime.session("account")
         session.state = deepcopy(item["state"])
@@ -217,7 +221,7 @@ class AccountChat:
                 raise ValueError("没有可补答的任务")
             self.app = ConsoleApp(AccountRuntime(owner=self.owner, models=self.models, database=self.store,
                                                  use_saved=use_saved, transcript=self.transcript,
-                                                 label=self.label))
+                                                 label=self.label, persist_traces=self.persist_traces))
         runtime = self.app.runtime
         if runtime.use_saved != use_saved:
             raise ValueError("更改档案和记忆使用权限前，请先开启新会话")

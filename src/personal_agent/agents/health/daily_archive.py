@@ -18,6 +18,7 @@ from personal_agent.agents.health.schemas import DailyHealthRecord, DailyMetricS
 MAX_ARCHIVE_DAYS = 366
 SUMMARY_KEYS = (
     "count", "unit", "raw_sample_sum", "average", "minimum", "maximum", "categories",
+    "asleep_minutes", "stage_minutes",
 )
 
 
@@ -27,10 +28,9 @@ def build_daily_records(
     """Merge per-metric `byDay` aggregates into per-day records of plain JSON."""
     merged: dict[str, dict[str, Any]] = {}
     for metric, payload in responses.items():
-        # byDay is derived from the cache files themselves, so an entry means that
-        # (day, metric) file exists and was read in full. A truncated result is skipped.
-        if payload.get("truncated"):
-            continue
+        # byDay is derived from every cache file, not from the capped `samples` list,
+        # so it stays complete even when the sample response was truncated. The record's
+        # `complete` flag still marks that the returned samples were bounded by `limit`.
         by_day = payload.get("byDay")
         if not isinstance(by_day, dict):
             continue
@@ -63,11 +63,20 @@ def archive_daily_phone_data(
         return [], "未配置加密档案存储，未归档"
     days = build_daily_records(responses, stale=stale, complete=complete)
     if not days:
-        return [], "缓存覆盖不足、结果被截断或没有按天摘要，未归档"
+        return [], "缓存覆盖不足或没有按天摘要，未归档"
     try:
         current, version = ctx.profile()
         records = dict(current.get("daily_records") or {})
-        records.update(days)
+        # Merge per metric, not per day: a later query for exerciseTime must not wipe
+        # the sleepAnalysis summary archived by an earlier query on the same day.
+        for day, record in days.items():
+            existing = records.get(day)
+            if isinstance(existing, dict):
+                metrics = dict(existing.get("metrics") or {})
+                metrics.update(record.get("metrics") or {})
+                records[day] = {**existing, **record, "metrics": metrics}
+            else:
+                records[day] = record
         if len(records) > MAX_ARCHIVE_DAYS:
             records = dict(sorted(records.items())[-MAX_ARCHIVE_DAYS:])
         payload = ProfilePatch.model_validate(

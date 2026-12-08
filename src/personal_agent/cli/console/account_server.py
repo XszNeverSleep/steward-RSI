@@ -49,7 +49,8 @@ class RequestLimits:
             return True
 
 
-def account_handler(accounts, store, models, judge, transcript=None, bridge=None):
+def account_handler(accounts, store, models, judge, transcript=None, bridge=None,
+                    persist_traces: bool = False):
     chats: dict[str, AccountChat] = {}
     lock = threading.Lock()
 
@@ -103,6 +104,7 @@ def account_handler(accounts, store, models, judge, transcript=None, bridge=None
                         models,
                         target["store"] if target else store,
                         transcript=transcript, label=self.account.username,
+                        persist_traces=persist_traces,
                     )
                 if chat is not None:
                     chat.last_seen = now

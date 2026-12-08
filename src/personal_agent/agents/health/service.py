@@ -1,9 +1,10 @@
 import asyncio
 import contextlib
 import json
+import re
 import time
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import date, datetime
 from pathlib import Path
 
 from pydantic import BaseModel, ValidationError
@@ -22,6 +23,8 @@ from personal_agent.agents.health.phone_data import (
 from personal_agent.agents.health.phone_sharing import (
     MAX_RECORDS_TOTAL,
     authorized_measurements,
+    daily_totals_assessment,
+    sleep_assessment,
 )
 from personal_agent.agents.health.schemas import (
     BodyMetricsRequest,
@@ -266,6 +269,20 @@ def redact(value):
     return value
 
 
+# Keep in sync with the Steward's REVIEW_WORDS: "这睡眠ok吗" after a phone-data answer.
+REVIEW_WORDS = re.compile(
+    r"(?:ok|OK|o\.k\.|行不行|好不好|正常吗|怎么样|如何|算不算|可以吗|够吗|达标|偏短|偏少|"
+    r"有问题|差吗|理想吗|健康吗)[?？]?"
+)
+
+
+def is_contextual_review(goal: str) -> bool:
+    """A short evaluation question that refers back to an answer already in this conversation."""
+    has_context = "[上文：" in goal or "[已知健康数据：" in goal
+    head = goal.split("[用户原话：")[-1].split("]")[0] if "[用户原话：" in goal else goal.split("[上文：")[0]
+    return has_context and bool(REVIEW_WORDS.search(head))
+
+
 PHONE_SUMMARY_KEYS = (
     "count",
     "returned",
@@ -280,6 +297,10 @@ PHONE_SUMMARY_KEYS = (
     "rangeEnd",
     "synthetic",
     "generatedAt",
+)
+PHONE_DAILY_KEYS = (
+    "count", "unit", "raw_sample_sum", "average", "minimum", "maximum",
+    "categories", "asleep_minutes", "stage_minutes",
 )
 
 
@@ -308,10 +329,43 @@ def external_reply_view(value, allowed_metrics=frozenset(), budget=None):
                 shared = authorized_measurements(name, payload.get("samples"), budget[0])
                 budget[0] -= shared["measurement_count"]
                 summary.update(shared)
+                # Only bounded per-day aggregates, never individual samples: byDay is computed
+                # from the whole cache, so it survives the `limit` cap on the samples list.
+                by_day = payload.get("byDay")
+                if isinstance(by_day, dict):
+                    summary["byDay"] = {
+                        day: {key: item[key] for key in PHONE_DAILY_KEYS if key in item}
+                        for day, item in by_day.items()
+                        if isinstance(day, str) and isinstance(item, dict)
+                    }
+                stats = summary.get("measurement_statistics")
+                if isinstance(stats, dict):
+                    stats["returned"] = payload.get("returned")
+                    stats["truncated"] = bool(payload.get("truncated"))
+                    stats["note"] = (
+                        "仅本次返回记录的统计，可能跨多天且被limit截断；"
+                        "逐日合计请用coverage_by_day[day].totals或byDay。"
+                    )
             summarized[name] = summary
         out["metrics"] = summarized
+        sleep = next((payload.get("sleep_summary") for payload in summarized.values()
+                      if isinstance(payload, dict) and payload.get("sleep_summary")), None)
+        if isinstance(sleep, dict) and sleep.get("periods"):
+            assessment = sleep_assessment(
+                sleep["periods"], out.get("available_days"), out.get("missing_days")
+            )
+            if assessment:
+                out["inferred_assessment"] = assessment
+        if not out.get("inferred_assessment"):
+            assessment = daily_totals_assessment(
+                out.get("coverage_by_day"), out.get("missing_days")
+            )
+            if assessment:
+                out["inferred_assessment"] = assessment
         out["phone_samples_withheld"] = True
-        if any(item.get("measurement_count", 0) for item in summarized.values() if isinstance(item, dict)):
+        # Authorisation vs. availability are different things: a whitelisted metric whose cache
+        # has no valid records must not be reported back as "user has not authorised values".
+        if any(name in allowed_metrics for name in summarized):
             out["phone_measurements_authorized"] = True
     return out
 
@@ -320,14 +374,22 @@ def for_external_reply(result_payload, allowed_metrics=frozenset()):
     view = redact(result_payload)
     if isinstance(view, dict) and isinstance(view.get("data"), dict):
         view = {**view, "data": external_reply_view(view["data"], allowed_metrics)}
+        # A background auto-sync failure is housekeeping, not part of the user's answer.
+        if view.get("status") != "fail" and not view["data"].get("sync_attempted"):
+            for key in ("sync_error", "sync_error_kind", "retry_hint"):
+                view["data"].pop(key, None)
         steps = view["data"].get("steps", [])
         if any(step.get("data", {}).get("phone_measurements_authorized") for step in steps if isinstance(step, dict)):
             view["data"]["phone_measurements_authorized"] = True
         if allowed_metrics and view["data"].get("phone_measurements_authorized"):
             if not steps and view.get("safety_level") in {"L0", "L1"}:
                 view["explanation"] = (
-                    "请直接回答用户所问的健康数值，不复述同步过程、授权、加密、外发或档案操作。"
-                    "有效记录用自然短句；缺测或过期仅在相关指标处简短提示，不重复通用免责声明。"
+                    "请正面回答用户所问：若给出inferred_assessment，先用它给一句明确评价，再给关键数值；"
+                    "区间与逐日数值一律用coverage_by_day[day].totals或metrics[*].byDay（原始样本合计），"
+                    "counts只是样本条数，不能当成步数、千卡或分钟；"
+                    "并按available_days/missing_days一句话说明哪些天缺数据。"
+                    "缺测不按0计算；不复述同步过程、授权、加密、外发、档案操作，"
+                    "也不要出现解锁、前台共享、配对地址等同步指引或通用免责声明。"
                 )
             view["data"].pop("external_model_sent", None)
     return view
@@ -599,13 +661,30 @@ class HealthService:
             draft_token = draft.data.pop("confirmation_id")
             draft_pending = ctx.confirmations.peek(draft_token, ctx)
             ctx.confirmations.reject(draft_token, ctx)
+
+            def attach_draft(result, suffix=""):
+                """Every explanation that mentions an unsaved draft must carry a live confirm token."""
+                token = ctx.confirmations.create(
+                    ctx, "profile", draft_pending.payload, draft_pending.action,
+                    generation=draft_pending.generation,
+                )
+                result.data["profile_confirmation_id"] = token
+                result.data["confirmation_id"] = token
+                if suffix:
+                    result.explanation += suffix
+                return result
+
             params = {k: merged[k] for k in BodyMetricsRequest.model_fields if k in merged}
             metrics = await self._call(
                 ctx, "health.calculate_body_metrics", BodyMetricsRequest(**params)
             )
             steps.append(metrics)
-            if metrics.status != "success" or metrics.data.get("restricted"):
+            if metrics.status != "success":
                 return combine(steps, "K2")
+            if metrics.data.get("restricted"):
+                # BMI says no fat-loss plan; the draft explanation still asks for consent,
+                # so keep a live token for the console's confirmation dialog.
+                return attach_draft(combine(steps, "K2"))
             diet = await self._call(
                 ctx,
                 "health.manage_diet",
@@ -641,16 +720,9 @@ class HealthService:
             steps.append(await self._call(ctx, "health.generate_exercise_plan", exercise))
             result = combine(steps, "K2")
             if result.status == "success":
-                token = ctx.confirmations.create(
-                    ctx,
-                    "profile",
-                    draft_pending.payload,
-                    draft_pending.action,
-                    generation=draft_pending.generation,
+                return attach_draft(
+                    result, "计划已生成，但档案尚未保存；是否核对草稿并同意长期保存？"
                 )
-                result.data["profile_confirmation_id"] = token
-                result.data["confirmation_id"] = token
-                result.explanation += "计划已生成，但档案尚未保存；是否核对草稿并同意长期保存？"
             return result
         diet_request = DietRequest.model_validate(request.model_dump(exclude={"body_metrics"}))
         estimate_request = diet_request.model_copy(update={"mode": "estimate"})
@@ -726,6 +798,8 @@ class HealthService:
         return result
 
     async def run_goal(self, ctx: HealthContext, goal: str) -> HealthAbilityResult:
+        ctx.user_goal = goal
+        ctx.skip_auto_sync = is_contextual_review(goal)
         try:
             verdict = await self._screen(ctx, goal)
         except ScreeningUnavailable:
@@ -809,7 +883,8 @@ class HealthService:
         else:
             catalog.pop(PHONE_UNAVAILABLE_TOOL, None)
         delivery = getattr(ctx.health_data, "delivery_mode", "pull")
-        system = health_prompt("plan.md", catalog=json.dumps(catalog, ensure_ascii=False))
+        today = date.today().isoformat()
+        system = health_prompt("plan.md", catalog=json.dumps(catalog, ensure_ascii=False), today=today)
         if ctx.health_data is None:
             system += health_prompt("plan_no_phone.md")
         if delivery == "push":
@@ -844,6 +919,7 @@ class HealthService:
                             content=json.dumps(
                                 {
                                     "goal": goal,
+                                    "today": today,
                                     "authorized_context": relevant,
                                     "media_ids": sorted(ctx.media_scope),
                                     "media_kinds": media_kinds,
@@ -904,6 +980,9 @@ class HealthService:
     async def _execute_planned_action(self, ctx: HealthContext, action: HealthAction) -> HealthAbilityResult:
         if action.tool == "health.query_phone_data" and getattr(ctx.health_data, "cache_only", False):
             action.arguments.update(sync_mode="cache_only", refresh_if_stale=False, max_age_minutes=10)
+        if action.tool == "health.query_phone_data" and ctx.skip_auto_sync:
+            # "这睡眠ok吗" must be answered from the data already in context, not by re-syncing.
+            action.arguments.update(sync_mode="cache_only", refresh_if_stale=False)
         self._emit({"type": "plan", "tool": action.tool, "arguments": action.arguments})
         if ctx.health_data is None and action.tool in PHONE_TOOLS:
             # The catalog only shapes the prompt; native tool calls and direct plans can bypass it.

@@ -86,27 +86,42 @@ uv run agent run health "算一下我的 BMI，身高 175 体重 80"
 uv run python -m personal_agent.agents.health --help
 ```
 
-### 重启测试台与控制台
+### 重启单一控制台与测试台引擎
 
-两个服务只绑定 `127.0.0.1`，日志写到 `artifacts/logs/`。重启前先停掉占用端口的旧进程，并务必**在项目根目录**执行（否则找不到 `artifacts/logs`）：
+对外只有一个 HTTPS 入口 `https://10.2.39.116:8898/`：聊天控制台在 `/`，测试台在 `/testbench`。普通成员只看脱敏摘要；管理员登录后经本机引擎获得批跑、Verifier、Optimizer、版本中心、对话审定的全功能。链路为 `intranet_gateway(8898)` → `unified_site(8897)` → `account_console(8896)` / `lan_viewer(8895)` → `agent testbench(8765)`。
+
+内部源站只绑 `127.0.0.1`，日志写到 `artifacts/logs/`。重启前先停掉占用端口的旧进程，并务必**在项目根目录**执行（否则找不到 `artifacts/logs`）：
 
 ```bash
 cd /Users/finhe/大内总管/steward-RSI
 mkdir -p artifacts/logs
 
-# 重启 RSI 测试台（8765）
-kill $(lsof -t -iTCP:8765 -sTCP:LISTEN) 2>/dev/null
-nohup .venv/bin/agent testbench --port 8765 > artifacts/logs/testbench.log 2>&1 &
+# 1) 唯一控制台（账号、HTTPS、聊天；--persist-traces 落盘调用链与模型原文）
+kill $(lsof -t -iTCP:8896 -sTCP:LISTEN) 2>/dev/null
+nohup .venv/bin/python -m personal_agent.cli.account_console serve \
+  --host 10.2.39.116 --subnet 10.2.0.0/16 --port 8896 --persist-traces \
+  >> artifacts/logs/personal-console-8896.log 2>&1 &
 
-# 重启 Steward 控制台（8766）
-kill $(lsof -t -iTCP:8766 -sTCP:LISTEN) 2>/dev/null
-nohup .venv/bin/agent console --port 8766 > artifacts/logs/console.log 2>&1 &
+# 2) 网站查看器（管理员登录后代理到 8765 引擎）
+kill $(lsof -t -iTCP:8895 -sTCP:LISTEN) 2>/dev/null
+nohup .venv/bin/python -m personal_agent.cli.lan_viewer \
+  --public-host lung-completing-reporting-unit.trycloudflare.com \
+  --run <可查看的本机运行ID> >> artifacts/logs/site-viewer.log 2>&1 &
+
+# 3) 统一网站源站
+kill $(lsof -t -iTCP:8897 -sTCP:LISTEN) 2>/dev/null
+nohup .venv/bin/python -m personal_agent.cli.unified_site \
+  --public-host lung-completing-reporting-unit.trycloudflare.com \
+  --console-authority 10.2.39.116:8896 --console-host 10.2.39.116 \
+  --console-port 8896 --viewer-port 8895 --port 8897 \
+  >> artifacts/logs/unified-site.log 2>&1 &
 ```
 
-启动后可用 `curl -s http://127.0.0.1:8765/api/status` 查看测试台状态（含 HY4 Verifier / Optimizer 是否就绪）。
+`intranet_gateway(8898)` 由守护循环自动重启；`agent testbench --port 8765` 是测试台引擎，需保持长跑（Verifier / Optimizer 子进程不要随意中断）。用 `curl -s http://127.0.0.1:8765/api/status` 查看引擎状态（含 HY4 Verifier / Optimizer 是否就绪）；`/` 与 `/testbench` 经 8898 都应为 200，未登录时 `/api/versions` 返回 401。
 
 > 端口 8765 很容易冲突；与其他本地服务同时开时请换端口。  
-> 控制台必须**单进程长跑**：健康的续跑令牌保存在进程内存里，重启后未答问题需要重新发起。
+> 控制台必须**单进程长跑**：健康的续跑令牌保存在进程内存里，重启后未答问题需要重新发起。  
+> `--persist-traces` 会把登录用户的调用链和模型原文写入 `artifacts/traces/`；按隐私要求不落盘时去掉该参数即可。
 
 ---
 
@@ -142,6 +157,8 @@ RSI 自迭代闭环的操作界面。可以指定代码版本把 Steward 对评�
 运行列表按来源分成「训练评测」和「Optimizer 回归」两组：Optimizer 自己发起的定向回归、完整训练回归不会混进人工训练评测。这个标记落在运行清单的 `origin` 字段（`manual` / `optimizer`），历史运行按标签前缀 `t-xxxx` 回填识别。
 
 ### 局域网共享入口与邀请码
+
+> 当前部署只启动上面的统一入口（8898），同一套账号库与邀请码仍适用；下面是早期局域网直连入口的运维参考。
 
 两个 HTTPS 入口，均只放行私有网段 `10.2.0.0/16`。自签证书首次生成后持久化在 `artifacts/` 下（私钥 `0600`，有效期 10 年），重启复用同一张证书——同事在浏览器信任一次后长期有效，不必每次重启重新信任。只有证书临近过期或本机 IP 变化时才会重新生成。
 
