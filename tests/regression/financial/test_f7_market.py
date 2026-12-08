@@ -514,6 +514,15 @@ async def test_agent_ranking_success(request_factory, ctx_factory, model_factory
     assert returns[0]["start_date"] == "2026-05-19"
     assert [c["type"] for c in out["data"]["charts"]] == ["bar"]
     assert [i["id"] for i in out["data"]["charts"][0]["items"]] == [r["id"] for r in returns]
+    # The console shows the exact quote values behind each return: start/end close per index.
+    table = out["data"]["tables"][0]
+    assert [c["key"] for c in table["columns"]][:7] == [
+        "name", "country", "start_date", "start_close", "end_date", "end_close", "return_pct"]
+    assert [row["name"] for row in table["rows"]] == [r["name"] for r in returns]
+    for row, raw in zip(table["rows"], returns):
+        assert row["start_close"] == f"{raw['start_close']:,.2f}"
+        assert row["end_close"] == f"{raw['end_close']:,.2f}"
+        assert row["return_pct"] == f"{raw['return_pct']:+.2f}%"
     assert all(call[0] == HISTORY_TOOL for call in tools.calls)
     # Fallback is used (scripted explanations are invalid) and it passes validation.
     assert FALLBACK_NOTE in out["data"]["notes"]

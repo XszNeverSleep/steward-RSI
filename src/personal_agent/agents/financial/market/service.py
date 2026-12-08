@@ -23,6 +23,7 @@ from personal_agent.agents.financial.market.calculator import (
     parse_bars,
     period_return,
     recovery,
+    returns_table,
     slice_window,
     sort_returns,
     valuation,
@@ -323,6 +324,11 @@ def _compute(plan: TurnPlan, history: dict[str, Any], valuations: dict[str, Any]
         else:
             data.valuations.append(row)
     data.returns = sort_returns(data.returns, plan.sort)
+    if data.returns:
+        data.tables.append(returns_table(
+            data.returns,
+            {inst.id: (history.get(inst.id) or {}).get("source", "") for inst in plan.history},
+        ))
     if len(data.returns) >= 2:
         data.charts.append(bar_chart(data.returns))
     if 1 <= len(data.returns) <= LINE_CHART_MAX:

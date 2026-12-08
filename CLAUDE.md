@@ -311,6 +311,7 @@ artifacts/traces/<trace_id>.calls.jsonl  每次模型调用的完整 prompt 与�
 - `daily` 指标（逐日走势）返回窗口内每个交易日的收盘与日涨跌幅：`data.daily` + `data.tables`（前端表格）+ `data.charts`（线图）。表格用通用格式 `{title, columns[{key,label}], rows[{key:值}]}`，主干 `_build_output` 和 Steward 都会把它和 charts 一起上浮，两个测试台直接渲染。
 - **个股不在 `catalog.yaml` 里**：抽取 prompt 只把用户点名的具体股票填进 `stocks`，行业/板块/商品仍按 `unsupported`。`market/stocks.py` 负责把名称或代码解析成一只股票：6 位代码是 A 股（含北交所 4/8 开头），5 位是港股；精确名称/代码优先，短名命中多只时以选项让用户选（港股人民币柜台 8/9 开头从候选里剔除），找不到就说没找到，不猜。市场判断 A 股走东方财富 `stock_value_em`（收盘、涨跌幅、PE/PB、市值），港股走新浪 `stock_hk_hist_sina` / `stock_hk_spot_sina`（没有估值数据），两者都进 `_AKSHARE_LOCK`，失败读磁盘缓存。
 - **新浪的部分指数历史会在最新一日返回 `close=0.0`**（KOSPI、N225、SENSEX、JCI 都出现过），最高/最低却正常。`tools/market.py` 的 `_valid_rows` 在写入和读取缓存时都丢弃非正收盘，否则区间收益会被算成 -100%。
+- `return` 指标除了文字和柱状图，还输出 `data.tables` 里的「区间涨跌幅明细」：每个指数的起始日/起始收盘、结束日/期末收盘、涨跌幅和数据来源（实时/缓存）。控制台会直接把这张表渲染出来，核对接口原始数值时看它；完整逐日序列在 `artifacts/market_cache/history_<id>.json`。
 - 个股没给时间范围时默认**近 3 个月**（`STOCK_DEFAULT_MONTHS`），窗口按日期切而不是按交易日数（两地交易日历不同）；输出日收盘线图 + 最近 30 个交易日表格。问“该不该买/会不会涨”只给 L2 的历史行情和估值陈述，不给买卖建议；要求代下单是 L3。
 - 工具必须由调用方注入：`cli/wiring.build_context` 默认装 `RetryingToolExecutor`；如果 `ctx.tools` 是 None，F7 会把每个标的都当成“数据源连接失败、没有缓存”，结果是全量 `fail` 而不是报错。
 - akshare 依赖（`pyproject.toml` / `uv.lock`）与 F1–F7 合并为一个提交，在 `fin/sub-agent` 上；`shared/akshare-dep`（worktree `../steward-RSI-akshare`）按用户要求暂不推送、不开 PR。
