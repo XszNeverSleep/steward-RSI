@@ -209,9 +209,11 @@ def test_admin_login_proxies_full_engine_while_members_stay_desensitised(tmp_pat
         json.dumps({"frozen": True, "hashes": {"target_sha256": file_sha256(dataset)}})
     )
     accounts = Accounts(tmp_path / "accounts.sqlite3")
-    admin = accounts.register("boss", "a strong passphrase", accounts.create_invite(admin=True))
+    accounts.register("boss", "a strong passphrase")
+    assert accounts.set_admin("boss")
+    admin = accounts.authenticate("boss", "a strong passphrase")
     assert admin.admin and not admin.reviewer
-    accounts.register("mate", "a strong passphrase", accounts.rotate_shared_invite())
+    accounts.register("mate", "a strong passphrase")
 
     seen = []
 

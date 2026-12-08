@@ -32,14 +32,14 @@ uv run agent console --port 8766 --open         # Steward 控制台（聊天 + �
 uv run agent testbench --port 8765              # RSI 测试台（批跑 + Verifier + Optimizer + 版本中心）
 uv run agent rsi --iterations 1 --batch 64      # RSI 自动迭代（抽样 → Verifier → tclaude 改代码 → 提升才提交）
 uv run agent run steward "我有 20 万闲钱怎么理财"  # 一次性跑某个 Agent
-uv run python -m personal_agent.cli.account_console --help   # 账号控制台 / 邀请码管理（局域网入口）
+uv run python -m personal_agent.cli.account_console --help   # 账号控制台 / 账号与角色管理（局域网入口）
 uv run python -m personal_agent.agents.financial.devtools.server --port 8767 --open  # 旧金融测试台（8765 已给 RSI 测试台）
 ```
 
 - CI 目前只跑 `uv run lint-imports`；`pytest` / `ruff` 需要本地跑。确定性测试 1377 条，跑完约 55s；live 测试 24 条。
 - `live` 测试从 `.env` 的 `TOKENLINK_API_KEY` 读取凭证；`.env` 已被 gitignore。
 - tokenlink 与模型绑定在 `configs/models.yaml`：`sub_agent` → `hy4-flash`；`steward` / `judge` / `verifier` → `hy4`。Optimizer 不走 tokenlink，而是调用本机已登录的 `tclaude`，模型固定为 tclaude 网关的 `claude-hy4[1m]`（`configs/models.yaml` 里的 `optimizer` 角色已不再使用）。各 provider 的 key 由 `cli/wiring._load_provider_keys` 从 `.env` 补进进程，不会静默降级到别的 key。
-- 控制台和测试台都只绑 `127.0.0.1`；局域网入口（`cli/lan*.py`、`cli/console/account_server.py`）是另外启动的 HTTPS 服务，只放行私网段，凭证用 `STEWARD_LAN_PASSWORD` 和邀请码。
+- 控制台和测试台都只绑 `127.0.0.1`；局域网入口（`cli/lan*.py`、`cli/console/account_server.py`）是另外启动的 HTTPS 服务，只放行私网段，凭证用 `STEWARD_LAN_PASSWORD` 和账号密码；注册不再需要邀请码，管理员/审核员由命令授予。
 - 如果 `uv` 不在 PATH，按 `README.md` 设置本机 conda 环境的 PATH。
 
 ## 架构约束

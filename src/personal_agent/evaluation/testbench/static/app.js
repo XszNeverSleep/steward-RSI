@@ -876,19 +876,17 @@ async function lanLogout() {
 function openLogin() {
   const username = el("input", { type: "text", autocomplete: "username" });
   const password = el("input", { type: "password", autocomplete: "current-password" });
-  const invite = el("input", { type: "text", placeholder: "注册普通账号才需要" });
   const submit = async (register) => {
     try {
       await api(register ? "/api/account/register" : "/api/account/login",
-        { username: username.value, password: password.value, invite: invite.value.trim() });
+        { username: username.value, password: password.value });
       location.reload();
     } catch (e) { toast(e.message, true); }
   };
   const login = el("button", { class: "btn primary", onclick: () => submit(false) }, "登录");
-  const register = el("button", { class: "btn", onclick: () => submit(true) }, "用邀请码注册");
+  const register = el("button", { class: "btn", onclick: () => submit(true) }, "注册普通账号");
   openModal("登录共享测试台", el("div", { class: "form" },
-    ...field("用户名", username), ...field("密码", password),
-    ...field("邀请码", invite, "管理员登录无需邀请码；用共享邀请码可注册普通成员账号")),
+    ...field("用户名", username), ...field("密码", password)),
     el("div", { class: "form-actions" }, el("button", { class: "btn", onclick: closeModal }, "取消"), register, login));
 }
 

@@ -84,12 +84,14 @@ def test_account_identity_and_three_contexts(tmp_path, monkeypatch):
     handler = account_handler(accounts, store, object(), judge)
     with running(tmp_path, handler) as request:
         def register(username, reviewer=False, admin=False):
-            data = {"username": username, "password": "example-password-for-test", "invite": accounts.create_invite(
-                reviewer=reviewer, admin=admin
-            ), "reviewer": True}
+            data = {"username": username, "password": "example-password-for-test"}
             status, headers, _ = request("/api/account/register", data)
             assert status == 200
             assert "Secure; HttpOnly; SameSite=Strict" in headers["Set-Cookie"]
+            if admin:
+                assert accounts.set_admin(username)
+            if reviewer:
+                assert accounts.set_reviewer(username)
             return headers["Set-Cookie"].split(";", 1)[0]
 
         status, headers, login_page = request("/")
@@ -191,7 +193,7 @@ def test_recent_conversation_history_is_scoped_and_resumable(tmp_path, monkeypat
     with running(tmp_path, account_handler(accounts, store, object(), None)) as request:
         def register(name):
             status, headers, _ = request("/api/account/register", {
-                "username": name, "password": "example-password-for-test", "invite": accounts.create_invite()})
+                "username": name, "password": "example-password-for-test"})
             assert status == 200
             return headers["Set-Cookie"].split(";", 1)[0]
 
@@ -262,7 +264,7 @@ def test_account_image_reaches_vision_model(tmp_path, monkeypatch, question):
     with running(tmp_path, account_handler(accounts, store, models, None)) as request:
         assert request("/api/chat", payload)[0] == 401
         login = {"username": "tester", "password": "example-password-for-test",
-                 "invite": accounts.create_invite()}
+                 }
         status, headers, _ = request("/api/account/register", login)
         assert status == 200
         cookie = headers["Set-Cookie"].split(";", 1)[0]

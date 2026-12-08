@@ -97,7 +97,7 @@
     <p class="description">请选择要进行的操作。</p>
     <div class="entry-actions">
       <a class="entry-btn primary" href="#login">登录<span>使用已有账号继续</span></a>
-      <a class="entry-btn" href="#register">邀请注册<span>用管理员提供的邀请码创建账号</span></a>
+      <a class="entry-btn" href="#register">注册<span>创建账号后自动登录</span></a>
     </div>
   </section>
   <div class="forms" id="forms" hidden>
@@ -113,14 +113,13 @@
       <p class="status" role="status"></p>
     </form>
     <form id="register" method="post" action="/api/account/register" aria-labelledby="registerTitle" hidden>
-      <h2 id="registerTitle">邀请注册</h2>
-      <p class="description">使用管理员提供的邀请码创建自己的账号，注册后自动登录。</p>
+      <h2 id="registerTitle">注册</h2>
+      <p class="description">创建自己的账号，注册后自动登录。</p>
       <fieldset disabled>
         <label>用户名（中文、字母或数字开头，可用中文、字母、数字、点、下划线和短横线）
           <input name="username" autocomplete="username" autocapitalize="none" spellcheck="false" maxlength="64" required>
         </label>
         <label>密码<input name="password" type="password" autocomplete="new-password" required></label>
-        <label>邀请码<input name="invite" type="password" autocomplete="off" required></label>
         <button type="submit">创建账号</button>
       </fieldset>
       <p class="status" role="status"></p>

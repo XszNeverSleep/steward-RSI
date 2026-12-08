@@ -73,21 +73,12 @@ def judge_for(models):
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Steward 个人账号控制台")
     commands = parser.add_subparsers(dest="command", required=True)
-    invite = commands.add_parser("invite", help="仅在服务主机管理注册邀请码")
-    mode = invite.add_mutually_exclusive_group()
-    mode.add_argument("--reviewer", action="store_true", help="生成一次性审核员邀请码")
-    mode.add_argument("--shared", action="store_true", help="生成或更换可重复使用的多人邀请码")
-    mode.add_argument("--console", action="store_true",
-                      help="生成或更换个人控制台专用统一邀请码（注册出来是普通用户）")
-    mode.add_argument("--revoke-shared", action="store_true", help="停用多人邀请码，不影响已注册账号")
-    mode.add_argument("--revoke-console", action="store_true", help="停用个人控制台统一邀请码")
-    invite.add_argument("--admin", action="store_true",
-                        help="管理员角色；与 --shared 同用可生成可重复使用的管理员邀请码")
-    invite.add_argument("--token", metavar="CODE",
-                        help="配合 --shared：把指定的既有邀请码登记为多人码（码本身不变）")
     grant = commands.add_parser("set-admin", help="将已注册账号设为或取消管理员")
     grant.add_argument("username", help="目标账号用户名")
     grant.add_argument("--revoke", action="store_true", help="取消该账号的管理员权限")
+    reviewer = commands.add_parser("set-reviewer", help="将已注册账号设为或取消审核员")
+    reviewer.add_argument("username", help="目标账号用户名")
+    reviewer.add_argument("--revoke", action="store_true", help="取消该账号的审核员权限")
     serve = commands.add_parser("serve", help="开启个人账号 HTTPS 控制台")
     serve.add_argument("--host", required=True)
     serve.add_argument("--subnet", required=True)
@@ -98,29 +89,15 @@ def main(argv: list[str] | None = None) -> int:
     try:
         if ROOT.is_symlink():
             raise ValueError("账号数据目录不能是符号链接")
-        if args.command == "invite":
-            accounts = Accounts(ROOT / "accounts.sqlite3")
-            if args.reviewer and (args.shared or args.token):
-                raise ValueError("--reviewer 只能生成一次性邀请码，不能与 --shared/--token 同用")
-            if args.token and not (args.shared or args.console):
-                raise ValueError("--token 需与 --shared 或 --console 一起使用")
-            if args.revoke_shared:
-                accounts.revoke_shared_invite()
-                print("测试台统一邀请码已停用")
-            elif args.revoke_console:
-                accounts.revoke_console_invite()
-                print("控制台统一邀请码已停用")
-            elif args.console:
-                print(accounts.rotate_console_invite(token=args.token))
-            elif args.shared:
-                print(accounts.rotate_shared_invite(admin=args.admin, token=args.token))
-            else:
-                print(accounts.create_invite(reviewer=args.reviewer, admin=args.admin))
-            return 0
         if args.command == "set-admin":
             accounts = Accounts(ROOT / "accounts.sqlite3")
             updated = accounts.set_admin(args.username, admin=not args.revoke)
             print(f"已{'取消' if args.revoke else '授予'}管理员权限：{args.username}" if updated else "未找到该账号")
+            return 0
+        if args.command == "set-reviewer":
+            accounts = Accounts(ROOT / "accounts.sqlite3")
+            updated = accounts.set_reviewer(args.username, reviewer=not args.revoke)
+            print(f"已{'取消' if args.revoke else '授予'}审核员权限：{args.username}" if updated else "未找到该账号")
             return 0
         address, network = lan_binding(args.host, args.subnet)
         if not 1024 <= args.port <= 65535:

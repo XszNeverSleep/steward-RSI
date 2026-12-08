@@ -156,9 +156,9 @@ RSI 自迭代闭环的操作界面。可以指定代码版本把 Steward 对评�
 
 运行列表按来源分成「训练评测」和「Optimizer 回归」两组：Optimizer 自己发起的定向回归、完整训练回归不会混进人工训练评测。这个标记落在运行清单的 `origin` 字段（`manual` / `optimizer`），历史运行按标签前缀 `t-xxxx` 回填识别。
 
-### 局域网共享入口与邀请码
+### 局域网共享入口与账号
 
-> 当前部署只启动上面的统一入口（8898），同一套账号库与邀请码仍适用；下面是早期局域网直连入口的运维参考。
+> 当前部署只启动上面的统一入口（8898），同一套账号库仍适用；下面是早期局域网直连入口的运维参考。
 
 两个 HTTPS 入口，均只放行私有网段 `10.2.0.0/16`。自签证书首次生成后持久化在 `artifacts/` 下（私钥 `0600`，有效期 10 年），重启复用同一张证书——同事在浏览器信任一次后长期有效，不必每次重启重新信任。只有证书临近过期或本机 IP 变化时才会重新生成。
 
@@ -167,35 +167,16 @@ RSI 自迭代闭环的操作界面。可以指定代码版本把 Steward 对评�
 | 共享测试台 | <https://10.2.39.106:8885/> | 脱敏训练评测，可发起/取消，结果经投影 | 与本机测试台功能完全一致 |
 | 个人控制台 | <https://10.2.39.106:8886/> | 需登录才能使用 | 与普通账号相同（账号、健康档案、记忆各自独立） |
 
-**两个入口各用一个统一邀请码，互不通用**：
-
-| 用途 | 邀请码 | 注册后的角色 |
-|---|---|---|
-| 共享测试台（`8885`） | `j3h0ideqxtQg9QkwnTzbo4Jnmz7ZWLyTJeM3ySSJ9r4` | 管理员：登录即全功能；不注册只能看普通成员的脱敏内容 |
-| 个人控制台（`8886`） | `uJL7seZn-MNG7NgCNmeiIgIiXve5JnL8ElSDb9w1e18` | 普通用户：各人账号、健康档案、记忆独立 |
-
-两个码都可重复使用、注册人数不限。拿测试台码去控制台注册、或反过来，都会被拒绝。注册时自定用户名和密码，密码只存 scrypt 哈希，邀请码只存 SHA-256 摘要。管理命令：
+**注册不再需要邀请码。** 任选用户名和密码即可创建账号，注册后自动登录；个人控制台和共享测试台使用同一套账号库，会话按入口隔离，密码只存 scrypt 哈希。管理员 / 审核员权限不随注册自动获得，需要在服务主机上显式授予：
 
 ```bash
-cd /Users/finhe/大内总管/steward-RSI
-
-# 更换测试台统一码（旧码立即失效，已注册账号不受影响）
-uv run python -m personal_agent.cli.account_console invite --shared --admin
-
-# 更换控制台统一码
-uv run python -m personal_agent.cli.account_console invite --console
-
-# 把某个既有邀请码登记为测试台 / 控制台统一码（码字符串不变）
-uv run python -m personal_agent.cli.account_console invite --shared --admin --token <CODE>
-uv run python -m personal_agent.cli.account_console invite --console --token <CODE>
-
-# 停用统一码
-uv run python -m personal_agent.cli.account_console invite --revoke-shared
-uv run python -m personal_agent.cli.account_console invite --revoke-console
-
-# 单独提升 / 撤销某个已注册账号的管理员权限
+# 授予 / 撤销管理员
 uv run python -m personal_agent.cli.account_console set-admin <用户名>
 uv run python -m personal_agent.cli.account_console set-admin <用户名> --revoke
+
+# 授予 / 撤销审核员（查看聚合评审）
+uv run python -m personal_agent.cli.account_console set-reviewer <用户名>
+uv run python -m personal_agent.cli.account_console set-reviewer <用户名> --revoke
 ```
 
 启动共享测试台：
@@ -207,7 +188,7 @@ nohup .venv/bin/python -m personal_agent.cli.lan_viewer \
   --enable-runs --run <可查看的本机运行ID> > artifacts/lan-viewer/serve.log 2>&1 &
 ```
 
-> ⚠️ 本文件受 git 跟踪。把上面两个邀请码提交并 push，等于把「注册即成管理员」的测试台入口和普通用户注册入口一起公开。若不需要随代码分发，请改用本地未跟踪文件保存，或提交前用 `git update-index --skip-worktree README.md` 抑制本文件的差异。
+> 注册免邀请码后，任何能访问该入口的私网设备都可以创建普通账号；管理员权限仍需在服务主机上授予。
 
 > 放行的是**来源网段**，不是 Wi‑Fi 名称。设备仍打不开时，多数是无线 AP 客户端隔离、公司路由或防火墙拦截，需要先用 `telnet 10.2.39.106 8885` 确认能否建立连接。
 

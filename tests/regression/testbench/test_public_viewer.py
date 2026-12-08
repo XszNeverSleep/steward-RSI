@@ -52,9 +52,10 @@ def test_public_viewer_requires_existing_login_and_only_shares_aggregate_results
     account_path = tmp_path / "accounts.sqlite3"
     lan = Accounts(account_path)
     password = "a synthetic test passphrase"
-    admin = lan.register("boss", password, lan.create_invite(admin=True))
-    lan.register("guest", password, lan.create_invite())
-    old_invite = lan.rotate_shared_invite(admin=True)
+    lan.register("boss", password)
+    assert lan.set_admin("boss")
+    admin = lan.authenticate("boss", password)
+    lan.register("guest", password)
     lan_token = lan.issue_session(admin)
     public = Accounts(account_path, session_scope="site")
     mine = {"id": "r-0123456789abcdef", "verdict": "pass", "created_at": "2026-12-08T00:00:00+00:00"}
@@ -111,7 +112,7 @@ def test_public_viewer_requires_existing_login_and_only_shares_aggregate_results
             assert status == 308 and headers["Location"] == f"https://{hostname}/"
             assert request("/api/account/login", {}, extra={"X-Forwarded-Proto": "http"})[0] == 403
             assert request("/api/account/login", {"username": "guest", "password": "wrong"})[0] == 401
-            assert request("/api/account/register", {"username": "new", "password": password, "invite": old_invite})[0] == 404
+            assert request("/api/account/register", {"username": "new", "password": password})[0] == 404
             for username, role in (("guest", "member"), ("boss", "admin")):
                 cookie = login(username)
                 page = request("/", cookie=cookie)[2]

@@ -173,9 +173,9 @@ def account_handler(accounts, store, models, judge, transcript=None, bridge=None
                 username, password = payload.get("username"), payload.get("password")
                 if register:
                     try:
-                        account = accounts.register(username, password, payload.get("invite"), scope="console")
+                        account = accounts.register(username, password)
                     except ValueError:
-                        return self._error(HTTP.BAD_REQUEST, "注册未完成：请核对用户名、密码和邀请码")
+                        return self._error(HTTP.BAD_REQUEST, "注册未完成：请核对用户名和密码")
                 else:
                     account = accounts.authenticate(username, password)
                     if account is None:

@@ -1,4 +1,4 @@
-"""Local invite, credential, and session storage for the shared testbench."""
+"""Local credential and session storage for the shared testbench and console."""
 
 from __future__ import annotations
 
@@ -26,7 +26,7 @@ _HASH_BYTES = 32
 _SESSION_SECONDS = 12 * 60 * 60
 _DUMMY_SALT = secrets.token_bytes(_SALT_BYTES)
 _DUMMY_HASH = secrets.token_bytes(_HASH_BYTES)
-_REGISTRATION_ERROR = "Registration failed; check the username, password, and invitation."
+_REGISTRATION_ERROR = "Registration failed; check the username and password."
 
 _SCHEMA = """
 CREATE TABLE IF NOT EXISTS accounts (
@@ -36,20 +36,6 @@ CREATE TABLE IF NOT EXISTS accounts (
     admin INTEGER NOT NULL DEFAULT 0 CHECK (admin IN (0, 1)),
     salt BLOB NOT NULL,
     password_hash BLOB NOT NULL
-);
-CREATE TABLE IF NOT EXISTS invites (
-    token_hash BLOB PRIMARY KEY NOT NULL,
-    reviewer INTEGER NOT NULL CHECK (reviewer IN (0, 1)),
-    admin INTEGER NOT NULL DEFAULT 0 CHECK (admin IN (0, 1))
-);
-CREATE TABLE IF NOT EXISTS shared_invite (
-    id INTEGER PRIMARY KEY CHECK (id = 1),
-    token_hash BLOB NOT NULL,
-    admin INTEGER NOT NULL DEFAULT 0 CHECK (admin IN (0, 1))
-);
-CREATE TABLE IF NOT EXISTS console_invite (
-    id INTEGER PRIMARY KEY CHECK (id = 1),
-    token_hash BLOB NOT NULL
 );
 CREATE TABLE IF NOT EXISTS sessions (
     token_hash BLOB PRIMARY KEY NOT NULL,
@@ -104,7 +90,7 @@ def _new_token() -> tuple[str, bytes]:
 
 
 class Accounts:
-    """SQLite-backed accounts with single-use and shared invites, and revocable sessions."""
+    """SQLite-backed accounts with revocable sessions."""
 
     def __init__(self, path: str | Path, *, session_scope: str = "") -> None:
         self._session_scope = session_scope
@@ -125,13 +111,15 @@ class Accounts:
         self._db_uri = f"{target.as_uri()}?mode=rw"
         with self._connect() as db:
             db.executescript(_SCHEMA)
-            for table in ("accounts", "invites", "shared_invite"):
-                columns = {row["name"] for row in db.execute(f"PRAGMA table_info({table})")}
-                if "admin" not in columns:
-                    db.execute(
-                        f"ALTER TABLE {table} ADD COLUMN admin INTEGER NOT NULL DEFAULT 0 "
-                        "CHECK (admin IN (0, 1))"
-                    )
+            # Invite codes are gone; drop their tables rather than keep stale credentials around.
+            for table in ("invites", "shared_invite", "console_invite"):
+                db.execute(f"DROP TABLE IF EXISTS {table}")
+            columns = {row["name"] for row in db.execute("PRAGMA table_info(accounts)")}
+            if "admin" not in columns:
+                db.execute(
+                    "ALTER TABLE accounts ADD COLUMN admin INTEGER NOT NULL DEFAULT 0 "
+                    "CHECK (admin IN (0, 1))"
+                )
 
     @contextmanager
     def _connect(self) -> Iterator[sqlite3.Connection]:
@@ -139,15 +127,6 @@ class Accounts:
             db.row_factory = sqlite3.Row
             db.execute("PRAGMA foreign_keys = ON")
             yield db
-
-    def create_invite(self, *, reviewer: bool = False, admin: bool = False) -> str:
-        token, digest = _new_token()
-        with self._connect() as db:
-            db.execute(
-                "INSERT INTO invites (token_hash, reviewer, admin) VALUES (?, ?, ?)",
-                (digest, reviewer, admin),
-            )
-        return token
 
     def set_admin(self, username: str, admin: bool = True) -> bool:
         if not _valid_username(username):
@@ -158,91 +137,25 @@ class Accounts:
             )
             return cursor.rowcount > 0
 
-    def rotate_shared_invite(self, *, admin: bool = False, token: str | None = None) -> str:
-        if token is None:
-            token, digest = _new_token()
-        else:
-            digest = _token_hash(token)
-            if digest is None:
-                raise ValueError("邀请码格式无效")
+    def set_reviewer(self, username: str, reviewer: bool = True) -> bool:
+        if not _valid_username(username):
+            return False
         with self._connect() as db:
-            db.execute(
-                "INSERT INTO shared_invite (id, token_hash, admin) VALUES (1, ?, ?) "
-                "ON CONFLICT (id) DO UPDATE SET token_hash = excluded.token_hash, admin = excluded.admin",
-                (digest, admin),
+            cursor = db.execute(
+                "UPDATE accounts SET reviewer = ? WHERE username = ?", (reviewer, username)
             )
-            # A code promoted to the reusable shared slot stops being a single-use invite.
-            db.execute("DELETE FROM invites WHERE token_hash = ?", (digest,))
-        return token
+            return cursor.rowcount > 0
 
-    def revoke_shared_invite(self) -> None:
-        with self._connect() as db:
-            db.execute("DELETE FROM shared_invite WHERE id = 1")
-
-    def rotate_console_invite(self, *, token: str | None = None) -> str:
-        if token is None:
-            token, digest = _new_token()
-        else:
-            digest = _token_hash(token)
-            if digest is None:
-                raise ValueError("邀请码格式无效")
-        with self._connect() as db:
-            db.execute(
-                "INSERT INTO console_invite (id, token_hash) VALUES (1, ?) "
-                "ON CONFLICT (id) DO UPDATE SET token_hash = excluded.token_hash",
-                (digest,),
-            )
-            db.execute("DELETE FROM invites WHERE token_hash = ?", (digest,))
-        return token
-
-    def revoke_console_invite(self) -> None:
-        with self._connect() as db:
-            db.execute("DELETE FROM console_invite WHERE id = 1")
-
-    def register(self, username: str, password: str, invite: str, *, scope: str = "testbench") -> Account:
-        """``scope`` picks which reusable invite is accepted: ``testbench`` grants admin,
-        ``console`` always creates an ordinary account."""
-        if scope not in {"testbench", "console"}:
-            raise ValueError("注册范围无效")
+    def register(self, username: str, password: str) -> Account:
         encoded = _password_bytes(password)
-        invite_hash = _token_hash(invite)
-        if not _valid_username(username) or encoded is None or invite_hash is None:
+        if not _valid_username(username) or encoded is None:
             raise ValueError(_REGISTRATION_ERROR)
-        reusable = "shared_invite" if scope == "testbench" else "console_invite"
         try:
             with self._connect() as db:
-                pending = db.execute(
-                    "SELECT 1 FROM invites WHERE token_hash = ? "
-                    f"UNION ALL SELECT 1 FROM {reusable} WHERE id = 1 AND token_hash = ? LIMIT 1",
-                    (invite_hash, invite_hash),
-                ).fetchone()
-                if pending is None:
-                    raise ValueError(_REGISTRATION_ERROR)
                 account_id = uuid4().hex
                 salt = secrets.token_bytes(_SALT_BYTES)
                 password_hash = _password_hash(encoded, salt)
-                db.execute("BEGIN IMMEDIATE")
-                shared = db.execute(
-                    "SELECT admin FROM shared_invite WHERE id = 1 AND token_hash = ?", (invite_hash,)
-                ).fetchone() if scope == "testbench" else db.execute(
-                    "SELECT 0 AS admin FROM console_invite WHERE id = 1 AND token_hash = ?", (invite_hash,)
-                ).fetchone()
-                reviewer = False
-                admin = False
-                if shared is None:
-                    cursor = db.execute(
-                        "DELETE FROM invites WHERE token_hash = ? RETURNING reviewer, admin",
-                        (invite_hash,),
-                    )
-                    with closing(cursor):
-                        row = cursor.fetchone()
-                    if row is None:
-                        raise ValueError(_REGISTRATION_ERROR)
-                    reviewer = bool(row["reviewer"])
-                    admin = bool(row["admin"])
-                else:
-                    admin = bool(shared["admin"])
-                account = Account(account_id, username, reviewer, admin)
+                account = Account(account_id, username, False, False)
                 db.execute(
                     "INSERT INTO accounts (id, username, reviewer, admin, salt, password_hash) "
                     "VALUES (?, ?, ?, ?, ?, ?)",

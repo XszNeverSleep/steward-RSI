@@ -104,8 +104,7 @@ def test_bridge_is_scoped_to_the_allowlisted_account(tmp_path, monkeypatch):
     handler = account_handler(accounts, account_store, object(), judge, bridge=bridge)
     with running(tmp_path, handler) as request:
         def register(username):
-            data = {"username": username, "password": "example-password-for-test",
-                    "invite": accounts.create_invite(), "reviewer": True}
+            data = {"username": username, "password": "example-password-for-test"}
             status, headers, _ = request("/api/account/register", data)
             assert status == 200
             return headers["Set-Cookie"].split(";", 1)[0]

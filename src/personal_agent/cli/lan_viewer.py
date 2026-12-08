@@ -276,10 +276,9 @@ def viewer_handler(selected: list[str], *, repo: Path = ROOT, manager: RunManage
             password = payload.get("password") or ""
             if register:
                 try:
-                    account = accounts.register(username, password, payload.get("invite") or "",
-                                                scope="testbench")
+                    account = accounts.register(username, password)
                 except ValueError:
-                    return self._json({"error": "注册未完成：请核对用户名、密码和邀请码"}, HTTP.BAD_REQUEST)
+                    return self._json({"error": "注册未完成：请核对用户名和密码"}, HTTP.BAD_REQUEST)
             else:
                 if public and not auth_slots.acquire(blocking=False):
                     return self._json({"error": "登录繁忙，请稍后再试"}, HTTP.TOO_MANY_REQUESTS)
