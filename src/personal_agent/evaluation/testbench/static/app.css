@@ -122,12 +122,12 @@ input, select, textarea { font: inherit; }
 .run-meta { color: var(--muted); font-size: 12px; margin-top: 4px; display: flex; flex-wrap: wrap; gap: 6px 14px; }
 .run-actions { display: flex; gap: 8px; flex-wrap: wrap; justify-content: flex-end; }
 
-.progress { height: 8px; background: #e9ebef; border-radius: 6px; overflow: hidden; display: flex; margin: 6px 0 18px; }
-.progress span { height: 100%; transition: width .4s; }
-.progress .p-pass { background: var(--pass); }
-.progress .p-fail { background: var(--fail); }
-.progress .p-inc { background: var(--warn); }
-.progress .p-skip { background: #c4c8cf; }
+.score-progress { height: 8px; background: #e9ebef; border-radius: 6px; overflow: hidden; display: flex; margin: 6px 0 18px; }
+.score-progress span { height: 100%; transition: width .4s; }
+.score-progress .p-pass { background: var(--pass); }
+.score-progress .p-fail { background: var(--fail); }
+.score-progress .p-inc { background: var(--warn); }
+.score-progress .p-skip { background: #c4c8cf; }
 
 .cards { display: grid; grid-template-columns: repeat(6, minmax(130px, 1fr)); gap: 12px; margin-bottom: 16px; }
 .card { background: var(--panel); border: 1px solid var(--line); border-radius: var(--radius); padding: 14px 16px; box-shadow: var(--shadow); }
@@ -152,17 +152,20 @@ input, select, textarea { font: inherit; }
 .replay-row .mono { overflow-wrap: anywhere; }
 .replay-verdict { display: flex; gap: 4px; align-items: center; white-space: nowrap; }
 .replay-reason { margin: 0 0 8px 0; padding: 2px 0 2px 10px; border-left: 2px solid #eef0f3; }
-.progress { display: flex; flex-wrap: wrap; align-items: center; gap: 4px; margin: 10px 0 2px; }
-.progress-step { display: inline-flex; align-items: center; gap: 6px; padding: 4px 10px; font-size: 12px;
-  color: var(--muted); background: #fff; border: 1px solid var(--line); border-radius: 999px; }
-.progress-dot { width: 7px; height: 7px; border-radius: 50%; background: #d0d5dd; }
-.progress-step.done { color: var(--pass); border-color: #cdebd7; background: #f4fbf6; }
+.progress { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin: 10px 0 4px; padding: 10px;
+  background: #f8fafc; border: 1px solid var(--line); border-radius: 10px; }
+.progress-step { display: inline-flex; align-items: center; gap: 6px; padding: 5px 11px; font-size: 13px;
+  color: #475569; background: #fff; border: 1px solid var(--line); border-radius: 999px; white-space: nowrap; }
+.progress-dot { width: 8px; height: 8px; border-radius: 50%; background: #cbd5e1; flex: 0 0 8px; }
+.progress-step.done { color: #15803d; border-color: #bbe7c9; background: #eefaf1; font-weight: 600; }
 .progress-step.done .progress-dot { background: var(--pass); }
 .progress-step.current { color: #1d4ed8; border-color: #c7d2fe; background: var(--brand-soft); font-weight: 600; }
 .progress-step.current .progress-dot { background: #1d4ed8; }
-.progress-step.failed { color: var(--fail); border-color: #fbd5d5; background: #fff5f5; }
+.progress-step.failed { color: #b91c1c; border-color: #fbd5d5; background: #fff1f1; font-weight: 600; }
 .progress-step.failed .progress-dot { background: var(--fail); }
-.progress-arrow { color: #c4c9d2; font-size: 12px; }
+.progress-step.skipped { color: #94a3b8; border-style: dashed; background: transparent; }
+.progress-arrow { color: #94a3b8; font-size: 13px; }
+.progress-note { margin: 0 0 8px; font-size: 12px; color: #b91c1c; }
 
 .filters { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; margin-bottom: 10px; }
 .filters input, .dropdown-trigger { border: 1px solid var(--line); border-radius: 8px; padding: 6px 10px; background: #fff; }

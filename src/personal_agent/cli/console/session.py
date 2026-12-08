@@ -275,7 +275,12 @@ class ConsoleRuntime:
             # Drawer requests must not overwrite state or pollute chat history while a turn runs.
             session.state = output.get("session") or session.state
             session.messages.append({"role": "user", "text": turn.text or _answers_text(turn)})
-            session.messages.append({"role": "steward", "text": output.get("explanation") or result.summary})
+            reply = {"role": "steward", "text": output.get("explanation") or result.summary}
+            # Keep the visuals with the message so a reload can redraw them.
+            visuals = {"charts": output.get("charts") or [], "tables": output.get("tables") or []}
+            if visuals["charts"] or visuals["tables"]:
+                reply["visuals"] = visuals
+            session.messages.append(reply)
             session.updated_at = _now()
             self.save_session(session)
         payload = {

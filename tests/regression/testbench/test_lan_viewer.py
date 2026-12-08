@@ -67,7 +67,6 @@ def test_viewer_shares_complete_readonly_ui_without_private_data(tmp_path):
             assert status == 200 and b'data-viewer="true"' in page and b'/static/app.js' in page
             assert "script-src 'self'" in headers["Content-Security-Policy"] and "Set-Cookie" not in headers
             assert request("/static/rsi.js")[0] == 200
-            assert request("/static/chat.js")[0] == 404
 
             def shared(path):
                 status, _, body = request(path)

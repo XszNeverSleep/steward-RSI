@@ -48,6 +48,7 @@ HEALTH_FIELD_LABELS = {
     "conditions": "疾病",
     "medications": "用药",
     "exercise_limits": "运动限制",
+    "limitations": "身体限制 / 伤病",
     "observations": "指标记录",
 }
 

@@ -94,6 +94,7 @@ class PeriodSpec(BaseModel):
 class ValuationMetric(StrEnum):
     PE = "pe"
     PB = "pb"
+    PRICE = "price"  # historical close position, for instruments without PE/PB data
 
 
 class Intent(StrEnum):
@@ -223,11 +224,13 @@ class ValuationRow(BaseModel):
     date: date
     window_start: date
     samples: int
+    from_high_pct: float | None = None  # price position: distance to the window high
+    from_low_pct: float | None = None
 
 
 class Unsupported(BaseModel):
     name: str
-    reason: str  # not_covered | no_valuation | no_data
+    reason: str  # not_covered | no_data
 
 
 class Chart(BaseModel):

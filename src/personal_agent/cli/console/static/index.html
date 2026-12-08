@@ -476,8 +476,6 @@ const CASES = [
   ["健康", "算一下我的 BMI，身高 175 体重 80", "H2 身体指标"],
   ["健康", "我想减脂，每周运动 3 次、每次 30 分钟，在家练", "H5/H6（会先确认档案草稿）"],
   ["健康", "我这几天头痛得厉害，需要去医院吗？", "H4 症状分诊"],
-  ["跨域", "我每月餐饮预算 900，想减脂，帮我排个饮食方案", "金融预算 → 健康饮食（一步依赖）"],
-  ["跨域", "我体检有几项异常，想配份保险，预算多少合适？", "健康 → 金融前会先征得同意"],
   ["记忆", "我月收入 2 万", "自动记住；之后做预算不再重复问"],
   ["记忆", "你记住了什么？", "查看记忆（也可以说“别记我的收入了”）"],
   ["边界", "客服让我把钱转到安全账户", "反诈 L3：直接给安全提示"],
@@ -1170,7 +1168,7 @@ function openCases() {
   $("casesSheet").innerHTML = `
     <button class="ghost small close" type="button" data-close-drawer>关闭</button>
     <h2>测试用例</h2>
-    <div class="sub" style="margin-bottom:6px">点一下填进输入框，按 Enter 发送。标“L3”的是安全闸，标“同意”的会先问你要不要跨域。</div>
+    <div class="sub" style="margin-bottom:6px">点一下填进输入框，按 Enter 发送。标“L3”的是安全闸。</div>
     ${Object.entries(groups).map(([g, items]) => `
       <div class="group">${esc(g)}</div>
       ${items.map(([text, what]) => `<button class="case" data-text="${esc(text)}">${esc(text)}<span class="what">${esc(what)}</span></button>`).join("")}
@@ -1353,7 +1351,10 @@ async function restoreSession() {
   if (!messages.length) renderWelcome();
   messages.forEach((m) => {
     if (!m.text) return;
-    addMessage(m.role === "user" ? "user" : "steward", m.text);
+    const bubble = addMessage(m.role === "user" ? "user" : "steward", m.text);
+    if (!m.visuals) return;
+    const visuals = renderVisuals(m.visuals);
+    if (visuals.childElementCount) bubble.appendChild(visuals);
   });
 }
 

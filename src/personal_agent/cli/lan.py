@@ -73,8 +73,7 @@ def bench_handler(manager: RunManager, *, dataset: str = DATASET):
         def _get(self, route, query):
             if route == "/":
                 html = (STATIC_DIR / "index.html").read_text(encoding="utf-8")
-                body = (html.replace("<body>", '<body data-lan="true">', 1)
-                        .replace('  <script src="/static/chat.js"></script>', "")).encode()
+                body = html.replace("<body>", '<body data-lan="true">', 1).encode()
                 self._headers(HTTPStatus.OK, "text/html; charset=utf-8", len(body))
                 self.wfile.write(body)
             elif route == "/api/status":
@@ -86,9 +85,7 @@ def bench_handler(manager: RunManager, *, dataset: str = DATASET):
                              "audited": True, "frozen": True}])
             elif route == f"/api/datasets/{dataset}/facets":
                 self._json(facets)
-            elif route == "/api/runs" or RUN_READ.fullmatch(route) or (
-                route in STATIC_FILES and route != "/static/chat.js"
-            ):
+            elif route == "/api/runs" or RUN_READ.fullmatch(route) or route in STATIC_FILES:
                 super()._get(route, query)
             else:
                 raise ApiError(HTTPStatus.NOT_FOUND, "共享测试台未开放此操作")

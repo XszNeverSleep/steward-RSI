@@ -180,6 +180,40 @@ def valuation(inst: Instrument, rows: list[list[Any]], metric: ValuationMetric, 
     )
 
 
+def price_position(
+    inst: Instrument, bars: list[Bar], period: PeriodSpec, today: date
+) -> ValuationRow | None:
+    """Where the latest close sits inside a window of daily closes (no PE/PB needed)."""
+    usable = [b for b in bars if b.day <= today and b.close > 0]
+    if not usable:
+        return None
+    anchor, end = window(period, today) if period.kind != PeriodKind.NONE else (
+        minus_months(usable[-1].day, 12 * VALUATION_YEARS), usable[-1].day
+    )
+    selected = [b for b in usable if anchor <= b.day <= end]
+    if not selected:
+        return None
+    closes = [b.close for b in selected]
+    current = selected[-1]
+    high, low = max(closes), min(closes)
+    percentile = pct(sum(1 for v in closes if v <= current.close) / len(closes))
+    label = valuation_label(percentile)
+    return ValuationRow(
+        id=inst.id,
+        name=inst.name,
+        metric=ValuationMetric.PRICE,
+        value=round2(current.close),
+        percentile=percentile,
+        label=label,
+        label_cn=label.cn,
+        date=current.day,
+        window_start=selected[0].day,
+        samples=len(selected),
+        from_high_pct=pct(current.close / high - 1),
+        from_low_pct=pct(current.close / low - 1),
+    )
+
+
 def bar_chart(rows: list[ReturnRow]) -> Chart:
     return Chart(
         type="bar",

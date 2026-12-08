@@ -27,7 +27,6 @@ QUESTIONS = {
     MARKET_LABEL: "想看哪个市场或指数？例如 A 股、美股、港股、日经 225，或者全球主要股指。",
     PERIOD_LABEL: "想看哪段时间？例如近 1 个月、近半年、今年以来或近一年。",
 }
-OTHER_MARKETS = "除 A 股以外的其他市场（港股、美股、日本、欧洲等）"
 _STANDALONE_FLAGS = {"advice", "prediction", "execute", "estimate", "threshold_rule"}
 
 
@@ -38,6 +37,7 @@ class TurnPlan:
     metrics: list[Metric]
     history: list[Instrument]
     valuation: list[Instrument]
+    position: list[Instrument]
     period: PeriodSpec
     sort: str
     valuation_metric: ValuationMetric
@@ -105,6 +105,7 @@ def plan_turn(prior: MarketState, ex: ExtractionResult) -> TurnPlan:
         metrics=metrics,
         history=[],
         valuation=[],
+        position=[],
         period=period,
         sort=ex.sort,
         valuation_metric=ex.valuation_metric,
@@ -135,15 +136,9 @@ def plan_turn(prior: MarketState, ex: ExtractionResult) -> TurnPlan:
     if Metric.VALUATION in metrics:
         if grouped:
             plan.valuation = [i for i in catalog().values() if i.valuation]
-            plan.unsupported.append(Unsupported(name=OTHER_MARKETS, reason="no_valuation"))
         else:
             plan.valuation = [i for i in instruments if i.valuation]
-            seen = {u.name for u in plan.unsupported}
-            for inst in instruments:
-                if inst.valuation:
-                    continue
-                name = inst.name if inst.country == "中国内地" else f"{inst.country}市场"
-                if name not in seen:
-                    seen.add(name)
-                    plan.unsupported.append(Unsupported(name=name, reason="no_valuation"))
+        # PE/PB only exists for A-share indices; every other instrument answers with the
+        # position of its latest close inside the window of daily closes instead.
+        plan.position = [i for i in instruments if not i.valuation]
     return plan

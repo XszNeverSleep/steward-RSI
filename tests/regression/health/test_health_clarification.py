@@ -111,7 +111,7 @@ async def test_free_text_only_plans_once(setup):
     first = await agent.run(runtime)
     done = await answer(agent, runtime, first, {"weight_kg": 80})
     assert done.status == AgentStatus.SUCCESS and runtime.models.calls == 1
-    # The free-text turn is screened once and planned once; the resume turn does neither again.
+    # Structured answers already match the protocol: screened once, planned once, no extra model call.
     assert charges[0].model_calls == 2 and charges[1].model_calls == 0
     assert charges[1].input_tokens == 0
 
@@ -570,3 +570,39 @@ async def test_long_clarification_red_flag_is_not_blocked_by_schema(setup):
     assert result.structured_output["safety_level"] == "L3"
     # The emergency keyword only forces screening of the answer; the planner is never reached.
     assert runtime.models.calls == 0
+
+
+class AnswerPlanner(Planner):
+    """The answer-card parser turns "no" into [] while the planner stays untouched."""
+
+    def __init__(self):
+        super().__init__()
+        self.answer_inputs = []
+
+    async def complete_inner(self, request):
+        self.calls += 1
+        if "补答解析器" in request.messages[0].content:
+            payload = json.loads(request.messages[1].content)
+            self.answer_inputs.append(payload)
+            structured = {k: ([] if v == "no" else v) for k, v in payload["answers"].items()}
+            return ModelResponse(
+                content=json.dumps(structured),
+                model="synthetic-model",
+                usage=Usage(input_tokens=10, output_tokens=10),
+            )
+        return await super().complete_inner(request)
+
+
+async def test_resume_lets_the_model_interpret_a_no_answer(setup):
+    agent, runtime, _ = setup
+    agent.allow_model_data = True
+    model = AnswerPlanner()
+    runtime.models = model
+    runtime.request.capability_id = "H6"
+    runtime.request.constraints = {"arguments": {"goal": "maintain", "minutes_per_session": 40}}
+    first = await agent.run(runtime)
+    partial = await answer(agent, runtime, first, {"sessions_per_week": 3})
+    done = await answer(agent, runtime, partial, {"venue": "home", "limitations": "no"})
+    assert done.status == AgentStatus.SUCCESS
+    assert len(done.structured_output["data"]["sessions"]) == 3
+    assert any(item["answers"] == {"venue": "home", "limitations": "no"} for item in model.answer_inputs)

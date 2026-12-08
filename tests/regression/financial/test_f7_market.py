@@ -17,6 +17,7 @@ import pytest
 
 from personal_agent.agents.financial.agent import FinancialAgent
 from personal_agent.agents.financial.market.calculator import (
+    LOW_THRESHOLD,
     daily_chart,
     daily_rows,
     daily_table,
@@ -58,7 +59,6 @@ from personal_agent.agents.financial.market.models import (
 )
 from personal_agent.agents.financial.market.state import (
     MARKET_LABEL,
-    OTHER_MARKETS,
     PERIOD_LABEL,
     plan_turn,
 )
@@ -456,10 +456,11 @@ def test_plan_latest_needs_no_period():
 def test_plan_valuation_support():
     plan = _plan(metrics=["valuation"], instruments=["csi300", "n225", "chinext"])
     assert [i.id for i in plan.valuation] == ["csi300"]
-    assert {u.name for u in plan.unsupported} == {"日本市场", "创业板指"}
+    assert {i.id for i in plan.position} == {"n225", "chinext"}
+    assert plan.unsupported == []
     plan = _plan(metrics=["valuation"], groups=["global"])
     assert {i.id for i in plan.valuation} == {i.id for i in catalog().values() if i.valuation}
-    assert [u.name for u in plan.unsupported] == [OTHER_MARKETS]
+    assert plan.position and plan.unsupported == []
 
 
 @pytest.mark.parametrize(
@@ -696,9 +697,12 @@ async def test_agent_latest_close_daily_only(request_factory, ctx_factory, model
     assert "日频" in out["explanation"]
 
 
-async def test_agent_valuation_and_unsupported(request_factory, ctx_factory, model_factory):
+async def test_agent_valuation_and_price_position(request_factory, ctx_factory, model_factory):
     values = [float(v) for v in range(1, 121)] + [61.0]
-    tools = FakeMarketTools(valuation={i.id: valuation_rows(values) for i in catalog().values() if i.valuation})
+    tools = FakeMarketTools(
+        history=default_history(),
+        valuation={i.id: valuation_rows(values) for i in catalog().values() if i.valuation},
+    )
     result, _, _ = await _agent(
         request_factory, ctx_factory, model_factory, f7_extract(metrics=["valuation"], groups=["global"]), tools=tools
     )
@@ -706,9 +710,29 @@ async def test_agent_valuation_and_unsupported(request_factory, ctx_factory, mod
     assert (out["status"], out["safety_level"], out["sub_function"]) == ("success", "L0", "F7.2")
     row = next(v for v in out["data"]["valuations"] if v["id"] == "csi300")
     assert row["label"] == "mid" and row["label_cn"] == "适中"
-    assert {"name": OTHER_MARKETS, "reason": "no_valuation"} in out["data"]["unsupported"]
-    assert "暂不支持" in out["explanation"]
-    assert all(call[0] == VALUATION_TOOL for call in tools.calls)
+    price = next(v for v in out["data"]["valuations"] if v["id"] == "n225")
+    assert price["metric"] == "price" and price["label_cn"] in {"偏低", "适中", "偏高"}
+    assert not any(u["reason"] == "no_valuation" for u in out["data"]["unsupported"])
+    assert {tool for tool, _ in tools.calls} == {VALUATION_TOOL, HISTORY_TOOL}
+
+
+async def test_gold_price_position_answers_whether_it_is_low(request_factory, ctx_factory, model_factory):
+    closes = [100.0] * 30 + [70.0]
+    history = default_history() | {"gold_sge": from_closes(date(2025, 1, 2), closes)}
+    tools = FakeMarketTools(history=history)
+    result, _, _ = await _agent(
+        request_factory,
+        ctx_factory,
+        model_factory,
+        f7_extract(metrics=["latest", "valuation"], instruments=["gold_sge"]),
+        tools=tools,
+    )
+    out = result.structured_output
+    assert out["status"] == "success"
+    row = next(v for v in out["data"]["valuations"] if v["id"] == "gold_sge")
+    assert row["metric"] == "price" and row["label"] == "low"
+    assert row["percentile"] < LOW_THRESHOLD and row["from_high_pct"] < 0
+    assert "价格位置" in out["explanation"] and "暂不支持" not in out["explanation"]
 
 
 async def test_agent_unsupported_valuation_never_estimates(request_factory, ctx_factory, model_factory):
@@ -721,9 +745,9 @@ async def test_agent_unsupported_valuation_never_estimates(request_factory, ctx_
         tools=tools,
     )
     out = result.structured_output
-    assert out["status"] == "success" and out["data"]["valuations"] == []
-    assert "暂不支持日本市场估值" in out["explanation"]
-    assert tools.calls == []
+    assert out["status"] == "fail" and out["data"]["valuations"] == []
+    assert "不会估算" in out["explanation"]
+    assert all(tool == HISTORY_TOOL for tool, _ in tools.calls)
 
 
 async def test_agent_not_covered_item(request_factory, ctx_factory, model_factory):

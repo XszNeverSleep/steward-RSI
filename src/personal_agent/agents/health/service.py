@@ -3,6 +3,7 @@ import contextlib
 import json
 import re
 import time
+from copy import deepcopy
 from dataclasses import dataclass
 from datetime import date, datetime
 from pathlib import Path
@@ -452,6 +453,55 @@ class HealthService:
                     result.explanation += " 请补充或核对：" + "、".join(labels) + "。"
         return result
 
+    @staticmethod
+    def _merged_arguments(arguments: dict, answers: dict) -> dict:
+        merged = deepcopy(arguments)
+        for path, value in answers.items():
+            target = merged
+            parts = path.split(".")
+            for part in parts[:-1]:
+                if part not in target or not isinstance(target[part], dict):
+                    target[part] = {}
+                target = target[part]
+            target[parts[-1]] = deepcopy(value)
+        return merged
+
+    async def _structure_answers(self, ctx: HealthContext, item, answers: dict) -> dict:
+        """Python only validates; free text that breaks the protocol is interpreted by the model."""
+        ability = ABILITIES.get(item.action["tool"])
+        schema = ability.request if ability else (
+            COMBINATIONS.get(item.action["tool"]) or CONTROL.get(item.action["tool"])
+        )
+        if schema is None:
+            return answers
+        try:
+            schema.model_validate(self._merged_arguments(item.action["arguments"], answers))
+            return answers
+        except (ValidationError, TypeError):
+            pass
+        try:
+            async with asyncio.timeout(20):
+                response = await ctx.complete_model(
+                    ModelRequest(
+                        role="sub_agent",
+                        messages=[
+                            Message(role="system", content=health_prompt("answers.md")),
+                            Message(role="user", content=json.dumps(
+                                {"fields": list(item.fields), "answers": answers}, ensure_ascii=False
+                            )),
+                        ],
+                        params={"temperature": 0, "max_tokens": 2000},
+                        response_format={"type": "json_object"},
+                    )
+                )
+            parsed = json.loads(strip_json_fence(response.content or "{}"))
+        except (HealthError, ValueError, TypeError, OSError, TimeoutError):
+            return answers
+        if not isinstance(parsed, dict):
+            return answers
+        keep = {k: v for k, v in parsed.items() if k in item.fields}
+        return keep or answers
+
     async def resume(
         self, ctx: HealthContext, token: str, answers: dict, *, goal: str = ""
     ) -> HealthAbilityResult:
@@ -469,7 +519,9 @@ class HealthService:
             if verdict is None or verdict.emergency:
                 ctx.clarifications.discard(token, ctx)
                 return safety_alert(ctx, verdict.emergency_code if verdict else "chest")
-        item = ctx.clarifications.take(token, ctx, answers)
+        item = ctx.clarifications.peek(token)
+        structured = await self._structure_answers(ctx, item, answers)
+        item = ctx.clarifications.take(token, ctx, structured)
         ctx.steps_used = max(ctx.steps_used, item.steps_used)
         ctx.max_steps = min(ctx.max_steps, item.max_steps)
         for name in ("max_tokens", "max_cost_usd"):

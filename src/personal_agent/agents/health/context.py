@@ -194,6 +194,15 @@ class ClarificationVault:
             )
             return token
 
+    def peek(self, token: str) -> PendingClarification:
+        from copy import deepcopy
+
+        with self._lock:
+            item = self._pending.get(token)
+            if item is None:
+                raise HealthError("补全任务已失效，请重新发起")
+            return deepcopy(item)
+
     def take(self, token: str, ctx: "HealthContext", answers: dict) -> PendingClarification:
         from copy import deepcopy
 

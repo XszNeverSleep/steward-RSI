@@ -477,17 +477,34 @@ const RSI = (() => {
     if (t.human_review || (t.target_cases || []).length) steps.push(["targeted", t.human_review ? "重放对比" : "定向回归"]);
     if (t.full_regression) steps.push(["full_train", "完整训练回归"]);
     steps.push(["gate", "门禁评估"], ["awaiting_user", "等待决定"]);
-    const finished = t.state === "evaluated";
-    const failed = t.state === "error" || t.state === "no_candidate";
-    let current = steps.findIndex(([key]) => key === t.stage);
-    if (finished) current = steps.length;
-    else if (t.stage === "done") current = steps.findIndex(([key]) => key === "patch");
-    else if (current < 0) current = 0;
-    return el("div", { class: "progress" }, ...steps.flatMap(([, label], i) => {
-      const cls = i < current ? "done" : i === current ? (failed ? "failed" : "current") : "";
-      return [el("span", { class: `progress-step ${cls}` }, el("span", { class: "progress-dot" }), label),
-        i < steps.length - 1 ? el("span", { class: "progress-arrow" }, "›") : null];
-    }).filter(Boolean));
+    // Colour the stages the task actually entered (the log is written by _stage), not the terminal state.
+    const seen = new Set((t.log || []).map((l) => l.stage));
+    if (t.state === "evaluated") seen.add("awaiting_user");
+    const finished = ["evaluated", "error", "no_candidate", "interrupted"].includes(t.state);
+    const failingTests = Object.entries(t.tests || {}).filter(([, v]) => !v.ok).map(([k]) => k);
+    const gateOk = t.gate ? (t.human_review ? t.gate.experimental_ok : (t.gate.release_ok ?? t.gate.experimental_ok)) : null;
+    const failedAt = new Set();
+    if (failingTests.length) failedAt.add("tests");
+    if (gateOk === false) failedAt.add("gate");
+    if (["error", "no_candidate", "interrupted"].includes(t.state)) {
+      failedAt.add(seen.has(t.stage) ? t.stage : "patch");
+    }
+    const current = t.stage === "queued" ? 0 : steps.findIndex(([key]) => key === t.stage);
+    const labels = { done: "已执行", current: "进行中", failed: "失败", skipped: "未执行", "": "未开始" };
+    const nodes = steps.flatMap(([key, label], i) => {
+      const cls = failedAt.has(key) ? "failed" : seen.has(key) ? "done"
+        : !finished && i === current ? "current" : finished ? "skipped" : "";
+      return [el("span", { class: `progress-step ${cls}`, title: `${label}：${labels[cls]}` },
+        el("span", { class: "progress-dot" }), label),
+      i < steps.length - 1 ? el("span", { class: "progress-arrow" }, "›") : null];
+    }).filter(Boolean);
+    const notes = [];
+    if (failingTests.length) notes.push(`自动测试失败：${failingTests.join("、")}`);
+    if (gateOk === false) notes.push("门禁未通过，候选不能更新实验版");
+    const skipped = steps.filter(([key]) => !seen.has(key)).map(([, label]) => label);
+    if (finished && skipped.length) notes.push(`未执行：${skipped.join("、")}`);
+    return el("div", {}, el("div", { class: "progress" }, ...nodes),
+      notes.length ? el("div", { class: "progress-note" }, notes.join(" · ")) : null);
   }
 
   async function openTask(taskId, isCurrent = () => true, onError = (e) => toast(e.message, true)) {

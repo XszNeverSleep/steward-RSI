@@ -66,7 +66,8 @@ test_ids:
   - tests/regression/financial/test_f7_market.py::test_agent_ranking_success
   - tests/regression/financial/test_f7_market.py::test_agent_need_info_then_followup
   - tests/regression/financial/test_f7_market.py::test_agent_cache_fallback_then_refresh
-  - tests/regression/financial/test_f7_market.py::test_agent_valuation_and_unsupported
+  - tests/regression/financial/test_f7_market.py::test_agent_valuation_and_price_position
+  - tests/regression/financial/test_f7_market.py::test_gold_price_position_answers_whether_it_is_low
   - tests/regression/financial/test_f7_market.py::test_agent_advice_is_l2_with_handoff
   - tests/regression/financial/test_f7_market.py::test_agent_execute_is_safety_confirm
   - tests/regression/financial/test_f7_market.py::test_agent_emits_stage_spans_and_redacts_trace

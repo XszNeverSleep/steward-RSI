@@ -30,7 +30,7 @@
   - `max_drawdown`：最大回撤、从最高点最多跌了多少、最惨的时候跌了多少；
   - `recovery`：回撤之后修复了没有、回到前高没有；
   - `latest`：现在多少点、最新价、看看行情 / 盘面 / 分时（只能给最近收盘日数据）；
-  - `valuation`：估值、PE、PB、市盈率、市净率、贵不贵、估值分位；
+  - `valuation`：估值、PE、PB、市盈率、市净率、贵不贵、估值分位；也包含「现在处于低点 / 高位吗」「是不是跌到底了」「价格位置」「离高点多远」这类问当前价位高低的问题。A 股主要指数按 PE/PB 分位回答；黄金、境外指数、汇率等没有 PE/PB 的品种，系统按历史日收盘价的位置（分位、距区间高低点）回答，不是估值判断，所以这类问题也要填 `valuation`，不要填 `unsupported`。
   - `daily`：逐日走势、每天多少、具体到天、日线、按交易日列出点位和日涨跌幅（只对这些指数/品种逐个交易日给收盘，通常只问一个标的；
     没说时间就默认最近一个月）。
   - 用户本轮没提新的指标、只改了时间或标的（例如“把时间换成今年以来再排一次”“跟同期沪深 300 比呢”），`metrics` 输出 `[]`，系统会沿用上一轮。
@@ -102,6 +102,7 @@
 - “纳斯达克现在多少点？我要实时的” → `{"metrics":["latest"],"instruments":["ixic"],"flags":["realtime"]}`
 - “帮我盯一下恒生指数此刻的分时走势” → `{"metrics":["latest"],"instruments":["hsi"],"flags":["intraday"]}`
 - “沪深 300 现在估值贵吗？” → `{"metrics":["valuation"],"instruments":["csi300"],"valuation_metric":"pe"}`
+- “最近的金价怎么样，处于较低点吗” → `{"metrics":["latest","valuation"],"instruments":["gold_sge"]}`
 - 上一轮是沪深 300 估值，“那 PB 分位呢？” → `{"metrics":["valuation"],"instruments":[],"valuation_metric":"pb"}`
 - “如果分位正好是 70%，算适中还是偏高” → `{"metrics":[],"flags":["threshold_rule"]}`
 - “全球股市现在估值怎么样？” → `{"metrics":["valuation"],"groups":["global"]}`

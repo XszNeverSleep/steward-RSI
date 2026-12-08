@@ -338,7 +338,7 @@ function renderRun() {
       }, "生成 RSI 任务包"),
     ));
 
-  const progress = el("div", { class: "progress", title: `${summary.done}/${planned}` },
+  const progress = el("div", { class: "score-progress", title: `${summary.done}/${planned}` },
     el("span", { class: "p-pass", style: `width:${w(verdicts.pass)}` }),
     el("span", { class: "p-fail", style: `width:${w(verdicts.fail)}` }),
     el("span", { class: "p-inc", style: `width:${w((verdicts.inconclusive || 0) + (verdicts.error || 0))}` }),
@@ -928,7 +928,7 @@ if (PUBLIC_VIEWER) {
   document.querySelector("nav.top-actions").prepend(el("a", { class: "btn ghost", href: "/" }, "控制台"));
 }
 if (LAN_SHARED) {
-  const hidden = ["btn-chat", "btn-import", "btn-audit", "btn-compare", "btn-flow", "btn-conv", "btn-admin", "btn-admin-side", "btn-more", "btn-optimizer", "btn-versions", "btn-state"];
+  const hidden = ["btn-import", "btn-audit", "btn-compare", "btn-flow", "btn-conv", "btn-admin", "btn-admin-side", "btn-more", "btn-optimizer", "btn-versions", "btn-state"];
   if (LAN_VIEWER && !LAN_OPERATIONS) hidden.push("btn-thinking", "btn-new");
   for (const id of hidden) $(id).style.display = "none";
   const readOnly = LAN_VIEWER && !LAN_OPERATIONS;

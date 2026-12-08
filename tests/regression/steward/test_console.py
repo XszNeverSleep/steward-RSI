@@ -427,6 +427,36 @@ def test_sessions_survive_a_console_restart(tmp_path, monkeypatch):
     assert items[0]["messages"] == 2
 
 
+def test_charts_and_tables_survive_a_console_restart(tmp_path, monkeypatch):
+    monkeypatch.setenv("HEALTH_ENCRYPTION_KEY", base64.b64encode(b"a" * 32).decode())
+    log = ConversationLog.open_default(tmp_path / "log.sqlite3")
+    assert log is not None
+    charts = [{"type": "bar", "title": "区间涨跌幅", "unit": "%", "items": [{"label": "沪深300", "value": 3.2}]}]
+    tables = [{"title": "明细", "columns": [{"key": "name", "label": "指数"}], "rows": [{"name": "沪深300"}]}]
+
+    class StewardWithVisuals:
+        agent_id = "steward"
+
+        def capabilities(self):
+            return []
+
+        async def run(self, ctx):
+            return AgentResult(status=AgentStatus.SUCCESS, summary="行情如下", trace_id=ctx.request.trace_id,
+                               structured_output={"explanation": "行情如下", "charts": charts, "tables": tables})
+
+    def runtime():
+        registry = AgentRegistry()
+        registry.register(StewardWithVisuals())
+        return ConsoleRuntime(models=object(), registry=registry, record_models=False,
+                              persist_traces=False, transcript=log)
+
+    asyncio.run(runtime().run_turn(Turn(session_id="s-charts", text="看看指数"), lambda _: None))
+    restored = runtime().session("s-charts")
+    assert "visuals" not in restored.messages[0]
+    assert restored.messages[-1]["visuals"] == {"charts": charts, "tables": tables}
+    assert "renderVisuals(m.visuals)" in (STATIC_DIR / "index.html").read_text(encoding="utf-8")
+
+
 def test_testbench_opens_in_a_new_tab():
     html = (STATIC_DIR / "index.html").read_text(encoding="utf-8")
     assert 'window.open("/testbench/", "_blank", "noopener")' in html

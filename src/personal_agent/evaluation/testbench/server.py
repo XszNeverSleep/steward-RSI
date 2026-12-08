@@ -27,8 +27,6 @@ STATIC_FILES = {
     "/": ("index.html", "text/html; charset=utf-8"),
     "/static/app.js": ("app.js", "text/javascript; charset=utf-8"),
     "/static/app.css": ("app.css", "text/css; charset=utf-8"),
-    "/static/chat.js": ("chat.js", "text/javascript; charset=utf-8"),
-    "/static/chat.css": ("chat.css", "text/css; charset=utf-8"),
     "/static/rsi.js": ("rsi.js", "text/javascript; charset=utf-8"),
     "/static/rsi.css": ("rsi.css", "text/css; charset=utf-8"),
     "/static/admin.js": ("admin.js", "text/javascript; charset=utf-8"),
@@ -281,15 +279,13 @@ def make_handler(
 def serve(manager: RunManager, host: str = "127.0.0.1", port: int = 8765, extension=None) -> None:
     if host not in LOOPBACK:
         raise ValueError("测试台只允许绑定本机回环地址")
-    chat = ChatManager(manager.repo)
-    server = ThreadingHTTPServer((host, port), make_handler(manager, port, chat, extension))
+    server = ThreadingHTTPServer((host, port), make_handler(manager, port, extension=extension, enable_chat=False))
     print(f"测试台已启动：http://127.0.0.1:{port}  （Ctrl+C 退出）")
     try:
         server.serve_forever()
     except KeyboardInterrupt:
         pass
     finally:
-        chat.close()
         if extension is not None:
             extension.close()
         server.server_close()

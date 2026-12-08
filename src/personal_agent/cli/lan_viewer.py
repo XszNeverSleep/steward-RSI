@@ -173,9 +173,6 @@ def viewer_handler(selected: list[str], *, repo: Path = ROOT, manager: RunManage
     if public:
         page_flags = '<body data-viewer="true" data-public-viewer="true">'
     page = (STATIC / "index.html").read_text(encoding="utf-8").replace("<body>", page_flags, 1)
-    page = page.replace('  <script src="/static/chat.js"></script>\n', '').replace(
-        '  <link rel="stylesheet" href="/static/chat.css">\n', '')
-    page = re.sub(r'  <section id="chat-panel".*?</section>\n', '', page, flags=re.DOTALL)
     if public:
         page = page.replace('  <script src="/static/admin.js"></script>\n', '').replace(
             '  <link rel="stylesheet" href="/static/admin.css">\n', '')

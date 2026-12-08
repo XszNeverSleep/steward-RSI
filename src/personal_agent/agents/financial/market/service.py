@@ -22,6 +22,7 @@ from personal_agent.agents.financial.market.calculator import (
     minus_months,
     parse_bars,
     period_return,
+    price_position,
     recovery,
     returns_table,
     slice_window,
@@ -316,6 +317,13 @@ def _compute(plan: TurnPlan, history: dict[str, Any], valuations: dict[str, Any]
             last = latest_close(inst, bars, today)
             if last is not None:
                 data.latest.append(last)
+    for inst in plan.position:
+        output = history.get(inst.id)
+        row = price_position(inst, parse_bars(output["rows"]), plan.period, today) if output else None
+        if row is None:
+            data.unsupported.append(Unsupported(name=f"{inst.name}历史价格位置", reason="no_data"))
+        else:
+            data.valuations.append(row)
     for inst in plan.valuation:
         output = valuations.get(inst.id)
         row = valuation(inst, output["rows"], plan.valuation_metric, today) if output else None
@@ -679,6 +687,7 @@ async def _run_f7(ctx: ExecutionContext, usages: list[Usage], evidence: list[str
                 "metrics": [m.value for m in plan.metrics],
                 "history": [i.id for i in plan.history],
                 "valuation": [i.id for i in plan.valuation],
+                "position": [i.id for i in plan.position],
                 "missing_fields": len(plan.missing),
             },
             "plan",
@@ -696,14 +705,16 @@ async def _run_f7(ctx: ExecutionContext, usages: list[Usage], evidence: list[str
             async with gate:
                 return await _fetch(ctx, tool_id, inst)
 
+        history_ids = {inst.id for inst in plan.history}
         jobs = [(HISTORY_TOOL, inst, history) for inst in plan.history]
+        jobs += [(HISTORY_TOOL, inst, history) for inst in plan.position if inst.id not in history_ids]
         jobs += [(VALUATION_TOOL, inst, valuations) for inst in plan.valuation]
         outputs = await asyncio.gather(*(fetch(tool_id, inst) for tool_id, inst, _ in jobs))
         for (_, inst, bucket), output in zip(jobs, outputs, strict=True):
             if output is not None:
                 bucket[inst.id] = output
                 sources.append(_info(inst, output))
-        requested = len(plan.history) + len(plan.valuation)
+        requested = len(jobs)
         usages.append(Usage(tool_calls=requested))
         _emit(
             ctx,

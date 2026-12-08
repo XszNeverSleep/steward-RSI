@@ -56,7 +56,7 @@ _FORBIDDEN = (
 )
 # Scans the model's own explanation for numbers that are not in facts.
 _NUMBER = re.compile(r"(\d[\d,]*(?:\.\d+)?)\s*(%|点)")
-_METRIC_NAME = {ValuationMetric.PE: "PE-TTM", ValuationMetric.PB: "PB"}
+_METRIC_NAME = {ValuationMetric.PE: "PE-TTM", ValuationMetric.PB: "PB", ValuationMetric.PRICE: "收盘价位置"}
 
 
 def _signed(value: float) -> str:
@@ -142,7 +142,9 @@ def _valuation_block(data: MarketData) -> tuple[FactBlock, list[str]]:
     lines: list[str] = []
     numbers: list[FactNumber] = []
     required: list[str] = []
-    for v in data.valuations:
+    estimates = [v for v in data.valuations if v.metric != ValuationMetric.PRICE]
+    positions = [v for v in data.valuations if v.metric == ValuationMetric.PRICE]
+    for v in estimates:
         name = _METRIC_NAME[v.metric]
         lines.append(
             f"{v.name}：{name} {v.value:.2f}，近 {VALUATION_YEARS} 年分位 {v.percentile:.2f}%，标签 {v.label_cn}"
@@ -153,13 +155,33 @@ def _valuation_block(data: MarketData) -> tuple[FactBlock, list[str]]:
             _n(f"val_{v.id}", f"{v.name} {name}", v.value, "倍", must=True),
             _n(f"pct_{v.id}", f"{v.name}分位", v.percentile, "%", must=True),
         ]
-    lines.append(
-        "通俗解释：PE（市盈率）≈ 股价 ÷ 每股盈利，TTM 指用最近 12 个月的盈利计算，数字越高越贵；"
-        "PB（市净率）= 股价 ÷ 每股净资产；分位就是把近 10 年的估值从低到高排队，看现在排在哪个位置。"
-    )
+    for v in positions:
+        lines.append(
+            f"{v.name}：最新收盘 {v.value:.2f}（{v.date}），在 {v.window_start} 至 {v.date} 的 {v.samples} 个日收盘价中"
+            f"排 {v.percentile:.2f}% 分位，价格位置{v.label_cn}；距区间最高 {_signed(v.from_high_pct or 0)}、"
+            f"高于区间最低 {_signed(v.from_low_pct or 0)}。"
+        )
+        required.append(v.label_cn)
+        numbers += [
+            _n(f"pos_{v.id}", f"{v.name}收盘", v.value, "价", must=True),
+            _n(f"ppct_{v.id}", f"{v.name}价格分位", v.percentile, "%", must=True),
+            _n(f"phigh_{v.id}", f"{v.name}距最高", v.from_high_pct or 0, "%"),
+            _n(f"plow_{v.id}", f"{v.name}高于最低", v.from_low_pct or 0, "%"),
+        ]
+    if positions:
+        lines.append(
+            "价格位置口径：当前收盘价在近 10 年（或本轮指定区间）日频收盘价中的百分位；"
+            "这些品种没有 PE/PB 数据，因此只描述历史价格高低，不做估值判断。"
+        )
+    if estimates:
+        lines.append(
+            "通俗解释：PE（市盈率）≈ 股价 ÷ 每股盈利，TTM 指用最近 12 个月的盈利计算，数字越高越贵；"
+            "PB（市净率）= 股价 ÷ 每股净资产；分位就是把近 10 年的估值从低到高排队，看现在排在哪个位置。"
+        )
     lines += _threshold_lines()
     numbers += _threshold_numbers()
-    return FactBlock(key="valuation", title="估值分位", lines=lines, numbers=numbers), required
+    title = "估值分位" if estimates else "历史价格位置"
+    return FactBlock(key="valuation", title=title, lines=lines, numbers=numbers), required
 
 
 def _threshold_lines() -> list[str]:
@@ -180,10 +202,7 @@ def _unsupported_block(data: MarketData, estimate: bool) -> tuple[FactBlock, lis
     lines: list[str] = []
     required: list[str] = []
     for u in data.unsupported:
-        if u.reason == "no_valuation":
-            lines.append(f"暂不支持{u.name}估值：估值分位首版只覆盖 A 股主要指数，没有可靠数据，不做估算。")
-            required.append("暂不支持")
-        elif u.reason == "no_data":
+        if u.reason == "no_data":
             lines.append(f"{u.name}：行情数据源暂时连接失败，本地也没有缓存，暂无数据。")
             required.append("暂无数据")
         else:
@@ -191,8 +210,6 @@ def _unsupported_block(data: MarketData, estimate: bool) -> tuple[FactBlock, lis
             required.append("覆盖范围")
     if estimate:
         lines.append("我不凭记忆提供数据：记忆里的数字没有日期、口径也无法核对，给出来反而可能误导你。")
-    if any(u.reason == "no_valuation" for u in data.unsupported):
-        lines.append("可以改为提供这些市场的涨跌幅、最大回撤等历史行情数据。")
     return FactBlock(key="unsupported", title="暂不支持", lines=lines), list(dict.fromkeys(required))
 
 
@@ -200,14 +217,16 @@ def _source_block(data: MarketData, prior_cache: date | None) -> tuple[FactBlock
     as_of = max(s.as_of for s in data.sources)
     lines: list[str] = []
     required = [SOURCE_NAME, as_of.isoformat()]
-    if data.returns or data.drawdowns or data.latest:
-        ids = [r.id for r in (*data.returns, *data.drawdowns, *data.latest)]
+    positions = [v for v in data.valuations if v.metric == ValuationMetric.PRICE]
+    if data.returns or data.drawdowns or data.latest or positions:
+        ids = [r.id for r in (*data.returns, *data.drawdowns, *data.latest, *positions)]
         local = "，各指数按本币计价" if any(catalog()[i].kind == Kind.INDEX for i in ids) else ""
         lines.append(f"数据来源：{SOURCE_NAME} 日频历史收盘数据{local}；数据截止 {as_of}。")
         if local:
             required.append("本币计价")
-    if data.valuations:
-        lines.append(f"估值数据来源：{SOURCE_NAME}（乐咕乐股指数估值），日期 {max(v.date for v in data.valuations)}。")
+    estimates = [v for v in data.valuations if v.metric != ValuationMetric.PRICE]
+    if estimates:
+        lines.append(f"估值数据来源：{SOURCE_NAME}（乐咕乐股指数估值），日期 {max(v.date for v in estimates)}。")
     cached = [s for s in data.sources if s.source == "cache"]
     if cached:
         cutoff = min(s.as_of for s in cached)
