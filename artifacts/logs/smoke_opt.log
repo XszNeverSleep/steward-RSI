@@ -1,0 +1,21 @@
+task t-057bca3f
+{"state": "running", "stage": "patch", "model_calls": 0, "error": null, "candidate_id": "c-fe437e3c", "candidate_version": null}
+{"state": "running", "stage": "patch", "model_calls": 0, "error": null, "candidate_id": "c-fe437e3c", "candidate_version": null}
+{"state": "running", "stage": "patch", "model_calls": 0, "error": null, "candidate_id": "c-fe437e3c", "candidate_version": null}
+{"state": "running", "stage": "patch", "model_calls": 0, "error": null, "candidate_id": "c-fe437e3c", "candidate_version": null}
+{"state": "running", "stage": "patch", "model_calls": 1, "error": null, "candidate_id": "c-fe437e3c", "candidate_version": null}
+{"state": "running", "stage": "patch", "model_calls": 1, "error": null, "candidate_id": "c-fe437e3c", "candidate_version": null}
+{"state": "running", "stage": "patch", "model_calls": 1, "error": null, "candidate_id": "c-fe437e3c", "candidate_version": null}
+{"state": "running", "stage": "patch", "model_calls": 1, "error": null, "candidate_id": "c-fe437e3c", "candidate_version": null}
+{"state": "running", "stage": "patch", "model_calls": 1, "error": null, "candidate_id": "c-fe437e3c", "candidate_version": null}
+{"state": "running", "stage": "patch", "model_calls": 1, "error": null, "candidate_id": "c-fe437e3c", "candidate_version": null}
+{"state": "running", "stage": "patch", "model_calls": 2, "error": null, "candidate_id": "c-fe437e3c", "candidate_version": null}
+{"state": "running", "stage": "patch", "model_calls": 2, "error": null, "candidate_id": "c-fe437e3c", "candidate_version": null}
+{"state": "running", "stage": "patch", "model_calls": 2, "error": null, "candidate_id": "c-fe437e3c", "candidate_version": null}
+{"state": "running", "stage": "patch", "model_calls": 2, "error": null, "candidate_id": "c-fe437e3c", "candidate_version": null}
+{"state": "running", "stage": "patch", "model_calls": 2, "error": null, "candidate_id": "c-fe437e3c", "candidate_version": null}
+{"state": "running", "stage": "patch", "model_calls": 2, "error": null, "candidate_id": "c-fe437e3c", "candidate_version": null}
+{"state": "running", "stage": "patch", "model_calls": 2, "error": null, "candidate_id": "c-fe437e3c", "candidate_version": null}
+{"state": "running", "stage": "patch", "model_calls": 2, "error": null, "candidate_id": "c-fe437e3c", "candidate_version": null}
+{"state": "running", "stage": "patch", "model_calls": 2, "error": null, "candidate_id": "c-fe437e3c", "candidate_version": null}
+{"state": "no_candidate", "stage": "done", "model_calls": 3, "error": "未生成有效修改", "candidate_id": "c-fe437e3c", "candidate_version": null}

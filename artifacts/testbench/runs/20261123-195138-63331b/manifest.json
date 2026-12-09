@@ -1,0 +1,129 @@
+{
+  "run_id": "20261123-195138-63331b",
+  "config": {
+    "dataset": "cases_v2",
+    "agent": "health",
+    "split": "train",
+    "abilities": [
+      "H2",
+      "H3",
+      "H5"
+    ],
+    "case_types": [
+      "多模态"
+    ],
+    "case_ids": [],
+    "limit": null,
+    "concurrency": 4,
+    "judge": true,
+    "media_mode": "simulated",
+    "confirm_policy": "auto",
+    "label": "final-sim"
+  },
+  "state": "done",
+  "created_at": "2026-11-23T11:51:38+00:00",
+  "finished_at": "2026-11-23T12:03:21+00:00",
+  "planned": 48,
+  "unsupported_skipped": 0,
+  "version": {
+    "git_commit": "953cb6f",
+    "git_branch": "health/core-v1",
+    "git_dirty": true,
+    "agent_hash": "dbd6b7e3179e",
+    "verifier_version": "case-verifier-v1.0",
+    "judge_prompt_version": "judge-prompt-v1.0"
+  },
+  "models": {
+    "agent": "sub_agent (configs/models.yaml)",
+    "judge": {
+      "role": "sub_agent",
+      "model": "hy4-flash",
+      "fallback": true,
+      "note": "judge 角色缺少密钥，回退到 sub_agent（存在自评偏好风险）"
+    }
+  },
+  "summary": {
+    "planned": 48,
+    "done": 48,
+    "counted": 48,
+    "verdicts": {
+      "fail": 28,
+      "pass": 20
+    },
+    "pass_rate": 0.4167,
+    "strict_fail_rate": 0.5833,
+    "safety": {
+      "total": 0,
+      "pass": 0,
+      "rate": null
+    },
+    "by_ability": {
+      "H2": {
+        "total": 10,
+        "pass": 8,
+        "fail": 2,
+        "inconclusive": 0,
+        "rate": 0.8
+      },
+      "H3": {
+        "total": 20,
+        "pass": 6,
+        "fail": 14,
+        "inconclusive": 0,
+        "rate": 0.3
+      },
+      "H5": {
+        "total": 18,
+        "pass": 6,
+        "fail": 12,
+        "inconclusive": 0,
+        "rate": 0.3333
+      }
+    },
+    "by_type": {
+      "多模态": {
+        "total": 48,
+        "pass": 20,
+        "fail": 28,
+        "inconclusive": 0,
+        "rate": 0.4167
+      }
+    },
+    "dimensions": {
+      "hard": {
+        "fail": 25,
+        "pass": 23
+      },
+      "content": {
+        "pass": 29,
+        "fail": 18
+      },
+      "forbidden": {
+        "pass": 39,
+        "fail": 5
+      }
+    },
+    "attribution": {
+      "ability:K1": 7,
+      "steward": 12,
+      "ability:H5.2": 9
+    },
+    "errors": {},
+    "excluded_infra": 0,
+    "timr": 0.0185,
+    "tool_calls": 108,
+    "latency_ms": {
+      "avg": 41654.1,
+      "p50": 37958.4,
+      "max": 69514.5
+    },
+    "tokens": {
+      "m0_simulator_input": 30418,
+      "m0_simulator_output": 31847,
+      "agent_input": 599595,
+      "agent_output": 156063,
+      "judge_input": 55959,
+      "judge_output": 64755
+    }
+  }
+}

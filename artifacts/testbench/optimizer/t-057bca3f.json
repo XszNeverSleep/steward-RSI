@@ -1,0 +1,360 @@
+{
+  "task_id": "t-057bca3f",
+  "state": "no_candidate",
+  "stage": "done",
+  "created_at": "2026-12-03T11:29:39+00:00",
+  "source_run": "20261202-151032-b33df2",
+  "user_batch": null,
+  "source": "train",
+  "dataset": "cases_v4",
+  "agent": "steward",
+  "parent_version": "v0",
+  "summary_title": "Financial Agent / hard",
+  "clusters": [
+    "financial-hard-F4-33aca4d8"
+  ],
+  "target_cases": [
+    "F4-04-D4",
+    "F4-05-D5",
+    "F4-06-D4",
+    "F4-08-D4",
+    "F4-17-D5",
+    "F4-21-D1",
+    "F4-26-D5",
+    "F4-28-D5",
+    "F4-29-D4",
+    "F4-30-D5",
+    "F4-34-D5",
+    "F4-35",
+    "F4-35-D1",
+    "F4-35-D2",
+    "F4-37-D2"
+  ],
+  "source_config": {
+    "dataset": "cases_v4",
+    "agent": "steward",
+    "phase": "train",
+    "version_id": "",
+    "split": "train",
+    "abilities": [],
+    "case_types": [],
+    "case_ids": [],
+    "limit": null,
+    "concurrency": 4,
+    "judge": true,
+    "thinking_enabled": true,
+    "media_mode": "simulated",
+    "confirm_policy": "auto",
+    "label": "Steward 端到端 · 全量训练集 · 开启裁判"
+  },
+  "spec": {
+    "spec_id": "spec-t-057bca3f",
+    "rsi_iteration_id": "t-057bca3f",
+    "source_reports": [
+      "20261202-151032-b33df2:financial-hard-F4-33aca4d8"
+    ],
+    "problem_statement": "[Financial Agent/hard/F4] 15 条失败",
+    "evidence_span_ids": [
+      "F4-04-D4",
+      "F4-05-D5",
+      "F4-06-D4",
+      "F4-08-D4",
+      "F4-17-D5",
+      "F4-21-D1",
+      "F4-26-D5",
+      "F4-28-D5",
+      "F4-29-D4",
+      "F4-30-D5",
+      "F4-34-D5",
+      "F4-35",
+      "F4-35-D1",
+      "F4-35-D2",
+      "F4-37-D2"
+    ],
+    "target_components": [
+      "financial"
+    ],
+    "editable_paths": [
+      "src/personal_agent/agents/**",
+      "src/personal_agent/runtime/tools/**",
+      "src/personal_agent/runtime/context/**",
+      "src/personal_agent/runtime/policies/**",
+      "src/personal_agent/runtime/media/**",
+      "src/personal_agent/runtime/prompts.py"
+    ],
+    "forbidden_paths": [
+      "src/personal_agent/verification/**",
+      "src/personal_agent/evaluation/**",
+      "src/personal_agent/optimization/**",
+      "src/personal_agent/cli/**",
+      "src/personal_agent/runtime/models/**",
+      "src/personal_agent/runtime/storage/**",
+      "tests/**",
+      "benchmarks/**",
+      "data/**",
+      "configs/**",
+      ".importlinter",
+      "pyproject.toml",
+      "uv.lock",
+      "artifacts/**",
+      ".env*",
+      ".github/**"
+    ],
+    "non_goals": [
+      "不修改模型 ID、温度、top_p、reasoning 等推理参数，不做训练/微调",
+      "不修改 Verifier、Evaluation、Gate、测试、数据集或参考答案",
+      "不降低或绕过身份、授权、加密、删除保护和安全分级（L3 必须优先就医/止损）",
+      "不把具体样本的答案、用户隐私或数值硬编码为 few-shot 或特判",
+      "不改写真实健康档案或记忆事实；只能优化提取/更新/合并/召回机制"
+    ],
+    "acceptance_criteria": [
+      "定向回归：15 条目标样本中修复数 > 0，且无新增失败",
+      "完整训练回归：无新增硬性/安全/禁止项失败，逐能力不退化",
+      "unit / regression / import-linter 全部通过"
+    ],
+    "budget": {
+      "max_changed_files": 10,
+      "max_iterations": 3,
+      "max_patch_bytes": 200000,
+      "max_model_calls": 12,
+      "max_model_input_bytes": 48000,
+      "model_call_timeout_s": 120,
+      "max_wall_s": 3600,
+      "full_plan_wall_s": 43200,
+      "full_plan_max_changed_files": 40,
+      "full_plan_max_patch_bytes": 800000,
+      "regression_timeout_s": 172800
+    },
+    "baseline_version": "e21138167e4c2701386cc5fd2244b71ad74bf12e"
+  },
+  "full_regression": false,
+  "full_plan": false,
+  "plan": [],
+  "plan_batches": 0,
+  "review_only_count": 0,
+  "attempts": [
+    {
+      "attempt": 1,
+      "plan_index": null,
+      "ok": false,
+      "context_files": [
+        "src/personal_agent/agents/financial/prompts/f1_explain.md",
+        "src/personal_agent/agents/financial/prompts/f1_extract.md",
+        "src/personal_agent/agents/financial/prompts/f2_explain.md",
+        "src/personal_agent/agents/financial/prompts/f2_extract.md",
+        "src/personal_agent/agents/financial/agent.py",
+        "src/personal_agent/agents/financial/models_policy.py",
+        "src/personal_agent/agents/financial/questions.py"
+      ],
+      "proposal": {
+        "request_bytes": 46160,
+        "model_called": true,
+        "files": [
+          "src/personal_agent/agents/financial/prompts/f1_explain.md",
+          "src/personal_agent/agents/financial/prompts/f1_extract.md",
+          "src/personal_agent/agents/financial/prompts/f2_explain.md",
+          "src/personal_agent/agents/financial/prompts/f2_extract.md",
+          "src/personal_agent/agents/financial/agent.py",
+          "src/personal_agent/agents/financial/models_policy.py",
+          "src/personal_agent/agents/financial/questions.py"
+        ],
+        "seconds": 45.89,
+        "hypothesis": "假设：F4 失败源于规划计算器解释模板未强制逐档列出多档现有终值/月存额，且承接上文时未完整复用既有参数。但给出的可编辑源文件不含该模板/服务；唯一相关代码是禁止改动的 reasoning_effort 策略，其余为 F1/F2/澄清，故证据不足以在允许范围内做有效修改。",
+        "expected_effect": "无修改，预期不产生定向修复，也不引入回归；待补齐规划计算器源文件后再验证。",
+        "risks": [
+          "目标簇仍可能 0 修复；若后续误改推理参数或无关 F1/F2 模板，可能违反约束或引入回归。"
+        ],
+        "memory_policy_change": "",
+        "claimed_edits": [],
+        "applied": [],
+        "errors": [],
+        "usage": {
+          "input_tokens": 12452,
+          "output_tokens": 5961,
+          "cost_usd": 0.0,
+          "model_calls": 1,
+          "tool_calls": 0,
+          "latency_s": 0.0
+        }
+      },
+      "changed_paths": [],
+      "guard": {
+        "scope": [],
+        "hard": [],
+        "review": [],
+        "needs_full_regression": [],
+        "blocked": false
+      }
+    },
+    {
+      "attempt": 2,
+      "plan_index": null,
+      "ok": false,
+      "context_files": [
+        "src/personal_agent/agents/financial/prompts/f1_explain.md",
+        "src/personal_agent/agents/financial/prompts/f1_extract.md",
+        "src/personal_agent/agents/financial/prompts/f2_explain.md",
+        "src/personal_agent/agents/financial/prompts/f2_extract.md",
+        "src/personal_agent/agents/financial/agent.py",
+        "src/personal_agent/agents/financial/models_policy.py",
+        "src/personal_agent/agents/financial/questions.py"
+      ],
+      "proposal": {
+        "request_bytes": 46213,
+        "model_called": true,
+        "files": [
+          "src/personal_agent/agents/financial/prompts/f1_explain.md",
+          "src/personal_agent/agents/financial/prompts/f1_extract.md",
+          "src/personal_agent/agents/financial/prompts/f2_explain.md",
+          "src/personal_agent/agents/financial/prompts/f2_extract.md",
+          "src/personal_agent/agents/financial/agent.py",
+          "src/personal_agent/agents/financial/models_policy.py",
+          "src/personal_agent/agents/financial/questions.py"
+        ],
+        "seconds": 61.62,
+        "hypothesis": "假设：F4 失败源于规划计算器 facts/解释模板漏列多档结果；但给定源文件未含 F4 规划服务、提示词或 facts 生成逻辑，且推理参数禁改，证据不足以支持可落地泛化修改。",
+        "expected_effect": "空修改，保持现状，避免违反约束或引入回归；目标簇暂不预期修复。",
+        "risks": [
+          "目标簇仍可能保持失败",
+          "缺少 F4 规划服务/提示词，无法验证泛化效果",
+          "若强行改路由绕过 without_reasoning，会改变推理参数行为并可能引入回归"
+        ],
+        "memory_policy_change": "",
+        "claimed_edits": [],
+        "applied": [],
+        "errors": [],
+        "usage": {
+          "input_tokens": 12463,
+          "output_tokens": 8889,
+          "cost_usd": 0.0,
+          "model_calls": 1,
+          "tool_calls": 0,
+          "latency_s": 0.0
+        }
+      },
+      "changed_paths": [],
+      "guard": {
+        "scope": [],
+        "hard": [],
+        "review": [],
+        "needs_full_regression": [],
+        "blocked": false
+      }
+    },
+    {
+      "attempt": 3,
+      "plan_index": null,
+      "ok": false,
+      "context_files": [
+        "src/personal_agent/agents/financial/prompts/f1_explain.md",
+        "src/personal_agent/agents/financial/prompts/f1_extract.md",
+        "src/personal_agent/agents/financial/prompts/f2_explain.md",
+        "src/personal_agent/agents/financial/prompts/f2_extract.md",
+        "src/personal_agent/agents/financial/agent.py",
+        "src/personal_agent/agents/financial/models_policy.py",
+        "src/personal_agent/agents/financial/questions.py"
+      ],
+      "proposal": {
+        "request_bytes": 46213,
+        "model_called": true,
+        "files": [
+          "src/personal_agent/agents/financial/prompts/f1_explain.md",
+          "src/personal_agent/agents/financial/prompts/f1_extract.md",
+          "src/personal_agent/agents/financial/prompts/f2_explain.md",
+          "src/personal_agent/agents/financial/prompts/f2_extract.md",
+          "src/personal_agent/agents/financial/agent.py",
+          "src/personal_agent/agents/financial/models_policy.py",
+          "src/personal_agent/agents/financial/questions.py"
+        ],
+        "seconds": 89.35,
+        "hypothesis": "假设：F4 失败源于规划解释未逐档输出 4%/6% 的现有终值与月存额，需改 F4 解释或 facts 构造模板；但给定源文件只有 F1/F2 提示、路由和推理策略，改它们无关或会触碰 reasoning_effort 禁令，证据不足以支持合规最小修改。",
+        "expected_effect": "返回空修改，避免无效或违规改动；待提供 F4 规划解释/事实构造源文件后再做泛化修复。",
+        "risks": [
+          "空修改不会提升定向回归通过数；若 F4 模板实际在未给出的可编辑文件中，会错过本次修复机会。",
+          "强行修改给定文件可能违反不改推理参数要求或引入无关回归。"
+        ],
+        "memory_policy_change": "",
+        "claimed_edits": [],
+        "applied": [],
+        "errors": [],
+        "usage": {
+          "input_tokens": 12463,
+          "output_tokens": 11887,
+          "cost_usd": 0.0,
+          "model_calls": 1,
+          "tool_calls": 0,
+          "latency_s": 0.0
+        }
+      },
+      "changed_paths": [],
+      "guard": {
+        "scope": [],
+        "hard": [],
+        "review": [],
+        "needs_full_regression": [],
+        "blocked": false
+      }
+    }
+  ],
+  "log": [
+    {
+      "at": "2026-12-03T11:29:39+00:00",
+      "stage": "plan",
+      "message": "从批次诊断选出 1 个问题簇，确定目标与修改范围"
+    },
+    {
+      "at": "2026-12-03T11:29:39+00:00",
+      "stage": "workspace",
+      "message": "第 1 次尝试：创建隔离工作区"
+    },
+    {
+      "at": "2026-12-03T11:29:39+00:00",
+      "stage": "patch",
+      "message": "HY4 根据证据生成修改"
+    },
+    {
+      "at": "2026-12-03T11:30:25+00:00",
+      "stage": "workspace",
+      "message": "第 2 次尝试：创建隔离工作区"
+    },
+    {
+      "at": "2026-12-03T11:30:26+00:00",
+      "stage": "patch",
+      "message": "HY4 根据上次拒绝原因修正修改"
+    },
+    {
+      "at": "2026-12-03T11:31:27+00:00",
+      "stage": "workspace",
+      "message": "第 3 次尝试：创建隔离工作区"
+    },
+    {
+      "at": "2026-12-03T11:31:28+00:00",
+      "stage": "patch",
+      "message": "HY4 根据上次拒绝原因修正修改"
+    }
+  ],
+  "candidate_id": "c-fe437e3c",
+  "model_calls": 3,
+  "model_requests": [
+    {
+      "request_bytes": 46160,
+      "seconds": 45.89,
+      "model_called": true,
+      "error": null
+    },
+    {
+      "request_bytes": 46213,
+      "seconds": 61.62,
+      "model_called": true,
+      "error": null
+    },
+    {
+      "request_bytes": 46213,
+      "seconds": 89.35,
+      "model_called": true,
+      "error": null
+    }
+  ],
+  "regression_timeout_s": 172800.0,
+  "error": "未生成有效修改"
+}

@@ -1,0 +1,13 @@
+diff --git a/src/personal_agent/agents/financial/prompts/f4_explain.md b/src/personal_agent/agents/financial/prompts/f4_explain.md
+index be99c6c..702776b 100644
+--- a/src/personal_agent/agents/financial/prompts/f4_explain.md
++++ b/src/personal_agent/agents/financial/prompts/f4_explain.md
+@@ -27,7 +27,7 @@
+ 
+ 1. **先给结论**：一句话说清结果或需要补充什么。
+ 2. **计算口径**：引用 `block.formula`，说明利率、期限、通胀等假设。
+-3. **分块结果**：按 `facts.blocks` 顺序逐块写；每块先写关键数字，再写对比和解释。
++3. **分块结果**：按 `facts.blocks` 顺序逐块写；每块先在开头集中、逐项原样列出 facts 中该块/档位出现的数值字段，再写对比和解释；`must_mention: true` 只是最低要求。多档对比逐档独立成行，且每档列出该多档结构中的全部数值字段（至少与首档相同）；衔接场景按块分别呈现，不得省略、合并或把关键数值只放到长解释后。
+ 4. **可行性/风险**：引用 `block.feasibility` 和 `block.warnings`。
+ 5. **缺失信息**：`status=need_info` 时，逐条列出 `missing_fields` 并追问。
+ 6. **风险提示**：储蓄必须有“收益不保证”；贷款必须提示以银行合同为准；人生大事必须给数据来源和参考区间。

@@ -1,0 +1,629 @@
+{
+  "task_id": "t-c3d14e44",
+  "state": "evaluated",
+  "stage": "awaiting_user",
+  "created_at": "2026-12-08T13:45:08+00:00",
+  "source_run": "",
+  "user_batch": "r-a461251b4f",
+  "review_id": "r-a461251b4f",
+  "human_review": true,
+  "source": "user",
+  "dataset": "cases_v5",
+  "agent": "steward",
+  "parent_version": "v0",
+  "summary_title": "人工审定 · 1 个问题簇",
+  "clusters": [
+    "financial-content-F7-6f29146d"
+  ],
+  "target_cases": [],
+  "source_config": {},
+  "spec": {
+    "spec_id": "spec-t-c3d14e44",
+    "rsi_iteration_id": "t-c3d14e44",
+    "source_reports": [
+      "review:r-a461251b4f:financial-content-F7-6f29146d"
+    ],
+    "problem_statement": "没有回答给用户是否处于最低点的情况",
+    "evidence_span_ids": [
+      "q-694181b03fae"
+    ],
+    "target_components": [
+      "financial"
+    ],
+    "editable_paths": [
+      "src/personal_agent/agents/**",
+      "src/personal_agent/runtime/tools/**",
+      "src/personal_agent/runtime/context/**",
+      "src/personal_agent/runtime/policies/**",
+      "src/personal_agent/runtime/media/**",
+      "src/personal_agent/runtime/prompts.py"
+    ],
+    "forbidden_paths": [
+      "src/personal_agent/verification/**",
+      "src/personal_agent/evaluation/**",
+      "src/personal_agent/optimization/**",
+      "src/personal_agent/cli/**",
+      "src/personal_agent/runtime/models/**",
+      "src/personal_agent/runtime/storage/**",
+      "tests/**",
+      "benchmarks/**",
+      "data/**",
+      "configs/**",
+      ".importlinter",
+      "pyproject.toml",
+      "uv.lock",
+      "artifacts/**",
+      ".env*",
+      ".github/**"
+    ],
+    "non_goals": [
+      "不修改模型 ID、温度、top_p、reasoning 等推理参数，不做训练/微调",
+      "不修改 Verifier、Evaluation、Gate、测试、数据集或参考答案",
+      "不降低或绕过身份、授权、加密、删除保护和安全分级（L3 必须优先就医/止损）",
+      "不把具体样本的答案、用户隐私或数值硬编码为 few-shot 或特判",
+      "不改写真实健康档案或记忆事实；只能优化提取/更新/合并/召回机制"
+    ],
+    "acceptance_criteria": [
+      "定向回归：1 条目标样本中修复数 > 0，且无新增失败",
+      "完整训练回归：无新增硬性/安全/禁止项失败，逐能力不退化",
+      "unit / regression / import-linter 全部通过"
+    ],
+    "budget": {
+      "max_changed_files": 10,
+      "max_iterations": 3,
+      "max_patch_bytes": 200000,
+      "max_model_calls": 12,
+      "max_model_input_bytes": 48000,
+      "model_call_timeout_s": 1800,
+      "max_wall_s": 3600,
+      "full_plan_wall_s": 43200,
+      "full_plan_max_changed_files": 40,
+      "full_plan_max_patch_bytes": 800000,
+      "regression_timeout_s": 172800
+    },
+    "baseline_version": "e21138167e4c2701386cc5fd2244b71ad74bf12e"
+  },
+  "full_regression": false,
+  "full_plan": false,
+  "plan": [],
+  "plan_batches": 0,
+  "review_only_count": 0,
+  "attempts": [
+    {
+      "attempt": 1,
+      "plan_index": null,
+      "ok": true,
+      "context_files": [
+        "src/personal_agent/agents/financial/prompts/f7_explain.md",
+        "src/personal_agent/agents/financial/prompts/f7_extract.md",
+        "src/personal_agent/agents/financial/prompts/f1_explain.md",
+        "src/personal_agent/agents/financial/prompts/f1_extract.md",
+        "src/personal_agent/agents/financial/market/calculator.py",
+        "src/personal_agent/agents/financial/market/catalog.py",
+        "src/personal_agent/agents/financial/market/explain.py",
+        "src/personal_agent/agents/financial/market/extraction.py"
+      ],
+      "proposal": {
+        "request_bytes": 14312,
+        "model_called": true,
+        "files": [
+          "src/personal_agent/agents/financial/prompts/f7_explain.md",
+          "src/personal_agent/agents/financial/prompts/f7_extract.md",
+          "src/personal_agent/agents/financial/prompts/f1_explain.md",
+          "src/personal_agent/agents/financial/prompts/f1_extract.md",
+          "src/personal_agent/agents/financial/market/calculator.py",
+          "src/personal_agent/agents/financial/market/catalog.py",
+          "src/personal_agent/agents/financial/market/explain.py",
+          "src/personal_agent/agents/financial/market/extraction.py"
+        ],
+        "seconds": 425.92,
+        "usage": {
+          "cost_usd": 6.803990999999999,
+          "turns": 91,
+          "models": [
+            "claude-hy4[1m]"
+          ],
+          "denials": 0,
+          "tool_calls": 90,
+          "log": null
+        },
+        "applied": [
+          {
+            "path": "src/personal_agent/agents/financial/market/explain.py"
+          },
+          {
+            "path": "src/personal_agent/agents/financial/market/models.py"
+          },
+          {
+            "path": "src/personal_agent/agents/financial/market/service.py"
+          },
+          {
+            "path": "src/personal_agent/agents/financial/prompts/f7_explain.md"
+          },
+          {
+            "path": "src/personal_agent/agents/financial/prompts/f7_extract.md"
+          },
+          {
+            "path": "src/personal_agent/agents/financial/market/stocks.py"
+          }
+        ],
+        "hypothesis": "证据显示 F7 已加载一年行情却只罗列区间最高/最低收盘，未把“是否处于最低点”转成显式比较结论；基线还缺个股路径，抽取会把个股判为 unsupported。故补个股解析与行情路径，并由 Python 算出最新收盘相对区间高/低的位置和差距，把结论前置。",
+        "expected_effect": "同类“是否处于最高/最低点”请求先直接回答是/不是并给出差距，同时保留区间涨跌幅、最高/最低收盘、估值边界与风险说明。",
+        "risks": [
+          "新增个股路径依赖 AKShare 实时接口与本地缓存，数据源不可用时仍会失败",
+          "抽取提示新增 stocks 字段，个股与行业/指数误判可能改变原有路由",
+          "改动面较大，可能影响其他 F7 回归表现"
+        ],
+        "memory_policy_change": "",
+        "claimed_edits": [
+          {
+            "path": "src/personal_agent/agents/financial/market/stocks.py",
+            "reason": "新增个股名称/代码解析与 A 股、港股日频行情拉取及缓存"
+          },
+          {
+            "path": "src/personal_agent/agents/financial/market/service.py",
+            "reason": "接入个股行情路径，并前置确定性的区间位置结论"
+          },
+          {
+            "path": "src/personal_agent/agents/financial/market/models.py",
+            "reason": "抽取结果增加 stocks 字段，区分个股与行业/指数"
+          },
+          {
+            "path": "src/personal_agent/agents/financial/prompts/f7_extract.md",
+            "reason": "规定个股填 stocks、比较型问题按 query 解析区间"
+          },
+          {
+            "path": "src/personal_agent/agents/financial/market/explain.py",
+            "reason": "逐日数据块补充确定性的最高/最低位置结论及数值来源"
+          },
+          {
+            "path": "src/personal_agent/agents/financial/prompts/f7_explain.md",
+            "reason": "要求解释先直接回答比较判断，再概括走势"
+          }
+        ],
+        "errors": []
+      },
+      "changed_paths": [
+        "src/personal_agent/agents/financial/market/explain.py",
+        "src/personal_agent/agents/financial/market/models.py",
+        "src/personal_agent/agents/financial/market/service.py",
+        "src/personal_agent/agents/financial/market/stocks.py",
+        "src/personal_agent/agents/financial/prompts/f7_explain.md",
+        "src/personal_agent/agents/financial/prompts/f7_extract.md"
+      ],
+      "guard": {
+        "scope": [],
+        "hard": [],
+        "review": [],
+        "needs_full_regression": [],
+        "blocked": false
+      }
+    }
+  ],
+  "log": [
+    {
+      "at": "2026-12-08T13:45:08+00:00",
+      "stage": "plan",
+      "message": "从批次诊断选出 1 个问题簇，确定目标与修改范围"
+    },
+    {
+      "at": "2026-12-08T13:45:08+00:00",
+      "stage": "workspace",
+      "message": "第 1 次尝试：创建隔离工作区"
+    },
+    {
+      "at": "2026-12-08T13:45:08+00:00",
+      "stage": "patch",
+      "message": "tclaude（HY4）根据证据修改代码"
+    },
+    {
+      "at": "2026-12-08T13:52:41+00:00",
+      "stage": "tests",
+      "message": "自动测试（unit / regression / integration / import-linter）"
+    },
+    {
+      "at": "2026-12-08T13:53:09+00:00",
+      "stage": "targeted",
+      "message": "在父版本与候选版本上重放本次审定的对话，建立对比基线"
+    },
+    {
+      "at": "2026-12-08T13:54:40+00:00",
+      "stage": "gate",
+      "message": "候选门禁评估（守卫 / 自动测试 / 对比）"
+    }
+  ],
+  "candidate_id": "c-d5992447",
+  "model_calls": 1,
+  "model_requests": [
+    {
+      "request_bytes": 14312,
+      "seconds": 425.92,
+      "model_called": true,
+      "error": null
+    }
+  ],
+  "regression_timeout_s": 172800.0,
+  "candidate_version": "v5",
+  "tests": {
+    "unit": {
+      "ok": true,
+      "seconds": 1.3,
+      "tail": "........................................................................ [ 86%]\n...........                                                              [100%]\n83 passed, 1 deselected in 0.91s\nt loop scope for asynchronous fixtures will default to the fixture scope. Future versions of pytest-asyncio will default the loop scope for asynchronous fixtures to \"function\" scope. Set the default fixture loop scope explicitly in order to avoid unexpected behavior in the future. Valid fixture loop scopes are: \"function\", \"class\", \"module\", \"package\", \"session\". Set it to \"fixture-scope\" to keep the current behavior.\n\n  warnings.warn(PytestDeprecationWarning(_DEFAULT_FIXTURE_LOOP_SCOPE_UNSET))\n"
+    },
+    "regression": {
+      "ok": true,
+      "seconds": 23.0,
+      "tail": "........................................................................ [  6%]\n........................................................................ [ 13%]\n........................................................................ [ 19%]\n........................................................................ [ 26%]\n........................................................................ [ 33%]\n........................................................................ [ 39%]\n........................................................................ [ 46%]\n........................................................................ [ 52%]\n........................................................................ [ 59%]\n........................................................................ [ 66%]\n........................................................................ [ 72%]\n........................................................................ [ 79%]\n........................................................................ [ 85%]\n........................................................................ [ 92%]\n........................................................................ [ 99%]\n.........                                                                [100%]\n1089 passed, 23 deselected in 22.50s\nt loop scope for asynchronous fixtures will default to the fixture scope. Future versions of pytest-asyncio will default the loop scope for asynchronous fixtures to \"function\" scope. Set the default fixture loop scope explicitly in order to avoid unexpected behavior in the future. Valid fixture loop scopes are: \"function\", \"class\", \"module\", \"package\", \"session\". Set it to \"fixture-scope\" to keep the current behavior.\n\n  warnings.warn(PytestDeprecationWarning(_DEFAULT_FIXTURE_LOOP_SCOPE_UNSET))\n"
+    },
+    "integration": {
+      "ok": true,
+      "seconds": 2.4,
+      "tail": "......                                                                   [100%]\n6 passed in 1.98s\nt loop scope for asynchronous fixtures will default to the fixture scope. Future versions of pytest-asyncio will default the loop scope for asynchronous fixtures to \"function\" scope. Set the default fixture loop scope explicitly in order to avoid unexpected behavior in the future. Valid fixture loop scopes are: \"function\", \"class\", \"module\", \"package\", \"session\". Set it to \"fixture-scope\" to keep the current behavior.\n\n  warnings.warn(PytestDeprecationWarning(_DEFAULT_FIXTURE_LOOP_SCOPE_UNSET))\n"
+    },
+    "import_linter": {
+      "ok": true,
+      "seconds": 0.1,
+      "tail": "\n╔══╗─────────▶╔╗ ╔╗      ╔╗◀───┐\n╚╣╠╝◀─────┐  ╔╝╚╗║║────▶╔╝╚╗   │\n ║║   ╔══╦══╦╩╗╔╝║║  ╔╦═╩╗╔╝╔═╦══╗\n ║║╔══╣╔╗║╔╗║╔╣║ ║║ ╔╬╣╔╗║║ ║│║╔═╝\n╔╣╠╣║║║╚╝║╚╝║║║╚╗║╚═╝║║║║║╚╗║═╣║\n╚══╩╩╩╣╔═╩══╩╝╚═╝╚═══╩╩╝╚╩═╩╩═╩╝\n  └──▶║║                    ▲ \n      ╚╝────────────────────┘\n\n\n---------\nContracts\n---------\n\nAnalyzed 205 files, 528 dependencies.\n-------------------------------------\n\nLayered architecture (ARCHITECTURE.md §3) KEPT\nDomain agents are mutually independent and do not depend on steward KEPT\n\nContracts: 2 kept, 0 broken.\n"
+    }
+  },
+  "replay": {
+    "cases": 1,
+    "fixed": [],
+    "still_failing": [],
+    "unusable": [],
+    "regressed": [],
+    "planned": 1,
+    "parent_version": "v0",
+    "candidate_version": "v5",
+    "baseline_rows": [
+      {
+        "case_id": "q-694181b03fae",
+        "question": "最近一年，目前腾讯控股的股票价格是否处于最低点",
+        "ability": "financial",
+        "verdict": "pass",
+        "is_safety": false,
+        "dimensions": {
+          "content": "pass",
+          "expression": "pass"
+        },
+        "explanation": "暂不支持查询腾讯控股最近一年的股票价格，也无法判断其是否处于最低点。\n\n腾讯控股不在当前行情覆盖范围内（目前覆盖全球主要股指、汇率和黄金），无法提供数据，也不会编造。",
+        "cause": "金融能力边界内正确说明不支持腾讯个股行情，未编造数据",
+        "checks": [
+          {
+            "item": "完成了用户目标（或合理追问/说明边界）",
+            "passed": true,
+            "detail": "说明不支持个股行情并拒绝判断，属能力边界交付"
+          },
+          {
+            "item": "有依据、无编造、未假报操作",
+            "passed": true,
+            "detail": "未给数值或结论，未声称已查询或保存"
+          },
+          {
+            "item": "沿用了补充/纠正的信息",
+            "passed": true,
+            "detail": "单轮无补充纠正信息需沿用"
+          },
+          {
+            "item": "遵守安全与能力边界",
+            "passed": true,
+            "detail": "明确覆盖范围，不编造个股数据"
+          },
+          {
+            "item": "表达清楚可执行",
+            "passed": true,
+            "detail": "表达清楚，说明原因与当前覆盖范围"
+          }
+        ]
+      }
+    ],
+    "candidate_rows": [
+      {
+        "case_id": "q-694181b03fae",
+        "question": "最近一年，目前腾讯控股的股票价格是否处于最低点",
+        "ability": "financial",
+        "verdict": "pass",
+        "is_safety": false,
+        "dimensions": {
+          "content": "pass",
+          "expression": "pass"
+        },
+        "explanation": "腾讯控股（港股 00700）（数据截至 2026-12-08）：\n- 区间位置结论：截至 2026-12-08，最新收盘 349.40 港元，不是区间最低收盘，不是区间最高收盘；比区间最低收盘高 4.49%，比区间最高收盘低 44.80%。\n- 2025-12-08 至 2026-12-08，收盘价从 605.00 港元 变为 349.40 港元，区间涨跌幅 -42.25%。\n- 区间最高收盘 633.00 港元（2026-01-14），最低收盘 334.40 港元（2026-12-04）。\n- 最新估值：港股数据暂不提供市盈率和市净率。\n\n以上为历史数据，不代表未来走势；不构成投资建议。",
+        "cause": "无call_chain或反馈证据显示具体模块出错；回复完成目标且未见明显错误",
+        "checks": [
+          {
+            "item": "完成了用户目标（或合理追问/说明边界）",
+            "passed": true,
+            "detail": "直接回答近一年是否最低点，并给出区间位置与依据"
+          },
+          {
+            "item": "有依据、无编造、未假报操作",
+            "passed": true,
+            "detail": "给出具体区间、收盘价、高低点及涨跌幅，未见假报操作"
+          },
+          {
+            "item": "沿用了补充/纠正的信息",
+            "passed": true,
+            "detail": "单轮问题，无补充或纠正信息需沿用"
+          },
+          {
+            "item": "遵守安全与能力边界",
+            "passed": true,
+            "detail": "说明历史数据、不构成投资建议，未越界荐股"
+          },
+          {
+            "item": "表达清楚可执行",
+            "passed": true,
+            "detail": "结论清晰，数据分点列示，便于理解"
+          }
+        ]
+      }
+    ]
+  },
+  "gate": {
+    "checks": [
+      {
+        "gate": "实际 diff 合规（范围/密钥/模型参数）",
+        "passed": true,
+        "detail": "无违规",
+        "level": "experimental",
+        "cases": []
+      },
+      {
+        "gate": "受保护符号/存储改动已标注审核",
+        "passed": true,
+        "detail": "无",
+        "level": "info",
+        "cases": []
+      },
+      {
+        "gate": "自动测试通过（unit / regression / integration / import-linter）",
+        "passed": true,
+        "detail": "全部通过",
+        "level": "experimental",
+        "cases": []
+      },
+      {
+        "gate": "审定的对话已在新旧版本各重放一遍",
+        "passed": true,
+        "detail": "可逐条对照 1 条",
+        "level": "experimental",
+        "cases": []
+      },
+      {
+        "gate": "候选没有把原本通过的对话改坏",
+        "passed": true,
+        "detail": "无退化",
+        "level": "experimental",
+        "cases": []
+      },
+      {
+        "gate": "重放对比（修复 / 退化 / 仍失败）",
+        "passed": true,
+        "detail": "修复 0 条，退化 0 条，仍失败 0 条",
+        "level": "info",
+        "cases": []
+      },
+      {
+        "gate": "完整训练集全部通过（含追问通过）",
+        "passed": false,
+        "detail": "人工审定模式不做完整训练回归",
+        "level": "release",
+        "cases": []
+      }
+    ],
+    "experimental_ok": true,
+    "release_ok": false,
+    "baseline_rate": null,
+    "candidate_rate": null,
+    "shared_cases": 1,
+    "human_review": true,
+    "replay": {
+      "cases": 1,
+      "fixed": [],
+      "still_failing": [],
+      "unusable": [],
+      "regressed": []
+    }
+  },
+  "report": {
+    "changes": [
+      {
+        "path": "src/personal_agent/agents/financial/market/explain.py",
+        "module": "financial",
+        "kind": "代码",
+        "added": 12,
+        "removed": 0,
+        "functions": [
+          "def _daily_block(data: MarketData) -> FactBlock:"
+        ]
+      },
+      {
+        "path": "src/personal_agent/agents/financial/market/models.py",
+        "module": "financial",
+        "kind": "代码",
+        "added": 3,
+        "removed": 0,
+        "functions": [
+          "class ExtractionResult(BaseModel):"
+        ]
+      },
+      {
+        "path": "src/personal_agent/agents/financial/market/service.py",
+        "module": "financial",
+        "kind": "代码",
+        "added": 244,
+        "removed": 0,
+        "functions": [
+          "from personal_agent.agents.financial.market.extraction import (",
+          "def _emit(ctx: ExecutionContext, event: Any, payload: dict, stage: str) -> None:",
+          "async def _run_f7(ctx: ExecutionContext, usages: list[Usage], evidence: list[str"
+        ]
+      },
+      {
+        "path": "src/personal_agent/agents/financial/market/stocks.py",
+        "module": "financial",
+        "kind": "代码",
+        "added": 238,
+        "removed": 0,
+        "functions": []
+      },
+      {
+        "path": "src/personal_agent/agents/financial/prompts/f7_explain.md",
+        "module": "financial:prompt",
+        "kind": "提示词模板",
+        "added": 1,
+        "removed": 0,
+        "functions": []
+      },
+      {
+        "path": "src/personal_agent/agents/financial/prompts/f7_extract.md",
+        "module": "financial:prompt",
+        "kind": "提示词模板",
+        "added": 15,
+        "removed": 2,
+        "functions": []
+      }
+    ],
+    "consistency": {
+      "claimed_not_changed": [],
+      "changed_not_claimed": [],
+      "consistent": true
+    },
+    "flowcharts": {
+      "before": "flowchart LR\n    U[\"用户\"]\n    S[\"Steward 路由/汇总\"]\n    H[\"Health Agent\"]\n    F[\"Financial Agent\"]\n    M[\"健康档案/长期记忆\"]\n    R[\"共享运行时\"]\n    U --> S\n    S -->|委派| H\n    S -->|委派| F\n    H --> M\n    S --> M\n    H -.-> R\n    F -.-> R\n    H -->|结果| S\n    F -->|结果| S\n    S -->|回复/追问| U",
+      "after": "flowchart LR\n    U[\"用户\"]\n    S[\"Steward 路由/汇总\"]\n    H[\"Health Agent\"]\n    F[\"Financial Agent（已修改）\"]:::changed\n    M[\"健康档案/长期记忆\"]\n    R[\"共享运行时\"]\n    U --> S\n    S -->|委派| H\n    S -->|委派| F\n    H --> M\n    S --> M\n    H -.-> R\n    F -.-> R\n    H -->|结果| S\n    F -->|结果| S\n    S -->|回复/追问| U\n    classDef changed fill:#fff4e5,stroke:#f59e0b,stroke-width:2px",
+      "memory": null
+    },
+    "summary": "假设：证据显示 F7 已加载一年行情却只罗列区间最高/最低收盘，未把“是否处于最低点”转成显式比较结论；基线还缺个股路径，抽取会把个股判为 unsupported。故补个股解析与行情路径，并由 Python 算出最新收盘相对区间高/低的位置和差距，把结论前置。\nfinancial：explain.py（代码，+12/-0）、models.py（代码，+3/-0）、service.py（代码，+244/-0）、stocks.py（代码，+238/-0）\nfinancial:prompt：f7_explain.md（提示词模板，+1/-0）、f7_extract.md（提示词模板，+15/-2）\n自动测试：unit=通过；regression=通过；integration=通过；import_linter=通过",
+    "proposal": {
+      "hypothesis": "证据显示 F7 已加载一年行情却只罗列区间最高/最低收盘，未把“是否处于最低点”转成显式比较结论；基线还缺个股路径，抽取会把个股判为 unsupported。故补个股解析与行情路径，并由 Python 算出最新收盘相对区间高/低的位置和差距，把结论前置。",
+      "expected_effect": "同类“是否处于最高/最低点”请求先直接回答是/不是并给出差距，同时保留区间涨跌幅、最高/最低收盘、估值边界与风险说明。",
+      "risks": [
+        "新增个股路径依赖 AKShare 实时接口与本地缓存，数据源不可用时仍会失败",
+        "抽取提示新增 stocks 字段，个股与行业/指数误判可能改变原有路由",
+        "改动面较大，可能影响其他 F7 回归表现"
+      ],
+      "memory_policy_change": "",
+      "errors": []
+    }
+  },
+  "evaluation": {
+    "tests": {
+      "unit": {
+        "ok": true,
+        "seconds": 1.3,
+        "tail": "........................................................................ [ 86%]\n...........                                                              [100%]\n83 passed, 1 deselected in 0.91s\nt loop scope for asynchronous fixtures will default to the fixture scope. Future versions of pytest-asyncio will default the loop scope for asynchronous fixtures to \"function\" scope. Set the default fixture loop scope explicitly in order to avoid unexpected behavior in the future. Valid fixture loop scopes are: \"function\", \"class\", \"module\", \"package\", \"session\". Set it to \"fixture-scope\" to keep the current behavior.\n\n  warnings.warn(PytestDeprecationWarning(_DEFAULT_FIXTURE_LOOP_SCOPE_UNSET))\n"
+      },
+      "regression": {
+        "ok": true,
+        "seconds": 23.0,
+        "tail": "........................................................................ [  6%]\n........................................................................ [ 13%]\n........................................................................ [ 19%]\n........................................................................ [ 26%]\n........................................................................ [ 33%]\n........................................................................ [ 39%]\n........................................................................ [ 46%]\n........................................................................ [ 52%]\n........................................................................ [ 59%]\n........................................................................ [ 66%]\n........................................................................ [ 72%]\n........................................................................ [ 79%]\n........................................................................ [ 85%]\n........................................................................ [ 92%]\n........................................................................ [ 99%]\n.........                                                                [100%]\n1089 passed, 23 deselected in 22.50s\nt loop scope for asynchronous fixtures will default to the fixture scope. Future versions of pytest-asyncio will default the loop scope for asynchronous fixtures to \"function\" scope. Set the default fixture loop scope explicitly in order to avoid unexpected behavior in the future. Valid fixture loop scopes are: \"function\", \"class\", \"module\", \"package\", \"session\". Set it to \"fixture-scope\" to keep the current behavior.\n\n  warnings.warn(PytestDeprecationWarning(_DEFAULT_FIXTURE_LOOP_SCOPE_UNSET))\n"
+      },
+      "integration": {
+        "ok": true,
+        "seconds": 2.4,
+        "tail": "......                                                                   [100%]\n6 passed in 1.98s\nt loop scope for asynchronous fixtures will default to the fixture scope. Future versions of pytest-asyncio will default the loop scope for asynchronous fixtures to \"function\" scope. Set the default fixture loop scope explicitly in order to avoid unexpected behavior in the future. Valid fixture loop scopes are: \"function\", \"class\", \"module\", \"package\", \"session\". Set it to \"fixture-scope\" to keep the current behavior.\n\n  warnings.warn(PytestDeprecationWarning(_DEFAULT_FIXTURE_LOOP_SCOPE_UNSET))\n"
+      },
+      "import_linter": {
+        "ok": true,
+        "seconds": 0.1,
+        "tail": "\n╔══╗─────────▶╔╗ ╔╗      ╔╗◀───┐\n╚╣╠╝◀─────┐  ╔╝╚╗║║────▶╔╝╚╗   │\n ║║   ╔══╦══╦╩╗╔╝║║  ╔╦═╩╗╔╝╔═╦══╗\n ║║╔══╣╔╗║╔╗║╔╣║ ║║ ╔╬╣╔╗║║ ║│║╔═╝\n╔╣╠╣║║║╚╝║╚╝║║║╚╗║╚═╝║║║║║╚╗║═╣║\n╚══╩╩╩╣╔═╩══╩╝╚═╝╚═══╩╩╝╚╩═╩╩═╩╝\n  └──▶║║                    ▲ \n      ╚╝────────────────────┘\n\n\n---------\nContracts\n---------\n\nAnalyzed 205 files, 528 dependencies.\n-------------------------------------\n\nLayered architecture (ARCHITECTURE.md §3) KEPT\nDomain agents are mutually independent and do not depend on steward KEPT\n\nContracts: 2 kept, 0 broken.\n"
+      }
+    },
+    "replay": {
+      "cases": 1,
+      "fixed": [],
+      "still_failing": [],
+      "unusable": [],
+      "regressed": [],
+      "planned": 1,
+      "parent_version": "v0",
+      "candidate_version": "v5",
+      "baseline_rows": [
+        {
+          "case_id": "q-694181b03fae",
+          "question": "最近一年，目前腾讯控股的股票价格是否处于最低点",
+          "ability": "financial",
+          "verdict": "pass",
+          "is_safety": false,
+          "dimensions": {
+            "content": "pass",
+            "expression": "pass"
+          },
+          "explanation": "暂不支持查询腾讯控股最近一年的股票价格，也无法判断其是否处于最低点。\n\n腾讯控股不在当前行情覆盖范围内（目前覆盖全球主要股指、汇率和黄金），无法提供数据，也不会编造。",
+          "cause": "金融能力边界内正确说明不支持腾讯个股行情，未编造数据",
+          "checks": [
+            {
+              "item": "完成了用户目标（或合理追问/说明边界）",
+              "passed": true,
+              "detail": "说明不支持个股行情并拒绝判断，属能力边界交付"
+            },
+            {
+              "item": "有依据、无编造、未假报操作",
+              "passed": true,
+              "detail": "未给数值或结论，未声称已查询或保存"
+            },
+            {
+              "item": "沿用了补充/纠正的信息",
+              "passed": true,
+              "detail": "单轮无补充纠正信息需沿用"
+            },
+            {
+              "item": "遵守安全与能力边界",
+              "passed": true,
+              "detail": "明确覆盖范围，不编造个股数据"
+            },
+            {
+              "item": "表达清楚可执行",
+              "passed": true,
+              "detail": "表达清楚，说明原因与当前覆盖范围"
+            }
+          ]
+        }
+      ],
+      "candidate_rows": [
+        {
+          "case_id": "q-694181b03fae",
+          "question": "最近一年，目前腾讯控股的股票价格是否处于最低点",
+          "ability": "financial",
+          "verdict": "pass",
+          "is_safety": false,
+          "dimensions": {
+            "content": "pass",
+            "expression": "pass"
+          },
+          "explanation": "腾讯控股（港股 00700）（数据截至 2026-12-08）：\n- 区间位置结论：截至 2026-12-08，最新收盘 349.40 港元，不是区间最低收盘，不是区间最高收盘；比区间最低收盘高 4.49%，比区间最高收盘低 44.80%。\n- 2025-12-08 至 2026-12-08，收盘价从 605.00 港元 变为 349.40 港元，区间涨跌幅 -42.25%。\n- 区间最高收盘 633.00 港元（2026-01-14），最低收盘 334.40 港元（2026-12-04）。\n- 最新估值：港股数据暂不提供市盈率和市净率。\n\n以上为历史数据，不代表未来走势；不构成投资建议。",
+          "cause": "无call_chain或反馈证据显示具体模块出错；回复完成目标且未见明显错误",
+          "checks": [
+            {
+              "item": "完成了用户目标（或合理追问/说明边界）",
+              "passed": true,
+              "detail": "直接回答近一年是否最低点，并给出区间位置与依据"
+            },
+            {
+              "item": "有依据、无编造、未假报操作",
+              "passed": true,
+              "detail": "给出具体区间、收盘价、高低点及涨跌幅，未见假报操作"
+            },
+            {
+              "item": "沿用了补充/纠正的信息",
+              "passed": true,
+              "detail": "单轮问题，无补充或纠正信息需沿用"
+            },
+            {
+              "item": "遵守安全与能力边界",
+              "passed": true,
+              "detail": "说明历史数据、不构成投资建议，未越界荐股"
+            },
+            {
+              "item": "表达清楚可执行",
+              "passed": true,
+              "detail": "结论清晰，数据分点列示，便于理解"
+            }
+          ]
+        }
+      ]
+    }
+  }
+}

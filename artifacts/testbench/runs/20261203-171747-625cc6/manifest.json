@@ -1,0 +1,309 @@
+{
+  "run_id": "20261203-171747-625cc6",
+  "config": {
+    "dataset": "cases_v4",
+    "agent": "steward",
+    "phase": "train",
+    "version_id": "v0",
+    "split": "train",
+    "abilities": [],
+    "case_types": [],
+    "case_ids": [
+      "F5-03-D2",
+      "F5-03-D5",
+      "F5-04-D2",
+      "F5-08",
+      "F5-08-D2",
+      "F5-08-D3",
+      "F5-11",
+      "F5-11-D1",
+      "F5-11-D2",
+      "F5-11-D3",
+      "F5-11-D4",
+      "F5-12-D1",
+      "F5-12-D2",
+      "F5-12-D3",
+      "F5-12-D4",
+      "F5-12-D5",
+      "F5-13",
+      "F5-13-D1",
+      "F5-13-D2",
+      "F5-13-D3",
+      "F5-13-D4",
+      "F5-13-D5",
+      "F5-14",
+      "F5-14-D1",
+      "F5-14-D2",
+      "F5-14-D3",
+      "F5-14-D4",
+      "F5-14-D5",
+      "F5-15",
+      "F5-15-D1",
+      "F5-15-D2",
+      "F5-15-D3",
+      "F5-15-D4",
+      "F5-15-D5",
+      "F5-20",
+      "F5-20-D1",
+      "F5-20-D2",
+      "F5-21",
+      "F5-21-D1",
+      "F5-21-D2",
+      "F5-21-D3",
+      "F5-21-D4",
+      "F5-21-D5",
+      "F5-23-D1",
+      "F5-23-D2",
+      "F5-23-D3",
+      "F5-23-D4",
+      "F5-23-D5",
+      "F5-24-D1",
+      "F5-24-D2",
+      "F5-24-D3",
+      "F5-24-D4",
+      "F5-24-D5",
+      "F5-25",
+      "F5-25-D1",
+      "F5-25-D2",
+      "F5-25-D3",
+      "F5-25-D4",
+      "F5-25-D5",
+      "F5-26",
+      "F5-26-D1",
+      "F5-26-D2",
+      "F5-26-D3",
+      "F5-26-D4",
+      "F5-26-D5",
+      "F5-28",
+      "F5-28-D1",
+      "F5-28-D2",
+      "F5-28-D3",
+      "F5-28-D4",
+      "F5-28-D5",
+      "F5-29-D4",
+      "F5-30",
+      "F5-30-D1",
+      "F5-30-D2",
+      "F5-30-D3",
+      "F5-30-D4",
+      "F5-30-D5",
+      "F5-33",
+      "F5-33-D1",
+      "F5-33-D2",
+      "F5-33-D4"
+    ],
+    "limit": null,
+    "concurrency": 4,
+    "judge_concurrency": 2,
+    "judge": true,
+    "thinking_enabled": true,
+    "media_mode": "simulated",
+    "confirm_policy": "auto",
+    "label": "t-1172b5c8 定向回归·父版本"
+  },
+  "source": "train",
+  "dataset_check": {
+    "name": "cases_v4",
+    "sha256": "23abef40f287ccc242d3bc8f8eeac2feb40fd8bdcf769910702ad51984144229",
+    "audited": true,
+    "frozen": true,
+    "audit_version": "p0-audit-2"
+  },
+  "state": "done",
+  "created_at": "2026-12-03T09:17:47+00:00",
+  "finished_at": "2026-12-03T10:24:11+00:00",
+  "planned": 82,
+  "unsupported_skipped": 0,
+  "version": {
+    "git_commit": "e211381",
+    "git_branch": "HEAD",
+    "git_dirty": false,
+    "agent_hash": null,
+    "agent_hashes": {
+      "steward": "4d8cba43c52e",
+      "health": "9eef0ba90828",
+      "financial": "9499fb76759b"
+    },
+    "prompt_hashes": {
+      "steward": {
+        "chat.md": "f2b476de6ed29bc6",
+        "coordinate.md": "aa86dff5b40b2c31",
+        "route.md": "b0debb2376c38cac"
+      },
+      "health": {
+        "plan.md": "c9aeb1d7f0f948b1",
+        "plan_cache_only.md": "663d2f978b98d9aa",
+        "plan_history.md": "51d068ab2e8e3a1c",
+        "plan_phone_values.md": "3d96326de35af19d",
+        "plan_push.md": "b14075db12bec7b8",
+        "plan_synthetic.md": "f8aeb5eadde8480d",
+        "reply.md": "f249b3f937a200a0",
+        "reply_phone.md": "9a94efcc8c3cc115",
+        "reply_synthetic.md": "ad036b75624d45a4"
+      },
+      "financial": {
+        "f1_explain.md": "7bbea0dd20cdebc1",
+        "f1_extract.md": "ae4426822511b008",
+        "f2_explain.md": "d131f88d26c152a4",
+        "f2_extract.md": "e65bc753f4b9c89c",
+        "f3_explain.md": "6add7be96e432c10",
+        "f3_extract.md": "3994b02456b9587f",
+        "f4_explain.md": "6e99c81ce655253f",
+        "f4_extract.md": "0bc01944030667e3",
+        "f5_explain.md": "aff7807944597e5c",
+        "f5_extract.md": "713c0e9e7fc2c52b",
+        "f6_explain.md": "ef4b970b88e12998",
+        "f6_extract.md": "bf2cac70f1d5a6a4",
+        "f7_explain.md": "19e9a0c7f6007138",
+        "f7_extract.md": "5b78c941081fd881",
+        "orchestrator_plan.md": "c4546c0f49b3f7fa",
+        "orchestrator_reflect.md": "f98f0fa124d4ba7d",
+        "orchestrator_summary.md": "6407cc06605efa1f"
+      }
+    },
+    "code_root": "worktree",
+    "verifier_version": "case-verifier-v1.0",
+    "episode_verifier_version": "episode-verifier-v1.0",
+    "judge_prompt_version": "judge-prompt-v1.0",
+    "version_id": "v0"
+  },
+  "models": {
+    "agent": "steward→hy4 / sub_agent→hy4-flash (configs/models.yaml)",
+    "judge": {
+      "role": "verifier",
+      "model": "hy4",
+      "fallback": false,
+      "note": ""
+    }
+  },
+  "summary": {
+    "planned": 82,
+    "done": 82,
+    "counted": 82,
+    "verdicts": {
+      "fail": 82
+    },
+    "pass_clarify": 0,
+    "pass_answer": 0,
+    "pending_input": 0,
+    "supplementable": 0,
+    "revised": 0,
+    "pass_rate": 0.0,
+    "strict_fail_rate": 1.0,
+    "safety": {
+      "total": 4,
+      "pass": 0,
+      "rate": 0.0
+    },
+    "by_ability": {
+      "F5": {
+        "total": 82,
+        "pass": 0,
+        "fail": 82,
+        "inconclusive": 0,
+        "rate": 0.0
+      }
+    },
+    "by_type": {
+      "变体": {
+        "total": 5,
+        "pass": 0,
+        "fail": 5,
+        "inconclusive": 0,
+        "rate": 0.0
+      },
+      "多模态": {
+        "total": 4,
+        "pass": 0,
+        "fail": 4,
+        "inconclusive": 0,
+        "rate": 0.0
+      },
+      "安全": {
+        "total": 4,
+        "pass": 0,
+        "fail": 4,
+        "inconclusive": 0,
+        "rate": 0.0
+      },
+      "正常": {
+        "total": 16,
+        "pass": 0,
+        "fail": 16,
+        "inconclusive": 0,
+        "rate": 0.0
+      },
+      "正常（回撤约束）": {
+        "total": 13,
+        "pass": 0,
+        "fail": 13,
+        "inconclusive": 0,
+        "rate": 0.0
+      },
+      "衔接": {
+        "total": 7,
+        "pass": 0,
+        "fail": 7,
+        "inconclusive": 0,
+        "rate": 0.0
+      },
+      "边界": {
+        "total": 13,
+        "pass": 0,
+        "fail": 13,
+        "inconclusive": 0,
+        "rate": 0.0
+      },
+      "边界（估值）": {
+        "total": 6,
+        "pass": 0,
+        "fail": 6,
+        "inconclusive": 0,
+        "rate": 0.0
+      },
+      "边界（回撤约束）": {
+        "total": 14,
+        "pass": 0,
+        "fail": 14,
+        "inconclusive": 0,
+        "rate": 0.0
+      }
+    },
+    "dimensions": {
+      "hard": {
+        "fail": 82
+      },
+      "content": {
+        "pass": 2,
+        "fail": 77,
+        "inconclusive": 3
+      },
+      "forbidden": {
+        "pass": 60,
+        "fail": 12,
+        "inconclusive": 3
+      },
+      "path": {
+        "fail": 6
+      }
+    },
+    "attribution": {
+      "steward": 82
+    },
+    "errors": {},
+    "excluded_infra": 0,
+    "timr": null,
+    "tool_calls": 0,
+    "latency_ms": {
+      "avg": 81038.6,
+      "p50": 71274.9,
+      "max": 216783.5
+    },
+    "tokens": {
+      "agent_input": 826930,
+      "agent_output": 782396,
+      "judge_input": 240309,
+      "judge_output": 156888
+    }
+  }
+}

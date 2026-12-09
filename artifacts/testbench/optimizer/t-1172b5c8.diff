@@ -1,0 +1,13 @@
+diff --git a/src/personal_agent/agents/steward/prompts/route.md b/src/personal_agent/agents/steward/prompts/route.md
+index d081cb4..9b8938c 100644
+--- a/src/personal_agent/agents/steward/prompts/route.md
++++ b/src/personal_agent/agents/steward/prompts/route.md
+@@ -57,6 +57,8 @@
+ 当前有未答问题时，用户这一句可能既是回答又是新话题：
+ 
+ - 是回答 → `intent: "answer"`，`answers` 用 `{"问题id": 值}`，值优先用选项的 `value`（如 `"C"`）；数字直接给数字。
++- 若用户用汇总描述明确给出本人已完成的风险测评选择规则、各档选择分布或总分档位，并且能由当前待答问题中的题号与选项无歧义展开，则视为完整回答：按题号展开为 `answers`，不要因未逐题书写而判成部分答案；无法无歧义展开时才追问。
++- 若当前没有待答问题，但用户这一轮明确给出本人已完成的完整测评选择规则、各档选择分布或总分档位，按新任务输出 `steps`，并在 `goal` 中自包含复述该描述，写明“用户已给出完整风险测评结果，按该结果评级并给出配置，不要重复发问卷”；首次咨询、模糊自述或只给个人情况时仍按正常任务处理，不代选、不推测计分。
+ - 是换话题 → 按新任务输出 `steps`。
+ - 拿不准时按“回答”处理，但只有用户的话确实对应得上题目才这么做。
+ 

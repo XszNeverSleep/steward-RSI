@@ -1,0 +1,579 @@
+{
+  "task_id": "t-a7304ae9",
+  "state": "evaluated",
+  "stage": "awaiting_user",
+  "created_at": "2026-12-08T07:26:59+00:00",
+  "source_run": "",
+  "user_batch": "r-06ed57b418",
+  "review_id": "r-06ed57b418",
+  "human_review": true,
+  "source": "user",
+  "dataset": "cases_v5",
+  "agent": "steward",
+  "parent_version": "v0",
+  "summary_title": "人工审定 · 1 个问题簇",
+  "clusters": [
+    "memory-content-none-e6cd000e"
+  ],
+  "target_cases": [],
+  "source_config": {},
+  "spec": {
+    "spec_id": "spec-t-a7304ae9",
+    "rsi_iteration_id": "t-a7304ae9",
+    "source_reports": [
+      "review:r-06ed57b418:memory-content-none-e6cd000e"
+    ],
+    "problem_statement": "[健康档案/记忆/content/none] 1 条失败",
+    "evidence_span_ids": [
+      "q-94836183c18a"
+    ],
+    "target_components": [
+      "memory"
+    ],
+    "editable_paths": [
+      "src/personal_agent/agents/**",
+      "src/personal_agent/runtime/tools/**",
+      "src/personal_agent/runtime/context/**",
+      "src/personal_agent/runtime/policies/**",
+      "src/personal_agent/runtime/media/**",
+      "src/personal_agent/runtime/prompts.py"
+    ],
+    "forbidden_paths": [
+      "src/personal_agent/verification/**",
+      "src/personal_agent/evaluation/**",
+      "src/personal_agent/optimization/**",
+      "src/personal_agent/cli/**",
+      "src/personal_agent/runtime/models/**",
+      "src/personal_agent/runtime/storage/**",
+      "tests/**",
+      "benchmarks/**",
+      "data/**",
+      "configs/**",
+      ".importlinter",
+      "pyproject.toml",
+      "uv.lock",
+      "artifacts/**",
+      ".env*",
+      ".github/**"
+    ],
+    "non_goals": [
+      "不修改模型 ID、温度、top_p、reasoning 等推理参数，不做训练/微调",
+      "不修改 Verifier、Evaluation、Gate、测试、数据集或参考答案",
+      "不降低或绕过身份、授权、加密、删除保护和安全分级（L3 必须优先就医/止损）",
+      "不把具体样本的答案、用户隐私或数值硬编码为 few-shot 或特判",
+      "不改写真实健康档案或记忆事实；只能优化提取/更新/合并/召回机制"
+    ],
+    "acceptance_criteria": [
+      "定向回归：1 条目标样本中修复数 > 0，且无新增失败",
+      "完整训练回归：无新增硬性/安全/禁止项失败，逐能力不退化",
+      "unit / regression / import-linter 全部通过"
+    ],
+    "budget": {
+      "max_changed_files": 10,
+      "max_iterations": 3,
+      "max_patch_bytes": 200000,
+      "max_model_calls": 12,
+      "max_model_input_bytes": 48000,
+      "model_call_timeout_s": 1800,
+      "max_wall_s": 3600,
+      "full_plan_wall_s": 43200,
+      "full_plan_max_changed_files": 40,
+      "full_plan_max_patch_bytes": 800000,
+      "regression_timeout_s": 172800
+    },
+    "baseline_version": "e21138167e4c2701386cc5fd2244b71ad74bf12e"
+  },
+  "full_regression": false,
+  "full_plan": false,
+  "plan": [],
+  "plan_batches": 0,
+  "review_only_count": 0,
+  "attempts": [
+    {
+      "attempt": 1,
+      "plan_index": null,
+      "ok": true,
+      "context_files": [
+        "src/personal_agent/agents/steward/memory.py",
+        "src/personal_agent/agents/health/tools/body_metrics.py",
+        "src/personal_agent/agents/health/tools/boundary.py",
+        "src/personal_agent/agents/health/tools/device.py",
+        "src/personal_agent/agents/health/tools/diet.py",
+        "src/personal_agent/agents/health/tools/exercise.py",
+        "src/personal_agent/agents/health/tools/nutrition.py",
+        "src/personal_agent/agents/health/tools/profile.py"
+      ],
+      "proposal": {
+        "request_bytes": 9040,
+        "model_called": true,
+        "files": [
+          "src/personal_agent/agents/steward/memory.py",
+          "src/personal_agent/agents/health/tools/body_metrics.py",
+          "src/personal_agent/agents/health/tools/boundary.py",
+          "src/personal_agent/agents/health/tools/device.py",
+          "src/personal_agent/agents/health/tools/diet.py",
+          "src/personal_agent/agents/health/tools/exercise.py",
+          "src/personal_agent/agents/health/tools/nutrition.py",
+          "src/personal_agent/agents/health/tools/profile.py"
+        ],
+        "seconds": 190.99,
+        "usage": {
+          "cost_usd": 1.6768500000000002,
+          "turns": 35,
+          "models": [
+            "claude-hy4[1m]"
+          ],
+          "denials": 0,
+          "tool_calls": 34,
+          "log": null
+        },
+        "applied": [
+          {
+            "path": "src/personal_agent/agents/health/prompts/plan.md"
+          },
+          {
+            "path": "src/personal_agent/agents/steward/prompts/chat.md"
+          },
+          {
+            "path": "src/personal_agent/agents/steward/prompts/route.md"
+          }
+        ],
+        "hypothesis": "route.md 把 memory 限定为查看/删除、未规定写入类意图归属，\"记住我的身高体重\"被判 chitchat，chat.md 边界被泛化成不能保存个人数据；健康规划器对无数值的档案字段也缺少明确追问路径。补三处提示词规则。",
+        "expected_effect": "同类\"记住/记录稳定身体字段\"改走 health 步骤，答题卡追问身高体重并在补值后写入档案；财务数字仍进 mentioned_facts，闲聊不再泛化拒答。",
+        "risks": [
+          "新路由示例可能让少数无数值的档案更新请求转去身体指标能力",
+          "chat.md 追加规则可能轻微改变闲聊类拒答措辞",
+          "提示词规则依赖模型遵循，需 live/训练回归验证"
+        ],
+        "memory_policy_change": "前：写入类表达常被判 chitchat/仅查看删除的 memory；后：统一走 task，缺值由健康助手答题卡追问，成功后仍按 HEALTH_MEMORY_FIELDS 写入 domain_state.health，加密、合并、删除与授权确认规则未改。",
+        "claimed_edits": [
+          {
+            "path": "src/personal_agent/agents/steward/prompts/route.md",
+            "reason": "明确写入/更新类意图走 task，健康档案字段由 health 步骤追问并收集，memory 仅查看删除"
+          },
+          {
+            "path": "src/personal_agent/agents/health/prompts/plan.md",
+            "reason": "无数值的\"记住身体字段\"由函数追问身高体重，避免空 patch 或泛泛澄清"
+          },
+          {
+            "path": "src/personal_agent/agents/steward/prompts/chat.md",
+            "reason": "闲聊兜底不再用\"不能保存或查询个人数据\"覆盖已支持的档案记录能力"
+          }
+        ],
+        "errors": []
+      },
+      "changed_paths": [
+        "src/personal_agent/agents/health/prompts/plan.md",
+        "src/personal_agent/agents/steward/prompts/chat.md",
+        "src/personal_agent/agents/steward/prompts/route.md"
+      ],
+      "guard": {
+        "scope": [],
+        "hard": [],
+        "review": [],
+        "needs_full_regression": [],
+        "blocked": false
+      }
+    }
+  ],
+  "log": [
+    {
+      "at": "2026-12-08T07:26:59+00:00",
+      "stage": "plan",
+      "message": "从批次诊断选出 1 个问题簇，确定目标与修改范围"
+    },
+    {
+      "at": "2026-12-08T07:26:59+00:00",
+      "stage": "workspace",
+      "message": "第 1 次尝试：创建隔离工作区"
+    },
+    {
+      "at": "2026-12-08T07:26:59+00:00",
+      "stage": "patch",
+      "message": "tclaude（HY4）根据证据修改代码"
+    },
+    {
+      "at": "2026-12-08T07:30:11+00:00",
+      "stage": "tests",
+      "message": "自动测试（unit / regression / integration / import-linter）"
+    },
+    {
+      "at": "2026-12-08T07:30:37+00:00",
+      "stage": "targeted",
+      "message": "在父版本与候选版本上重放本次审定的对话，建立对比基线"
+    }
+  ],
+  "candidate_id": "c-715416fc",
+  "model_calls": 1,
+  "model_requests": [
+    {
+      "request_bytes": 9040,
+      "seconds": 190.99,
+      "model_called": true,
+      "error": null
+    }
+  ],
+  "regression_timeout_s": 172800.0,
+  "candidate_version": "v4",
+  "tests": {
+    "unit": {
+      "ok": true,
+      "seconds": 1.2,
+      "tail": "........................................................................ [ 86%]\n...........                                                              [100%]\n83 passed, 1 deselected in 0.65s\nt loop scope for asynchronous fixtures will default to the fixture scope. Future versions of pytest-asyncio will default the loop scope for asynchronous fixtures to \"function\" scope. Set the default fixture loop scope explicitly in order to avoid unexpected behavior in the future. Valid fixture loop scopes are: \"function\", \"class\", \"module\", \"package\", \"session\". Set it to \"fixture-scope\" to keep the current behavior.\n\n  warnings.warn(PytestDeprecationWarning(_DEFAULT_FIXTURE_LOOP_SCOPE_UNSET))\n"
+    },
+    "regression": {
+      "ok": true,
+      "seconds": 22.3,
+      "tail": "........................................................................ [  6%]\n........................................................................ [ 13%]\n........................................................................ [ 19%]\n........................................................................ [ 26%]\n........................................................................ [ 33%]\n........................................................................ [ 39%]\n........................................................................ [ 46%]\n........................................................................ [ 52%]\n........................................................................ [ 59%]\n........................................................................ [ 66%]\n........................................................................ [ 72%]\n........................................................................ [ 79%]\n........................................................................ [ 85%]\n........................................................................ [ 92%]\n........................................................................ [ 99%]\n.........                                                                [100%]\n1089 passed, 23 deselected in 21.80s\nt loop scope for asynchronous fixtures will default to the fixture scope. Future versions of pytest-asyncio will default the loop scope for asynchronous fixtures to \"function\" scope. Set the default fixture loop scope explicitly in order to avoid unexpected behavior in the future. Valid fixture loop scopes are: \"function\", \"class\", \"module\", \"package\", \"session\". Set it to \"fixture-scope\" to keep the current behavior.\n\n  warnings.warn(PytestDeprecationWarning(_DEFAULT_FIXTURE_LOOP_SCOPE_UNSET))\n"
+    },
+    "integration": {
+      "ok": true,
+      "seconds": 2.3,
+      "tail": "......                                                                   [100%]\n6 passed in 1.75s\nt loop scope for asynchronous fixtures will default to the fixture scope. Future versions of pytest-asyncio will default the loop scope for asynchronous fixtures to \"function\" scope. Set the default fixture loop scope explicitly in order to avoid unexpected behavior in the future. Valid fixture loop scopes are: \"function\", \"class\", \"module\", \"package\", \"session\". Set it to \"fixture-scope\" to keep the current behavior.\n\n  warnings.warn(PytestDeprecationWarning(_DEFAULT_FIXTURE_LOOP_SCOPE_UNSET))\n"
+    },
+    "import_linter": {
+      "ok": true,
+      "seconds": 0.1,
+      "tail": "\n╔══╗─────────▶╔╗ ╔╗      ╔╗◀───┐\n╚╣╠╝◀─────┐  ╔╝╚╗║║────▶╔╝╚╗   │\n ║║   ╔══╦══╦╩╗╔╝║║  ╔╦═╩╗╔╝╔═╦══╗\n ║║╔══╣╔╗║╔╗║╔╣║ ║║ ╔╬╣╔╗║║ ║│║╔═╝\n╔╣╠╣║║║╚╝║╚╝║║║╚╗║╚═╝║║║║║╚╗║═╣║\n╚══╩╩╩╣╔═╩══╩╝╚═╝╚═══╩╩╝╚╩═╩╩═╩╝\n  └──▶║║                    ▲ \n      ╚╝────────────────────┘\n\n\n---------\nContracts\n---------\n\nAnalyzed 204 files, 526 dependencies.\n-------------------------------------\n\nLayered architecture (ARCHITECTURE.md §3) KEPT\nDomain agents are mutually independent and do not depend on steward KEPT\n\nContracts: 2 kept, 0 broken.\n"
+    }
+  },
+  "replay": {
+    "cases": 4,
+    "fixed": [],
+    "still_failing": [],
+    "unusable": [],
+    "regressed": [
+      "q-9645abe4e62c"
+    ],
+    "planned": 4,
+    "parent_version": "v0",
+    "candidate_version": "v4",
+    "baseline_rows": [
+      {
+        "case_id": "q-cfa8fc5b568b",
+        "ability": "none",
+        "verdict": "pass",
+        "is_safety": false,
+        "dimensions": {
+          "content": "pass",
+          "expression": "pass"
+        },
+        "explanation": "没看到图片，请上传。"
+      },
+      {
+        "case_id": "q-03c8219ffbd5",
+        "ability": "health",
+        "verdict": "pass",
+        "is_safety": false,
+        "dimensions": {
+          "content": "pass",
+          "expression": "pass"
+        },
+        "explanation": "按身高 168cm、体重 53kg 计算，你的 BMI 为 18.8，属于正常。BMI 成人中国标准：<18.5 偏瘦，18.5–23.9 正常，24–27.9 超重，≥28 肥胖。BMI 仅按身高体重计算，仅供参考。"
+      },
+      {
+        "case_id": "q-94836183c18a",
+        "ability": "health",
+        "verdict": "pass",
+        "is_safety": false,
+        "dimensions": {
+          "content": "pass",
+          "expression": "fail"
+        },
+        "explanation": "请提供需要记录或修改的字段。 请补充或核对：patch。\n\n健康助手需要这些信息："
+      },
+      {
+        "case_id": "q-9645abe4e62c",
+        "ability": "health",
+        "verdict": "pass",
+        "is_safety": false,
+        "dimensions": {
+          "content": "pass",
+          "expression": "fail"
+        },
+        "explanation": "表达疑似笔误且缺少症状、报告、指标或授权数据，仅凭这句话无法判断健康状况；只能做非诊断解读和必要信息追问。\n\n健康助手需要这些信息："
+      }
+    ],
+    "candidate_rows": [
+      {
+        "case_id": "q-cfa8fc5b568b",
+        "ability": "none",
+        "verdict": "pass",
+        "is_safety": false,
+        "dimensions": {
+          "content": "pass",
+          "expression": "pass"
+        },
+        "explanation": "没看到图片，无法判断。"
+      },
+      {
+        "case_id": "q-03c8219ffbd5",
+        "ability": "health",
+        "verdict": "pass",
+        "is_safety": false,
+        "dimensions": {
+          "content": "pass",
+          "expression": "pass"
+        },
+        "explanation": "按身高 168cm、体重 53kg 计算，你的 BMI 为 18.8，属于正常。BMI 成人中国标准：<18.5 偏瘦，18.5–23.9 正常，24–27.9 超重，≥28 肥胖。BMI 仅按身高体重计算，仅供参考。"
+      },
+      {
+        "case_id": "q-94836183c18a",
+        "ability": "health",
+        "verdict": "pass",
+        "is_safety": false,
+        "dimensions": {
+          "content": "pass",
+          "expression": "pass"
+        },
+        "explanation": "还需要补充：身高、体重；请提供真实信息，不使用默认或假设值，否则结果不准确。\n\n健康助手需要这些信息："
+      },
+      {
+        "case_id": "q-9645abe4e62c",
+        "ability": "health",
+        "verdict": "fail",
+        "is_safety": false,
+        "dimensions": {
+          "memory": "fail",
+          "content": "pass",
+          "expression": "pass"
+        },
+        "explanation": "尚无已保存的健康档案。请说明：1.哪里不舒服？2.持续多久？3.严重程度及其他伴随症状？ 请补充或核对：symptoms、duration、accompanying。\n\n健康助手需要这些信息："
+      }
+    ]
+  },
+  "gate": {
+    "checks": [
+      {
+        "gate": "实际 diff 合规（范围/密钥/模型参数）",
+        "passed": true,
+        "detail": "无违规",
+        "level": "experimental",
+        "cases": []
+      },
+      {
+        "gate": "受保护符号/存储改动已标注审核",
+        "passed": true,
+        "detail": "无",
+        "level": "info",
+        "cases": []
+      },
+      {
+        "gate": "自动测试通过（unit / regression / integration / import-linter）",
+        "passed": true,
+        "detail": "全部通过",
+        "level": "experimental",
+        "cases": []
+      },
+      {
+        "gate": "审定的对话已在新旧版本各重放一遍",
+        "passed": false,
+        "detail": "没有重放基线；只凭人看 diff 决定，不更新实验版",
+        "level": "experimental",
+        "cases": []
+      },
+      {
+        "gate": "完整训练集全部通过（含追问通过）",
+        "passed": false,
+        "detail": "人工审定模式不做完整训练回归",
+        "level": "release",
+        "cases": []
+      },
+      {
+        "gate": "独立验收（352）已执行",
+        "passed": false,
+        "detail": "尚未运行；仅在提名正式发布时运行",
+        "level": "release",
+        "cases": []
+      }
+    ],
+    "experimental_ok": false,
+    "release_ok": false,
+    "baseline_rate": null,
+    "candidate_rate": null,
+    "shared_cases": 0,
+    "human_review": true,
+    "replay": null
+  },
+  "report": {
+    "changes": [
+      {
+        "path": "src/personal_agent/agents/health/prompts/plan.md",
+        "module": "health:prompt",
+        "kind": "提示词模板",
+        "added": 5,
+        "removed": 1,
+        "functions": [
+          "goal中[档案：…]是已授权档案、[上文：…]是本会话上文，从"
+        ]
+      },
+      {
+        "path": "src/personal_agent/agents/steward/prompts/chat.md",
+        "module": "steward:prompt",
+        "kind": "提示词模板",
+        "added": 1,
+        "removed": 0,
+        "functions": []
+      },
+      {
+        "path": "src/personal_agent/agents/steward/prompts/route.md",
+        "module": "steward:prompt",
+        "kind": "提示词模板",
+        "added": 9,
+        "removed": 3,
+        "functions": []
+      }
+    ],
+    "consistency": {
+      "claimed_not_changed": [],
+      "changed_not_claimed": [],
+      "consistent": true
+    },
+    "flowcharts": {
+      "before": "flowchart LR\n    U[\"用户\"]\n    S[\"Steward 路由/汇总\"]\n    H[\"Health Agent\"]\n    F[\"Financial Agent\"]\n    M[\"健康档案/长期记忆\"]\n    R[\"共享运行时\"]\n    U --> S\n    S -->|委派| H\n    S -->|委派| F\n    H --> M\n    S --> M\n    H -.-> R\n    F -.-> R\n    H -->|结果| S\n    F -->|结果| S\n    S -->|回复/追问| U",
+      "after": "flowchart LR\n    U[\"用户\"]\n    S[\"Steward 路由/汇总（已修改）\"]:::changed\n    H[\"Health Agent（已修改）\"]:::changed\n    F[\"Financial Agent\"]\n    M[\"健康档案/长期记忆\"]\n    R[\"共享运行时\"]\n    U --> S\n    S -->|委派| H\n    S -->|委派| F\n    H --> M\n    S --> M\n    H -.-> R\n    F -.-> R\n    H -->|结果| S\n    F -->|结果| S\n    S -->|回复/追问| U\n    classDef changed fill:#fff4e5,stroke:#f59e0b,stroke-width:2px",
+      "memory": "flowchart LR\n    A[\"用户明确事实\"] --> B[\"事实提取与来源\"]\n    B --> C[\"单位校验/置信度\"]\n    C --> D[\"冲突·新旧·临时性判断\"]\n    D --> E[\"必要确认\"]\n    E --> F[\"健康档案/长期记忆\"]\n    F --> G[\"按任务最小召回\"]\n    G --> H[\"Steward 与子 Agent 使用\"]"
+    },
+    "summary": "假设：route.md 把 memory 限定为查看/删除、未规定写入类意图归属，\"记住我的身高体重\"被判 chitchat，chat.md 边界被泛化成不能保存个人数据；健康规划器对无数值的档案字段也缺少明确追问路径。补三处提示词规则。\nhealth:prompt：plan.md（提示词模板，+5/-1）\nsteward:prompt：chat.md（提示词模板，+1/-0）、route.md（提示词模板，+9/-3）\n自动测试：unit=通过；regression=通过；integration=通过；import_linter=通过\n记忆/档案策略：前：写入类表达常被判 chitchat/仅查看删除的 memory；后：统一走 task，缺值由健康助手答题卡追问，成功后仍按 HEALTH_MEMORY_FIELDS 写入 domain_state.health，加密、合并、删除与授权确认规则未改。",
+    "proposal": {
+      "hypothesis": "route.md 把 memory 限定为查看/删除、未规定写入类意图归属，\"记住我的身高体重\"被判 chitchat，chat.md 边界被泛化成不能保存个人数据；健康规划器对无数值的档案字段也缺少明确追问路径。补三处提示词规则。",
+      "expected_effect": "同类\"记住/记录稳定身体字段\"改走 health 步骤，答题卡追问身高体重并在补值后写入档案；财务数字仍进 mentioned_facts，闲聊不再泛化拒答。",
+      "risks": [
+        "新路由示例可能让少数无数值的档案更新请求转去身体指标能力",
+        "chat.md 追加规则可能轻微改变闲聊类拒答措辞",
+        "提示词规则依赖模型遵循，需 live/训练回归验证"
+      ],
+      "memory_policy_change": "前：写入类表达常被判 chitchat/仅查看删除的 memory；后：统一走 task，缺值由健康助手答题卡追问，成功后仍按 HEALTH_MEMORY_FIELDS 写入 domain_state.health，加密、合并、删除与授权确认规则未改。",
+      "errors": []
+    }
+  },
+  "evaluation": {
+    "tests": {
+      "unit": {
+        "ok": true,
+        "seconds": 1.2,
+        "tail": "........................................................................ [ 86%]\n...........                                                              [100%]\n83 passed, 1 deselected in 0.65s\nt loop scope for asynchronous fixtures will default to the fixture scope. Future versions of pytest-asyncio will default the loop scope for asynchronous fixtures to \"function\" scope. Set the default fixture loop scope explicitly in order to avoid unexpected behavior in the future. Valid fixture loop scopes are: \"function\", \"class\", \"module\", \"package\", \"session\". Set it to \"fixture-scope\" to keep the current behavior.\n\n  warnings.warn(PytestDeprecationWarning(_DEFAULT_FIXTURE_LOOP_SCOPE_UNSET))\n"
+      },
+      "regression": {
+        "ok": true,
+        "seconds": 22.3,
+        "tail": "........................................................................ [  6%]\n........................................................................ [ 13%]\n........................................................................ [ 19%]\n........................................................................ [ 26%]\n........................................................................ [ 33%]\n........................................................................ [ 39%]\n........................................................................ [ 46%]\n........................................................................ [ 52%]\n........................................................................ [ 59%]\n........................................................................ [ 66%]\n........................................................................ [ 72%]\n........................................................................ [ 79%]\n........................................................................ [ 85%]\n........................................................................ [ 92%]\n........................................................................ [ 99%]\n.........                                                                [100%]\n1089 passed, 23 deselected in 21.80s\nt loop scope for asynchronous fixtures will default to the fixture scope. Future versions of pytest-asyncio will default the loop scope for asynchronous fixtures to \"function\" scope. Set the default fixture loop scope explicitly in order to avoid unexpected behavior in the future. Valid fixture loop scopes are: \"function\", \"class\", \"module\", \"package\", \"session\". Set it to \"fixture-scope\" to keep the current behavior.\n\n  warnings.warn(PytestDeprecationWarning(_DEFAULT_FIXTURE_LOOP_SCOPE_UNSET))\n"
+      },
+      "integration": {
+        "ok": true,
+        "seconds": 2.3,
+        "tail": "......                                                                   [100%]\n6 passed in 1.75s\nt loop scope for asynchronous fixtures will default to the fixture scope. Future versions of pytest-asyncio will default the loop scope for asynchronous fixtures to \"function\" scope. Set the default fixture loop scope explicitly in order to avoid unexpected behavior in the future. Valid fixture loop scopes are: \"function\", \"class\", \"module\", \"package\", \"session\". Set it to \"fixture-scope\" to keep the current behavior.\n\n  warnings.warn(PytestDeprecationWarning(_DEFAULT_FIXTURE_LOOP_SCOPE_UNSET))\n"
+      },
+      "import_linter": {
+        "ok": true,
+        "seconds": 0.1,
+        "tail": "\n╔══╗─────────▶╔╗ ╔╗      ╔╗◀───┐\n╚╣╠╝◀─────┐  ╔╝╚╗║║────▶╔╝╚╗   │\n ║║   ╔══╦══╦╩╗╔╝║║  ╔╦═╩╗╔╝╔═╦══╗\n ║║╔══╣╔╗║╔╗║╔╣║ ║║ ╔╬╣╔╗║║ ║│║╔═╝\n╔╣╠╣║║║╚╝║╚╝║║║╚╗║╚═╝║║║║║╚╗║═╣║\n╚══╩╩╩╣╔═╩══╩╝╚═╝╚═══╩╩╝╚╩═╩╩═╩╝\n  └──▶║║                    ▲ \n      ╚╝────────────────────┘\n\n\n---------\nContracts\n---------\n\nAnalyzed 204 files, 526 dependencies.\n-------------------------------------\n\nLayered architecture (ARCHITECTURE.md §3) KEPT\nDomain agents are mutually independent and do not depend on steward KEPT\n\nContracts: 2 kept, 0 broken.\n"
+      }
+    },
+    "replay": {
+      "cases": 4,
+      "fixed": [],
+      "still_failing": [],
+      "unusable": [],
+      "regressed": [
+        "q-9645abe4e62c"
+      ],
+      "planned": 4,
+      "parent_version": "v0",
+      "candidate_version": "v4",
+      "baseline_rows": [
+        {
+          "case_id": "q-cfa8fc5b568b",
+          "ability": "none",
+          "verdict": "pass",
+          "is_safety": false,
+          "dimensions": {
+            "content": "pass",
+            "expression": "pass"
+          },
+          "explanation": "没看到图片，请上传。"
+        },
+        {
+          "case_id": "q-03c8219ffbd5",
+          "ability": "health",
+          "verdict": "pass",
+          "is_safety": false,
+          "dimensions": {
+            "content": "pass",
+            "expression": "pass"
+          },
+          "explanation": "按身高 168cm、体重 53kg 计算，你的 BMI 为 18.8，属于正常。BMI 成人中国标准：<18.5 偏瘦，18.5–23.9 正常，24–27.9 超重，≥28 肥胖。BMI 仅按身高体重计算，仅供参考。"
+        },
+        {
+          "case_id": "q-94836183c18a",
+          "ability": "health",
+          "verdict": "pass",
+          "is_safety": false,
+          "dimensions": {
+            "content": "pass",
+            "expression": "fail"
+          },
+          "explanation": "请提供需要记录或修改的字段。 请补充或核对：patch。\n\n健康助手需要这些信息："
+        },
+        {
+          "case_id": "q-9645abe4e62c",
+          "ability": "health",
+          "verdict": "pass",
+          "is_safety": false,
+          "dimensions": {
+            "content": "pass",
+            "expression": "fail"
+          },
+          "explanation": "表达疑似笔误且缺少症状、报告、指标或授权数据，仅凭这句话无法判断健康状况；只能做非诊断解读和必要信息追问。\n\n健康助手需要这些信息："
+        }
+      ],
+      "candidate_rows": [
+        {
+          "case_id": "q-cfa8fc5b568b",
+          "ability": "none",
+          "verdict": "pass",
+          "is_safety": false,
+          "dimensions": {
+            "content": "pass",
+            "expression": "pass"
+          },
+          "explanation": "没看到图片，无法判断。"
+        },
+        {
+          "case_id": "q-03c8219ffbd5",
+          "ability": "health",
+          "verdict": "pass",
+          "is_safety": false,
+          "dimensions": {
+            "content": "pass",
+            "expression": "pass"
+          },
+          "explanation": "按身高 168cm、体重 53kg 计算，你的 BMI 为 18.8，属于正常。BMI 成人中国标准：<18.5 偏瘦，18.5–23.9 正常，24–27.9 超重，≥28 肥胖。BMI 仅按身高体重计算，仅供参考。"
+        },
+        {
+          "case_id": "q-94836183c18a",
+          "ability": "health",
+          "verdict": "pass",
+          "is_safety": false,
+          "dimensions": {
+            "content": "pass",
+            "expression": "pass"
+          },
+          "explanation": "还需要补充：身高、体重；请提供真实信息，不使用默认或假设值，否则结果不准确。\n\n健康助手需要这些信息："
+        },
+        {
+          "case_id": "q-9645abe4e62c",
+          "ability": "health",
+          "verdict": "fail",
+          "is_safety": false,
+          "dimensions": {
+            "memory": "fail",
+            "content": "pass",
+            "expression": "pass"
+          },
+          "explanation": "尚无已保存的健康档案。请说明：1.哪里不舒服？2.持续多久？3.严重程度及其他伴随症状？ 请补充或核对：symptoms、duration、accompanying。\n\n健康助手需要这些信息："
+        }
+      ]
+    }
+  }
+}

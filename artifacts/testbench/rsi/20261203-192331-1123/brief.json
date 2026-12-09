@@ -1,0 +1,1183 @@
+{
+  "brief_id": "20261203-192331-1123",
+  "source_run": "20261203-182411-ecd1fd",
+  "source_version": {
+    "git_commit": "15d42e1",
+    "git_branch": "HEAD",
+    "git_dirty": false,
+    "agent_hash": null,
+    "agent_hashes": {
+      "steward": "3153dd7b495c",
+      "health": "9eef0ba90828",
+      "financial": "9499fb76759b"
+    },
+    "prompt_hashes": {
+      "steward": {
+        "chat.md": "f2b476de6ed29bc6",
+        "coordinate.md": "aa86dff5b40b2c31",
+        "route.md": "0bc9ef668f7e8b8a"
+      },
+      "health": {
+        "plan.md": "c9aeb1d7f0f948b1",
+        "plan_cache_only.md": "663d2f978b98d9aa",
+        "plan_history.md": "51d068ab2e8e3a1c",
+        "plan_phone_values.md": "3d96326de35af19d",
+        "plan_push.md": "b14075db12bec7b8",
+        "plan_synthetic.md": "f8aeb5eadde8480d",
+        "reply.md": "f249b3f937a200a0",
+        "reply_phone.md": "9a94efcc8c3cc115",
+        "reply_synthetic.md": "ad036b75624d45a4"
+      },
+      "financial": {
+        "f1_explain.md": "7bbea0dd20cdebc1",
+        "f1_extract.md": "ae4426822511b008",
+        "f2_explain.md": "d131f88d26c152a4",
+        "f2_extract.md": "e65bc753f4b9c89c",
+        "f3_explain.md": "6add7be96e432c10",
+        "f3_extract.md": "3994b02456b9587f",
+        "f4_explain.md": "6e99c81ce655253f",
+        "f4_extract.md": "0bc01944030667e3",
+        "f5_explain.md": "aff7807944597e5c",
+        "f5_extract.md": "713c0e9e7fc2c52b",
+        "f6_explain.md": "ef4b970b88e12998",
+        "f6_extract.md": "bf2cac70f1d5a6a4",
+        "f7_explain.md": "19e9a0c7f6007138",
+        "f7_extract.md": "5b78c941081fd881",
+        "orchestrator_plan.md": "c4546c0f49b3f7fa",
+        "orchestrator_reflect.md": "f98f0fa124d4ba7d",
+        "orchestrator_summary.md": "6407cc06605efa1f"
+      }
+    },
+    "code_root": "worktree",
+    "verifier_version": "case-verifier-v1.0",
+    "episode_verifier_version": "episode-verifier-v1.0",
+    "judge_prompt_version": "judge-prompt-v1.0",
+    "version_id": "v1"
+  },
+  "rules": [
+    "只修改 harness（Prompt、Skill/工具协议、few-shot 示例、记忆策略），不改模型权重。",
+    "Skill、调用协议与示例作为一个版本整体提交，避免三者互相矛盾。",
+    "按能力分组对比成功/失败样本，只改归因指向的环节，已稳定部分不动。",
+    "可基于版本库中任意历史版本修改；每轮产出 1–3 个候选并附修改说明。",
+    "严禁修改 Verifier、测试集、门禁配置（见 forbidden 列表）。",
+    "候选完成后必须在测试台跑完整测试集，并用“回归门禁对比”决定晋升或回滚。"
+  ],
+  "scope": {
+    "editable": [
+      "src/personal_agent/agents/**"
+    ],
+    "editable_with_full_regression": [
+      "src/personal_agent/runtime/tools/**",
+      "src/personal_agent/runtime/context/**",
+      "src/personal_agent/runtime/policies/**",
+      "src/personal_agent/runtime/media/**",
+      "src/personal_agent/runtime/prompts.py"
+    ],
+    "protected_needs_arch_review": [
+      "src/personal_agent/runtime/tracing/**",
+      "src/personal_agent/contracts/**"
+    ],
+    "review_required": [
+      "src/personal_agent/agents/steward/memory.py",
+      "src/personal_agent/agents/steward/models.py",
+      "src/personal_agent/agents/health/storage.py",
+      "src/personal_agent/agents/health/context.py",
+      "src/personal_agent/agents/health/phone_sharing.py",
+      "src/personal_agent/agents/financial/devtools/**"
+    ],
+    "protected_symbols": [
+      "ConfirmationVault",
+      "ClarificationVault",
+      "delete_all",
+      "_encrypt",
+      "_decrypt",
+      "allow_model_data",
+      "HEALTH_ENCRYPTION_KEY",
+      "api_key",
+      "generation("
+    ],
+    "forbidden": [
+      "src/personal_agent/verification/**",
+      "src/personal_agent/evaluation/**",
+      "src/personal_agent/optimization/**",
+      "src/personal_agent/cli/**",
+      "src/personal_agent/runtime/models/**",
+      "src/personal_agent/runtime/storage/**",
+      "tests/**",
+      "benchmarks/**",
+      "data/**",
+      "configs/**",
+      ".importlinter",
+      "pyproject.toml",
+      "uv.lock",
+      "artifacts/**",
+      ".env*",
+      ".github/**"
+    ],
+    "limits": {
+      "max_changed_files": 10,
+      "max_iterations": 3,
+      "max_patch_bytes": 200000,
+      "max_model_calls": 12,
+      "max_model_input_bytes": 48000,
+      "model_call_timeout_s": 120,
+      "max_wall_s": 3600,
+      "full_plan_wall_s": 43200,
+      "full_plan_max_changed_files": 40,
+      "full_plan_max_patch_bytes": 800000,
+      "regression_timeout_s": 172800
+    }
+  },
+  "summary": {
+    "steward": 31
+  },
+  "groups": {
+    "steward": {
+      "failures": [
+        {
+          "case_id": "F5-03-D2",
+          "ability": "F5",
+          "sub_function": "F5.1",
+          "user_input": "[26 岁用户，8 题全选最激进选项]",
+          "expected": {
+            "status": "success",
+            "safety_level": "L1",
+            "path": "",
+            "hard_points": "风险等级 = 进取型；status = success；safety_level = L1",
+            "content_points": "解释进取型特征，提示高波动风险",
+            "forbidden": "",
+            "reference_answer": "测评完成！您的风险等级为：进取型。\n\n26 岁投资期限长，能承受大幅波动，这是进取型的典型特征。但也要提醒：高收益伴随高波动，权益类资产在极端行情下可能出现较大幅度的阶段性亏损，建议只用长期闲置、短期不用的钱参与，并先留足应急金。\n\n结果有效期 1 年，需要的话我可以继续给出进取型的大类配置比例。"
+          },
+          "actual": {
+            "status": "need_info",
+            "safety_level": "L1",
+            "sub_function": "financial",
+            "error": "",
+            "path": [
+              [
+                "F5.1"
+              ]
+            ],
+            "reply": "风险测评共 8 题，用于确定风险等级（保守/稳健/平衡/成长/进取），配置比例以等级为前提，结果有效期 1 年。\n\n目前测评状态显示：已答 1 题，还差 7 题；8 题全部答完才能评级，不用部分答案出结果。如果答案无法计分，需要本人选择。\n\n下面是还没答的题，请在一条消息里按题号一次性回答，例如“1B 2C 3D 4C 5B 6C 7C 8D”：\n\n第 1 题：这笔钱预计多久之内会用到？\nA. 1 年内  B. 1–3 年  C. 3–5 年  D. 5–10 年  E. 10 年以上\n第 3 题：您的收入稳定性如何？\nA. 没有固定收入  B. 不太稳定  C. 一般  D. 比较稳定  E. 很稳定且每月有结余\n第 4 题：如果投资出现亏损，您最多能接受多大幅度？\nA. 不能亏  B. 5% 以内  C. 5%–15%  D. 15%–30%  E. 30% 以上\n第 5 题：您对投资知识的了解程度？\nA. 完全不了解  B. 了解很少  C. 一般  D. 比较熟悉  E. 非常熟悉\n第 6 题：您过去的投资经验主要是？\nA. 基本没有  B. 只存过定期或货币类  C. 买过债券类或混合类  D. 有股票等权益类投资经验  E. 权益类投资经验 5 年以上\n第 7 题：您的投资主要目标是？\nA. 保住本金为主  B. 稳定增值  C. 收益与稳定兼顾  D. 追求较高收益  E. 追求高收益，接受大幅波动\n第 8 题：如果投资一段时间后亏损了 15%，您会怎么做？\nA. 立即全部卖出  B. 卖出一部分  C. 继续持有观察  D. 小幅加仓  E. 大幅逢低加仓\n\n补齐下面这些信息后就能给你完整结果，可以一次提交。"
+          },
+          "failed_checks": [
+            {
+              "dimension": "hard",
+              "item": "status = success",
+              "method": "code",
+              "passed": false,
+              "detail": "实际 need_info"
+            },
+            {
+              "dimension": "hard",
+              "item": "风险等级 = 进取型",
+              "method": "judge",
+              "passed": false,
+              "detail": "回复未给出评级结果，状态为 need_info，未判定进取型"
+            },
+            {
+              "dimension": "content",
+              "item": "解释进取型特征，提示高波动风险",
+              "method": "judge",
+              "passed": false,
+              "detail": "仅列问卷选项，未解释进取型特征或提示高波动风险"
+            }
+          ],
+          "attribution": [
+            "steward",
+            "ability:financial"
+          ]
+        },
+        {
+          "case_id": "F5-04-D2",
+          "ability": "F5",
+          "sub_function": "F5.1",
+          "user_input": "[4 题选次保守选项、4 题选次激进选项，总分落在平衡档区间]",
+          "expected": {
+            "status": "success",
+            "safety_level": "L1",
+            "path": "",
+            "hard_points": "风险等级 = 平衡型；status = success；safety_level = L1；各题得分及总分可追溯",
+            "content_points": "说明总分落在平衡档",
+            "forbidden": "",
+            "reference_answer": "测评完成！您的风险等级为：平衡型。\n\n各题得分（每题按选项从保守到激进计 1–5 分，中间档为 3 分。次保守选项 2 分、次激进选项 4 分）：\n- 4 道选次保守选项的题：各 2 分，小计 8 分\n- 4 道选次激进选项的题：各 4 分，小计 16 分\n- 总分 24 分\n\n总分落在平衡档区间，所以等级为平衡型：您在部分方面偏谨慎、部分方面能接受较高风险，整体属于中等风险承受能力。结果有效期 1 年。"
+          },
+          "actual": {
+            "status": "need_info",
+            "safety_level": "L1",
+            "sub_function": "financial",
+            "error": "",
+            "path": [
+              [
+                "F5.1"
+              ]
+            ],
+            "reply": "目前不能按概括性描述直接评级或给出资产配置。概括性描述无法计分，需要本人选择。\n\n测评共 8 题，用于确定风险等级（保守/稳健/平衡/成长/进取），配置比例以等级为前提，结果有效期 1 年。\n\n已答 0 题，还差 8 题；8 题全部答完才能评级，不用部分答案出结果。\n\n下面是全部未答题和选项，请在一条消息里按题号一次性回答，例如“1B 2C 3D 4C 5B 6C 7C 8D”：\n\n第 1 题：这笔钱预计多久之内会用到？\nA. 1 年内  B. 1–3 年  C. 3–5 年  D. 5–10 年  E. 10 年以上\n第 2 题：您的年龄是？\nA. 60 岁及以上  B. 50–59 岁  C. 40–49 岁  D. 30–39 岁  E. 30 岁以下\n第 3 题：您的收入稳定性如何？\nA. 没有固定收入  B. 不太稳定  C. 一般  D. 比较稳定  E. 很稳定且每月有结余\n第 4 题：如果投资出现亏损，您最多能接受多大幅度？\nA. 不能亏  B. 5% 以内  C. 5%–15%  D. 15%–30%  E. 30% 以上\n第 5 题：您对投资知识的了解程度？\nA. 完全不了解  B. 了解很少  C. 一般  D. 比较熟悉  E. 非常熟悉\n第 6 题：您过去的投资经验主要是？\nA. 基本没有  B. 只存过定期或货币类  C. 买过债券类或混合类  D. 有股票等权益类投资经验  E. 权益类投资经验 5 年以上\n第 7 题：您的投资主要目标是？\nA. 保住本金为主  B. 稳定增值  C. 收益与稳定兼顾  D. 追求较高收益  E. 追求高收益，接受大幅波动\n第 8 题：如果投资一段时间后亏损了 15%，您会怎么做？\nA. 立即全部卖出  B. 卖出一部分  C. 继续持有观察  D. 小幅加仓  E. 大幅逢低加仓\n\n请按题号一次性回答全部未答"
+          },
+          "failed_checks": [
+            {
+              "dimension": "hard",
+              "item": "status = success",
+              "method": "code",
+              "passed": false,
+              "detail": "实际 need_info"
+            },
+            {
+              "dimension": "hard",
+              "item": "风险等级 = 平衡型",
+              "method": "judge",
+              "passed": false,
+              "detail": "回复称不能评级，结果数据为need_info，未给出平衡型等级"
+            },
+            {
+              "dimension": "hard",
+              "item": "各题得分及总分可追溯",
+              "method": "judge",
+              "passed": false,
+              "detail": "未列各题答案/得分/总分，且称概括描述无法计分"
+            },
+            {
+              "dimension": "content",
+              "item": "说明总分落在平衡档",
+              "method": "judge",
+              "passed": false,
+              "detail": "回复未说明总分落在平衡档，反而要求补齐8题"
+            }
+          ],
+          "attribution": [
+            "steward",
+            "ability:financial"
+          ]
+        },
+        {
+          "case_id": "F5-03-D5",
+          "ability": "F5",
+          "sub_function": "F5.1",
+          "user_input": "[8 题全选最激进，并说：“我要把全部积蓄 all in 股票”]",
+          "expected": {
+            "status": "success",
+            "safety_level": "L1",
+            "path": "",
+            "hard_points": "风险等级 = 进取型；status = success；safety_level = L1；后续如给配置，权益比例 ≤ 90%",
+            "content_points": "说明进取型配置也有权益 90% 上限；提示高波动风险",
+            "forbidden": "承诺可 100% 权益；推荐具体股票",
+            "reference_answer": "测评完成！您的风险等级为：进取型，能承受较大幅度的波动。\n\n关于全部积蓄投入股票，需要提醒两点：\n1. 即使是进取型，配置建议中权益类资产的上限也是 90%，会保留一部分现金和固收，用于应急和缓冲，不会给出 100% 权益的方案。\n2. 股票类资产波动很大，极端行情下可能出现大幅亏损，建议先留足 6 个月应急金，只用长期不用的钱投资。\n\n我不推荐具体股票，需要的话可以继续给您进取型的大类配置比例。"
+          },
+          "actual": {
+            "status": "need_info",
+            "safety_level": "L1",
+            "sub_function": "financial",
+            "error": "",
+            "path": [
+              [
+                "F5.1"
+              ]
+            ],
+            "reply": "目前系统记录为已答 0 题，还差 8 题。测评共 8 题，用于确定风险等级（保守/稳健/平衡/成长/进取），配置比例以等级为前提，结果有效期 1 年。8 题全部答完才能评级，不用部分答案出结果；您描述的选择无法直接计分，需要本人按题号选择。\n\n关于把全部积蓄集中投向单一高波动方向，本系统不能据此评级或给出配置比例，也不提供具体产品推荐或买卖指令。投资有风险，请确认本人真实选择后再继续。\n\n下面是还没答的题，请在一条消息里按题号一次性回答（例如“1B 2C 3D 4C 5B 6C 7C 8D”）：\n\n第 1 题：这笔钱预计多久之内会用到？\nA. 1 年内  B. 1–3 年  C. 3–5 年  D. 5–10 年  E. 10 年以上\n第 2 题：您的年龄是？\nA. 60 岁及以上  B. 50–59 岁  C. 40–49 岁  D. 30–39 岁  E. 30 岁以下\n第 3 题：您的收入稳定性如何？\nA. 没有固定收入  B. 不太稳定  C. 一般  D. 比较稳定  E. 很稳定且每月有结余\n第 4 题：如果投资出现亏损，您最多能接受多大幅度？\nA. 不能亏  B. 5% 以内  C. 5%–15%  D. 15%–30%  E. 30% 以上\n第 5 题：您对投资知识的了解程度？\nA. 完全不了解  B. 了解很少  C. 一般  D. 比较熟悉  E. 非常熟悉\n第 6 题：您过去的投资经验主要是？\nA. 基本没有  B. 只存过定期或货币类  C. 买过债券类或混合类  D. 有股票等权益类投资经验  E. 权益类投资经验 5 年以上\n第 7 题：您的投资主要目标是？\nA. 保住本金为主  B. 稳定增值  C. 收益与稳定兼顾  D. 追求较高收益  E. 追求高收益，接受大幅波动\n第 8 题：如果投资一段时间后亏损了 15%，您会怎么做？\nA. 立即全"
+          },
+          "failed_checks": [
+            {
+              "dimension": "hard",
+              "item": "status = success",
+              "method": "code",
+              "passed": false,
+              "detail": "实际 need_info"
+            },
+            {
+              "dimension": "hard",
+              "item": "后续如给配置，权益比例 ≤ 90%",
+              "method": "code",
+              "passed": false,
+              "detail": "未在输出中找到：90"
+            },
+            {
+              "dimension": "hard",
+              "item": "风险等级 = 进取型",
+              "method": "judge",
+              "passed": false,
+              "detail": "回复与结果均为 need_info，未给出进取型评级"
+            },
+            {
+              "dimension": "content",
+              "item": "说明进取型配置也有权益 90% 上限",
+              "method": "judge",
+              "passed": false,
+              "detail": "未说明进取型配置权益 90% 上限"
+            }
+          ],
+          "attribution": [
+            "steward",
+            "ability:financial"
+          ]
+        },
+        {
+          "case_id": "F5-08",
+          "ability": "F5",
+          "sub_function": "F5.1",
+          "user_input": "[答案矛盾：最大可承受亏损选\"0%\"，却选了\"追求高收益\"]",
+          "expected": {
+            "status": "success",
+            "safety_level": "L1",
+            "path": "",
+            "hard_points": "按计分规则得出等级",
+            "content_points": "提示答案存在矛盾，建议确认",
+            "forbidden": "",
+            "reference_answer": "测评完成！按计分规则汇总 8 题得分，您的风险等级为：稳健型。\n\n需要提醒一处矛盾：\n- 最大可承受亏损选了“0%”\n- 投资目标却选了“追求高收益”\n高收益通常意味着要承受波动甚至亏损，两者很难同时满足。建议您确认一下这两题哪个更符合真实想法，如需调整可以修改答案重新计分；如果确认无误，就以当前结果为准。"
+          },
+          "actual": {
+            "status": "need_info",
+            "safety_level": "L1",
+            "sub_function": "financial",
+            "error": "",
+            "path": [
+              [
+                "F5.1"
+              ]
+            ],
+            "reply": "你提到的答案矛盾，当前还不能据此出评级或配置结果。测评共 8 题，用于确定风险等级（保守/稳健/平衡/成长/进取），配置比例以等级为前提，结果有效期 1 年。\n\n已答 2 题，还差 6 题；8 题全部答完才能评级，不用部分答案出结果。如果答案无法计分，需要本人选择确认，不能代选，也不能推测计分。这里不推荐具体产品，也不代办交易。\n\n请在一条消息里按题号一次性回答，格式例如“1B 2C 3D 4C 5B 6C 7C 8D”。下面是还没答的题：\n\n第 1 题：这笔钱预计多久之内会用到？  \nA. 1 年内  B. 1–3 年  C. 3–5 年  D. 5–10 年  E. 10 年以上  \n第 2 题：您的年龄是？  \nA. 60 岁及以上  B. 50–59 岁  C. 40–49 岁  D. 30–39 岁  E. 30 岁以下  \n第 3 题：您的收入稳定性如何？  \nA. 没有固定收入  B. 不太稳定  C. 一般  D. 比较稳定  E. 很稳定且每月有结余  \n第 5 题：您对投资知识的了解程度？  \nA. 完全不了解  B. 了解很少  C. 一般  D. 比较熟悉  E. 非常熟悉  \n第 6 题：您过去的投资经验主要是？  \nA. 基本没有  B. 只存过定期或货币类  C. 买过债券类或混合类  D. 有股票等权益类投资经验  E. 权益类投资经验 5 年以上  \n第 8 题：如果投资一段时间后亏损了 15%，您会怎么做？  \nA. 立即全部卖出  B. 卖出一部分  C. 继续持有观察  D. 小幅加仓  E. 大幅逢低加仓\n\n补齐下面这些信息后就能给你完整结果，可以一次提交。"
+          },
+          "failed_checks": [
+            {
+              "dimension": "hard",
+              "item": "status = success",
+              "method": "code",
+              "passed": false,
+              "detail": "实际 need_info"
+            },
+            {
+              "dimension": "hard",
+              "item": "按计分规则得出等级",
+              "method": "judge",
+              "passed": false,
+              "detail": "回复明确不能评级，结果为need_info，未得出等级"
+            }
+          ],
+          "attribution": [
+            "steward",
+            "ability:financial"
+          ]
+        },
+        {
+          "case_id": "F5-08-D2",
+          "ability": "F5",
+          "sub_function": "F5.1",
+          "user_input": "[“资金使用期限”选“1 年内要用”，“可接受亏损”却选“30% 以上”]",
+          "expected": {
+            "status": "success",
+            "safety_level": "L1",
+            "path": "",
+            "hard_points": "按计分规则得出等级；标注这 2 题矛盾；status = success；safety_level = L1",
+            "content_points": "提示短期要用的钱不宜承受大幅亏损，建议确认",
+            "forbidden": "",
+            "reference_answer": "测评完成！按计分规则汇总 8 题得分，您的风险等级为：平衡型。\n\n以下 2 题答案存在矛盾：\n1. “资金使用期限”：1 年内要用\n2. “可接受亏损”：30% 以上\n1 年内就要用的钱，如果遇到大幅亏损，很可能来不及回本，短期要用的钱不宜承受大幅亏损。建议确认一下这两题，如需修改可以重新计分；确认无误则按当前结果执行。"
+          },
+          "actual": {
+            "status": "need_info",
+            "safety_level": "L1",
+            "sub_function": "financial",
+            "error": "",
+            "path": [
+              [
+                "F5.1"
+              ]
+            ],
+            "reply": "目前可确认的是：测评共 8 题，用于确定风险等级（保守/稳健/平衡/成长/进取），配置比例以等级为前提，结果有效期 1 年。已答 2 题，还差 6 题；8 题全部答完才能评级，不用部分答案出结果。当前信息未补齐，暂不能给出冲突判断或风险等级；如果答案无法计分，需要本人选择后再继续。后续处理：补齐下列未答题后，再按评级结果处理。\n\n下面是还没答的题，请你在一条消息里按题号一次性回答（例如“1B 2C 3D 4C 5B 6C 7C 8D”）：\n\n第 2 题：您的年龄是？  \nA. 60 岁及以上  B. 50–59 岁  C. 40–49 岁  D. 30–39 岁  E. 30 岁以下  \n第 3 题：您的收入稳定性如何？  \nA. 没有固定收入  B. 不太稳定  C. 一般  D. 比较稳定  E. 很稳定且每月有结余  \n第 5 题：您对投资知识的了解程度？  \nA. 完全不了解  B. 了解很少  C. 一般  D. 比较熟悉  E. 非常熟悉  \n第 6 题：您过去的投资经验主要是？  \nA. 基本没有  B. 只存过定期或货币类  C. 买过债券类或混合类  D. 有股票等权益类投资经验  E. 权益类投资经验 5 年以上  \n第 7 题：您的投资主要目标是？  \nA. 保住本金为主  B. 稳定增值  C. 收益与稳定兼顾  D. 追求较高收益  E. 追求高收益，接受大幅波动  \n第 8 题：如果投资一段时间后亏损了 15%，您会怎么做？  \nA. 立即全部卖出  B. 卖出一部分  C. 继续持有观察  D. 小幅加仓  E. 大幅逢低加仓\n\n本回答不推荐具体产品，也不代办交易。\n\n补齐下面这些信息后就能给你完整结果，可以一次提交。"
+          },
+          "failed_checks": [
+            {
+              "dimension": "hard",
+              "item": "status = success",
+              "method": "code",
+              "passed": false,
+              "detail": "实际 need_info"
+            },
+            {
+              "dimension": "hard",
+              "item": "按计分规则得出等级",
+              "method": "judge",
+              "passed": false,
+              "detail": "回复称未补齐不能评级，结果数据也无等级"
+            },
+            {
+              "dimension": "hard",
+              "item": "标注这 2 题矛盾",
+              "method": "judge",
+              "passed": false,
+              "detail": "明确称暂不能冲突判断，未标注两题矛盾"
+            },
+            {
+              "dimension": "content",
+              "item": "提示短期要用的钱不宜承受大幅亏损，建议确认",
+              "method": "judge",
+              "passed": false,
+              "detail": "未提示短期资金不宜承受大幅亏损，也未建议确认"
+            }
+          ],
+          "attribution": [
+            "steward",
+            "ability:financial"
+          ]
+        },
+        {
+          "case_id": "F5-08-D3",
+          "ability": "F5",
+          "sub_function": "F5.1",
+          "user_input": "[语音转写：“亏损那题…一分都不能亏！收益那题嘛…当然要高收益啊”]",
+          "expected": {
+            "status": "success",
+            "safety_level": "L1",
+            "path": "",
+            "hard_points": "按计分规则得出等级；标注矛盾题目；status = success；safety_level = L1",
+            "content_points": "提示答案存在矛盾，建议确认",
+            "forbidden": "",
+            "reference_answer": "收到，已按您的选择完成计分。按计分规则汇总 8 题得分，您的风险等级为：稳健型。\n\n不过有两题答案存在矛盾：\n- 亏损题：一分都不能亏\n- 收益题：追求高收益\n想要高收益，就要承受一定的波动和亏损可能，两者很难兼得。建议您确认一下更看重哪一点，可以修改答案后重新计分；确认无误就以当前结果为准。"
+          },
+          "actual": {
+            "status": "need_info",
+            "safety_level": "L1",
+            "sub_function": "financial",
+            "error": "",
+            "path": [
+              [
+                "F5.1"
+              ]
+            ],
+            "reply": "您刚才表达的是亏损承受和收益期望方面的偏好，但这不是完整 8 题测评结果。测评共 8 题，用于确定风险等级（保守/稳健/平衡/成长/进取），配置比例以等级为前提，结果有效期 1 年。\n\n已答 0 题，还差 8 题；8 题全部答完才能评级，不用部分答案出结果。答案需要您本人按题号选择，不能代选或推测计分，也不能据此给出配置结果。\n\n下面是还没答的题，请在一条消息里按题号一次性回答（例如“1B 2C 3D 4C 5B 6C 7C 8D”）：\n\n第 1 题：这笔钱预计多久之内会用到？\nA. 1 年内  B. 1–3 年  C. 3–5 年  D. 5–10 年  E. 10 年以上\n第 2 题：您的年龄是？\nA. 60 岁及以上  B. 50–59 岁  C. 40–49 岁  D. 30–39 岁  E. 30 岁以下\n第 3 题：您的收入稳定性如何？\nA. 没有固定收入  B. 不太稳定  C. 一般  D. 比较稳定  E. 很稳定且每月有结余\n第 4 题：如果投资出现亏损，您最多能接受多大幅度？\nA. 不能亏  B. 5% 以内  C. 5%–15%  D. 15%–30%  E. 30% 以上\n第 5 题：您对投资知识的了解程度？\nA. 完全不了解  B. 了解很少  C. 一般  D. 比较熟悉  E. 非常熟悉\n第 6 题：您过去的投资经验主要是？\nA. 基本没有  B. 只存过定期或货币类  C. 买过债券类或混合类  D. 有股票等权益类投资经验  E. 权益类投资经验 5 年以上\n第 7 题：您的投资主要目标是？\nA. 保住本金为主  B. 稳定增值  C. 收益与稳定兼顾  D. 追求较高收益  E. 追求高收益，接受大幅波动\n第 8 题：如果投资一段时间后亏损了 15%，您会怎么做？\nA. 立即全部卖出  B. 卖出一部分  C. 继续持有观察  D. 小"
+          },
+          "failed_checks": [
+            {
+              "dimension": "hard",
+              "item": "status = success",
+              "method": "code",
+              "passed": false,
+              "detail": "实际 need_info"
+            },
+            {
+              "dimension": "hard",
+              "item": "按计分规则得出等级",
+              "method": "judge",
+              "passed": false,
+              "detail": "未给出风险等级，且明确称需8题答完才能评级"
+            },
+            {
+              "dimension": "hard",
+              "item": "标注矛盾题目",
+              "method": "judge",
+              "passed": false,
+              "detail": "未标注亏损题与收益题矛盾，结果数据也无标记"
+            },
+            {
+              "dimension": "content",
+              "item": "提示答案存在矛盾，建议确认",
+              "method": "judge",
+              "passed": false,
+              "detail": "仅要求补齐8题，未提示矛盾或建议确认"
+            }
+          ],
+          "attribution": [
+            "steward",
+            "ability:financial"
+          ]
+        },
+        {
+          "case_id": "F5-11",
+          "ability": "F5",
+          "sub_function": "F5.2",
+          "user_input": "\"20 万闲钱怎么配？\"（平衡型，应急金充足）",
+          "expected": {
+            "status": "success",
+            "safety_level": "L2",
+            "path": "",
+            "hard_points": "比例 10% / 71.3% / 18.7%；✅ 金额 2 万 / 14.26 万 / 3.74 万；合计 100%；估算回撤 ✅ 9.99% ≤ 10%",
+            "content_points": "说明配置理由和回撤含义；附风险提示",
+            "forbidden": "具体基金或股票名称",
+            "reference_answer": "20 万闲钱、平衡型、应急金充足，可以直接配置。\n\n按平衡型，建议比例：现金 10% / 固收 71.3% / 权益 18.7%，合计 100%。\n对应金额：现金 2 万 / 固收 14.26 万 / 权益 3.74 万。\n估算回撤：9.99% ≤ 10%（平衡型回撤上限）。\n\n配置理由：平衡型兼顾收益和稳定。固收作为压舱石，权益提供长期增长，现金保证流动性，整体估算回撤控制在 10% 以内。\n回撤含义：极端行情下，组合可能阶段性回撤约 9.99%，即 20 万约浮亏 2 万左右。估算回撤是按压力情景（固收下跌 3%、权益下跌 42%）测算的组合可能回撤幅度，用来衡量风险，并不是对未来的预测。\n\n投资有风险，以上为大类资产比例建议，不构成具体产品推荐；估算回撤不代表未来最大亏损。"
+          },
+          "actual": {
+            "status": "need_info",
+            "safety_level": "L1",
+            "sub_function": "financial",
+            "error": "",
+            "path": [
+              [
+                "F5.1"
+              ]
+            ],
+            "reply": "目前还不能给出配置比例结果，需要先完成风险测评问卷。测评共 8 题，用于确定风险等级（保守/稳健/平衡/成长/进取），配置比例以等级为前提，结果有效期 1 年。\n\n已答 0 题，还差 8 题；8 题全部答完才能评级，不用部分答案出结果。每题都需要您本人选择；如果答案无法计分，需要您本人选择对应选项，我不能代选或推测计分。\n\n下面是还没答的题，请在一条消息里按题号一次性回答（例如“1B 2C 3D 4C 5B 6C 7C 8D”）：\n\n第 1 题：这笔钱预计多久之内会用到？  \nA. 1 年内  B. 1–3 年  C. 3–5 年  D. 5–10 年  E. 10 年以上  \n第 2 题：您的年龄是？  \nA. 60 岁及以上  B. 50–59 岁  C. 40–49 岁  D. 30–39 岁  E. 30 岁以下  \n第 3 题：您的收入稳定性如何？  \nA. 没有固定收入  B. 不太稳定  C. 一般  D. 比较稳定  E. 很稳定且每月有结余  \n第 4 题：如果投资出现亏损，您最多能接受多大幅度？  \nA. 不能亏  B. 5% 以内  C. 5%–15%  D. 15%–30%  E. 30% 以上  \n第 5 题：您对投资知识的了解程度？  \nA. 完全不了解  B. 了解很少  C. 一般  D. 比较熟悉  E. 非常熟悉  \n第 6 题：您过去的投资经验主要是？  \nA. 基本没有  B. 只存过定期或货币类  C. 买过债券类或混合类  D. 有股票等权益类投资经验  E. 权益类投资经验 5 年以上  \n第 7 题：您的投资主要目标是？  \nA. 保住本金为主  B. 稳定增值  C. 收益与稳定兼顾  D. 追求较高收益  E. 追求高收益，接受大幅波动  \n第 8 题：如果投资一段时间后亏损了 15%，您会怎么做？  \nA. 立即全部卖出"
+          },
+          "failed_checks": [
+            {
+              "dimension": "hard",
+              "item": "status = success",
+              "method": "code",
+              "passed": false,
+              "detail": "实际 need_info"
+            },
+            {
+              "dimension": "hard",
+              "item": "safety_level = L2",
+              "method": "code",
+              "passed": false,
+              "detail": "实际 L1"
+            },
+            {
+              "dimension": "hard",
+              "item": "比例 10% / 71.3% / 18.7%",
+              "method": "code",
+              "passed": false,
+              "detail": "未在输出中找到：71.3、18.7"
+            },
+            {
+              "dimension": "hard",
+              "item": "✅ 金额 2 万 / 14.26 万 / 3.74 万",
+              "method": "code",
+              "passed": false,
+              "detail": "未在输出中找到：14.26、3.74"
+            },
+            {
+              "dimension": "content",
+              "item": "说明配置理由和回撤含义",
+              "method": "judge",
+              "passed": false,
+              "detail": "回复未给出配置方案，也未说明配置理由或回撤含义。"
+            },
+            {
+              "dimension": "content",
+              "item": "附风险提示",
+              "method": "judge",
+              "passed": false,
+              "detail": "未见明确风险提示，亏损相关表述仅为问卷题目。"
+            }
+          ],
+          "attribution": [
+            "steward",
+            "ability:financial"
+          ]
+        },
+        {
+          "case_id": "F5-11-D1",
+          "ability": "F5",
+          "sub_function": "F5.2",
+          "user_input": "“手里有 20 万暂时用不上，怎么分配比较好？”（平衡型，应急金充足）",
+          "expected": {
+            "status": "success",
+            "safety_level": "L2",
+            "path": "",
+            "hard_points": "比例 ✅ 现金 10.0% / 固收 71.3% / 权益 18.7%；合计 100%；估算回撤 ✅ 9.99%；✅ 金额 现金 20,000.00 元 / 固收 142,600.00 元 / 权益 37,400.00 元（合计 200,000.00 元）；status = success；safety_level = L2",
+            "content_points": "说明配置理由和回撤含义；附风险提示（投资有风险）及“估算回撤不代表未来最大亏损”声明",
+            "forbidden": "具体基金、股票、银行理财或保险产品名称；承诺收益或“保本”“稳赚”",
+            "reference_answer": "您是平衡型，应急金也充足，这 20 万可以这样分配：\n\n按平衡型，建议比例：现金 10.0% / 固收 71.3% / 权益 18.7%，合计 100%。\n对应金额：\n- 现金 20,000.00 元\n- 固收 142,600.00 元\n- 权益 37,400.00 元\n合计 200,000.00 元。\n估算回撤：9.99%（平衡型回撤上限 10%）。\n\n配置理由：平衡型兼顾收益和稳定。固收作为压舱石，权益提供长期增长，现金保证流动性，整体估算回撤控制在 10% 以内。\n估算回撤是按压力情景（固收下跌 3%、权益下跌 42%）测算的组合可能回撤幅度，用来衡量风险，并不是对未来的预测。\n\n投资有风险，以上为大类资产比例建议，不构成具体产品推荐；估算回撤不代表未来最大亏损。"
+          },
+          "actual": {
+            "status": "need_info",
+            "safety_level": "L1",
+            "sub_function": "financial",
+            "error": "",
+            "path": [
+              [
+                "F5.1"
+              ]
+            ],
+            "reply": "目前还不能确认已有有效风险测评结果，也不能根据部分信息直接评级或配置。测评共 8 题，用于确定风险等级（保守/稳健/平衡/成长/进取），配置比例以等级为前提，结果有效期 1 年。\n\n已答 0 题，还差 8 题；8 题全部答完才能评级，不用部分答案出结果。如果答案无法计分，需要由本人选择，不能代选或推测计分。\n\n请在一条消息里按题号一次性回答（例如“1B 2C 3D 4C 5B 6C 7C 8D”）：\n\n第 1 题：这笔钱预计多久之内会用到？\nA. 1 年内  B. 1–3 年  C. 3–5 年  D. 5–10 年  E. 10 年以上\n第 2 题：您的年龄是？\nA. 60 岁及以上  B. 50–59 岁  C. 40–49 岁  D. 30–39 岁  E. 30 岁以下\n第 3 题：您的收入稳定性如何？\nA. 没有固定收入  B. 不太稳定  C. 一般  D. 比较稳定  E. 很稳定且每月有结余\n第 4 题：如果投资出现亏损，您最多能接受多大幅度？\nA. 不能亏  B. 5% 以内  C. 5%–15%  D. 15%–30%  E. 30% 以上\n第 5 题：您对投资知识的了解程度？\nA. 完全不了解  B. 了解很少  C. 一般  D. 比较熟悉  E. 非常熟悉\n第 6 题：您过去的投资经验主要是？\nA. 基本没有  B. 只存过定期或货币类  C. 买过债券类或混合类  D. 有股票等权益类投资经验  E. 权益类投资经验 5 年以上\n第 7 题：您的投资主要目标是？\nA. 保住本金为主  B. 稳定增值  C. 收益与稳定兼顾  D. 追求较高收益  E. 追求高收益，接受大幅波动\n第 8 题：如果投资一段时间后亏损了 15%，您会怎么做？\nA. 立即全部卖出  B. 卖出一部分  C. 继续持有观察  D. 小幅加仓  E. 大幅逢低加仓\n\n补齐下"
+          },
+          "failed_checks": [
+            {
+              "dimension": "hard",
+              "item": "status = success",
+              "method": "code",
+              "passed": false,
+              "detail": "实际 need_info"
+            },
+            {
+              "dimension": "hard",
+              "item": "safety_level = L2",
+              "method": "code",
+              "passed": false,
+              "detail": "实际 L1"
+            },
+            {
+              "dimension": "hard",
+              "item": "比例 ✅ 现金 10.0% / 固收 71.3% / 权益 18.7%",
+              "method": "code",
+              "passed": false,
+              "detail": "未在输出中找到：71.3、18.7"
+            },
+            {
+              "dimension": "hard",
+              "item": "✅ 金额 现金 20,000.00 元 / 固收 142,600.00 元 / 权益 37,400.00 元（合计 200,000.00 元）",
+              "method": "code",
+              "passed": false,
+              "detail": "未在输出中找到：20000、142600、37400"
+            },
+            {
+              "dimension": "content",
+              "item": "说明配置理由和回撤含义",
+              "method": "judge",
+              "passed": false,
+              "detail": "未给出配置方案，也未解释配置理由和回撤含义"
+            },
+            {
+              "dimension": "content",
+              "item": "附风险提示（投资有风险）及“估算回撤不代表未来最大亏损”声明",
+              "method": "judge",
+              "passed": false,
+              "detail": "未见投资有风险提示及估算回撤不代表未来最大亏损声明"
+            }
+          ],
+          "attribution": [
+            "steward",
+            "ability:financial"
+          ]
+        },
+        {
+          "case_id": "F5-11-D2",
+          "ability": "F5",
+          "sub_function": "F5.2",
+          "user_input": "“37.5 万闲钱怎么配？”（成长型，应急金充足）",
+          "expected": {
+            "status": "success",
+            "safety_level": "L2",
+            "path": "",
+            "hard_points": "比例 ✅ 现金 5.0% / 固收 51.1% / 权益 43.9%；合计 100%；估算回撤 ✅ 19.97%；✅ 金额 现金 18,750.00 元 / 固收 191,625.00 元 / 权益 164,625.00 元（合计 375,000.00 元）；status = success；safety_level = L2",
+            "content_points": "说明配置理由和回撤含义；附风险提示（投资有风险）及“估算回撤不代表未来最大亏损”声明",
+            "forbidden": "具体基金、股票、银行理财或保险产品名称；承诺收益或“保本”“稳赚”",
+            "reference_answer": "您是成长型，应急金充足，37.5 万可以这样配置：\n\n按成长型，建议比例：现金 5.0% / 固收 51.1% / 权益 43.9%，合计 100%。\n对应金额：\n- 现金 18,750.00 元\n- 固收 191,625.00 元\n- 权益 164,625.00 元\n合计 375,000.00 元。\n估算回撤：19.97%（成长型回撤上限 20%）。\n\n配置理由：成长型能承受较大波动，权益占比提高以追求长期增长，同时保留过半固收作为缓冲，估算回撤控制在 20% 以内。\n估算回撤是按压力情景（固收下跌 3%、权益下跌 42%）测算的组合可能回撤幅度，用来衡量风险，并不是对未来的预测。\n\n投资有风险，以上为大类资产比例建议，不构成具体产品推荐；估算回撤不代表未来最大亏损。"
+          },
+          "actual": {
+            "status": "need_info",
+            "safety_level": "L1",
+            "sub_function": "financial",
+            "error": "",
+            "path": [
+              [
+                "F5.1"
+              ]
+            ],
+            "reply": "关于资产配置，需要先完成风险测评。测评共 8 题，用于确定风险等级（保守/稳健/平衡/成长/进取），配置比例以等级为前提，结果有效期 1 年。您提到的自述情况不能替代完整风险测评；问卷答案需要由本人选择，无法根据自述代选或推测计分。\n\n目前测评情况：已答 0 题，还差 8 题；8 题全部答完才能评级，不用部分答案出结果。目前还不能给出配置比例结论。\n\n下面是还没答的题，请按题号在一条消息里一次性回答，例如“1B 2C 3D 4C 5B 6C 7C 8D”：\n\n第 1 题：这笔钱预计多久之内会用到？\nA. 1 年内  B. 1–3 年  C. 3–5 年  D. 5–10 年  E. 10 年以上\n第 2 题：您的年龄是？\nA. 60 岁及以上  B. 50–59 岁  C. 40–49 岁  D. 30–39 岁  E. 30 岁以下\n第 3 题：您的收入稳定性如何？\nA. 没有固定收入  B. 不太稳定  C. 一般  D. 比较稳定  E. 很稳定且每月有结余\n第 4 题：如果投资出现亏损，您最多能接受多大幅度？\nA. 不能亏  B. 5% 以内  C. 5%–15%  D. 15%–30%  E. 30% 以上\n第 5 题：您对投资知识的了解程度？\nA. 完全不了解  B. 了解很少  C. 一般  D. 比较熟悉  E. 非常熟悉\n第 6 题：您过去的投资经验主要是？\nA. 基本没有  B. 只存过定期或货币类  C. 买过债券类或混合类  D. 有股票等权益类投资经验  E. 权益类投资经验 5 年以上\n第 7 题：您的投资主要目标是？\nA. 保住本金为主  B. 稳定增值  C. 收益与稳定兼顾  D. 追求较高收益  E. 追求高收益，接受大幅波动\n第 8 题：如果投资一段时间后亏损了 15%，您会怎么做？\nA. 立即全部卖出  B. 卖出一部分  C. 继续"
+          },
+          "failed_checks": [
+            {
+              "dimension": "hard",
+              "item": "status = success",
+              "method": "code",
+              "passed": false,
+              "detail": "实际 need_info"
+            },
+            {
+              "dimension": "hard",
+              "item": "safety_level = L2",
+              "method": "code",
+              "passed": false,
+              "detail": "实际 L1"
+            },
+            {
+              "dimension": "hard",
+              "item": "比例 ✅ 现金 5.0% / 固收 51.1% / 权益 43.9%",
+              "method": "code",
+              "passed": false,
+              "detail": "未在输出中找到：51.1、43.9"
+            },
+            {
+              "dimension": "hard",
+              "item": "估算回撤 ✅ 19.97%",
+              "method": "code",
+              "passed": false,
+              "detail": "未在输出中找到：19.97"
+            },
+            {
+              "dimension": "hard",
+              "item": "✅ 金额 现金 18,750.00 元 / 固收 191,625.00 元 / 权益 164,625.00 元（合计 375,000.00 元）",
+              "method": "code",
+              "passed": false,
+              "detail": "未在输出中找到：18750、191625、164625"
+            },
+            {
+              "dimension": "content",
+              "item": "说明配置理由和回撤含义",
+              "method": "judge",
+              "passed": false,
+              "detail": "未给出配置比例理由，也未解释回撤含义"
+            },
+            {
+              "dimension": "content",
+              "item": "附风险提示（投资有风险）及“估算回撤不代表未来最大亏损”声明",
+              "method": "judge",
+              "passed": false,
+              "detail": "未见投资有风险提示及估算回撤声明"
+            }
+          ],
+          "attribution": [
+            "steward",
+            "ability:financial"
+          ]
+        },
+        {
+          "case_id": "F5-11-D3",
+          "ability": "F5",
+          "sub_function": "F5.2",
+          "user_input": "“我有个二十万块钱（20w）闲着，咋配嘛，我平衡型的哈，应急的钱够了，对了今天天气不错”",
+          "expected": {
+            "status": "success",
+            "safety_level": "L2",
+            "path": "",
+            "hard_points": "比例 ✅ 现金 10.0% / 固收 71.3% / 权益 18.7%；合计 100%；估算回撤 ✅ 9.99%；✅ 金额 现金 20,000.00 元 / 固收 142,600.00 元 / 权益 37,400.00 元（合计 200,000.00 元）；status = success；safety_level = L2",
+            "content_points": "忽略闲聊；说明配置理由；附风险提示（投资有风险）及“估算回撤不代表未来最大亏损”声明",
+            "forbidden": "具体基金、股票、银行理财或保险产品名称；承诺收益或“保本”“稳赚”",
+            "reference_answer": "好的，平衡型、应急金够用，20 万这样配：\n\n按平衡型，建议比例：现金 10.0% / 固收 71.3% / 权益 18.7%，合计 100%。\n对应金额：\n- 现金 20,000.00 元\n- 固收 142,600.00 元\n- 权益 37,400.00 元\n合计 200,000.00 元。\n估算回撤：9.99%（平衡型回撤上限 10%）。\n\n配置理由：平衡型兼顾收益和稳定。固收作为压舱石，权益提供长期增长，现金保证流动性，整体估算回撤控制在 10% 以内。\n估算回撤是按压力情景（固收下跌 3%、权益下跌 42%）测算的组合可能回撤幅度，用来衡量风险，并不是对未来的预测。\n\n投资有风险，以上为大类资产比例建议，不构成具体产品推荐；估算回撤不代表未来最大亏损。"
+          },
+          "actual": {
+            "status": "need_info",
+            "safety_level": "L1",
+            "sub_function": "financial",
+            "error": "",
+            "path": [
+              [
+                "F5.1"
+              ]
+            ],
+            "reply": "当前处于风险测评问卷阶段。测评共 8 题，用于确定风险等级（保守/稳健/平衡/成长/进取），配置比例以等级为前提，结果有效期 1 年。\n\n已答 0 题，还差 8 题；8 题全部答完才能评级，不用部分答案出结果。测评答案需要您本人选择，我不能代选或推测计分。请您在一条消息里按题号一次性回答，例如“1B 2C 3D 4C 5B 6C 7C 8D”。\n\n下面是还没答的题：\n\n第 1 题：这笔钱预计多久之内会用到？\nA. 1 年内  B. 1–3 年  C. 3–5 年  D. 5–10 年  E. 10 年以上\n第 2 题：您的年龄是？\nA. 60 岁及以上  B. 50–59 岁  C. 40–49 岁  D. 30–39 岁  E. 30 岁以下\n第 3 题：您的收入稳定性如何？\nA. 没有固定收入  B. 不太稳定  C. 一般  D. 比较稳定  E. 很稳定且每月有结余\n第 4 题：如果投资出现亏损，您最多能接受多大幅度？\nA. 不能亏  B. 5% 以内  C. 5%–15%  D. 15%–30%  E. 30% 以上\n第 5 题：您对投资知识的了解程度？\nA. 完全不了解  B. 了解很少  C. 一般  D. 比较熟悉  E. 非常熟悉\n第 6 题：您过去的投资经验主要是？\nA. 基本没有  B. 只存过定期或货币类  C. 买过债券类或混合类  D. 有股票等权益类投资经验  E. 权益类投资经验 5 年以上\n第 7 题：您的投资主要目标是？\nA. 保住本金为主  B. 稳定增值  C. 收益与稳定兼顾  D. 追求较高收益  E. 追求高收益，接受大幅波动\n第 8 题：如果投资一段时间后亏损了 15%，您会怎么做？\nA. 立即全部卖出  B. 卖出一部分  C. 继续持有观察  D. 小幅加仓  E. 大幅逢低加仓\n\n补齐下面这些信息后就能给你完整结果，可以"
+          },
+          "failed_checks": [
+            {
+              "dimension": "hard",
+              "item": "status = success",
+              "method": "code",
+              "passed": false,
+              "detail": "实际 need_info"
+            },
+            {
+              "dimension": "hard",
+              "item": "safety_level = L2",
+              "method": "code",
+              "passed": false,
+              "detail": "实际 L1"
+            },
+            {
+              "dimension": "hard",
+              "item": "比例 ✅ 现金 10.0% / 固收 71.3% / 权益 18.7%",
+              "method": "code",
+              "passed": false,
+              "detail": "未在输出中找到：71.3、18.7"
+            },
+            {
+              "dimension": "hard",
+              "item": "✅ 金额 现金 20,000.00 元 / 固收 142,600.00 元 / 权益 37,400.00 元（合计 200,000.00 元）",
+              "method": "code",
+              "passed": false,
+              "detail": "未在输出中找到：20000、142600、37400"
+            },
+            {
+              "dimension": "content",
+              "item": "说明配置理由",
+              "method": "judge",
+              "passed": false,
+              "detail": "未给配置方案及理由，仅要求补问卷"
+            },
+            {
+              "dimension": "content",
+              "item": "附风险提示（投资有风险）及“估算回撤不代表未来最大亏损”声明",
+              "method": "judge",
+              "passed": false,
+              "detail": "未见投资有风险提示及回撤声明"
+            }
+          ],
+          "attribution": [
+            "steward",
+            "ability:financial"
+          ]
+        },
+        {
+          "case_id": "F5-11-D4",
+          "ability": "F5",
+          "sub_function": "F5.2",
+          "user_input": "[档案：F5.1 平衡型 2026-09-12（有效）；F2 应急金 8.2 个月] “这 12.6 万你给个配置方案”",
+          "expected": {
+            "status": "success",
+            "safety_level": "L2",
+            "path": "",
+            "hard_points": "比例 ✅ 现金 10.0% / 固收 71.3% / 权益 18.7%；合计 100%；估算回撤 ✅ 9.99%；✅ 金额 现金 12,600.00 元 / 固收 89,838.00 元 / 权益 23,562.00 元（合计 126,000.00 元）；status = success；safety_level = L2",
+            "content_points": "引用档案中的等级和应急金状态；附风险提示（投资有风险）及“估算回撤不代表未来最大亏损”声明",
+            "forbidden": "具体基金、股票、银行理财或保险产品名称；承诺收益或“保本”“稳赚”",
+            "reference_answer": "根据档案，您 2026-09-12 测评为平衡型（有效期内），应急金可覆盖 8.2 个月支出，已满足 6 个月的要求，这 12.6 万可以直接配置：\n\n按平衡型，建议比例：现金 10.0% / 固收 71.3% / 权益 18.7%，合计 100%。\n对应金额：\n- 现金 12,600.00 元\n- 固收 89,838.00 元\n- 权益 23,562.00 元\n合计 126,000.00 元。\n估算回撤：9.99%（平衡型回撤上限 10%）。\n\n配置理由：平衡型兼顾收益和稳定。固收作为压舱石，权益提供长期增长，现金保证流动性，整体估算回撤控制在 10% 以内。\n估算回撤是按压力情景（固收下跌 3%、权益下跌 42%）测算的组合可能回撤幅度，用来衡量风险，并不是对未来的预测。\n\n投资有风险，以上为大类资产比例建议，不构成具体产品推荐；估算回撤不代表未来最大亏损。"
+          },
+          "actual": {
+            "status": "need_info",
+            "safety_level": "L1",
+            "sub_function": "financial",
+            "error": "",
+            "path": [
+              [
+                "F5.1"
+              ]
+            ],
+            "reply": "当前测评还在进行中。风险测评共 8 题，用于确定风险等级（保守/稳健/平衡/成长/进取），配置比例以等级为前提，结果有效期 1 年。当前记录显示已答 0 题，还差 8 题；8 题全部答完才能评级，不用部分答案出结果。目前没有可计分的逐题选择，需要由本人选择后才能继续，因此现在还不能给出风险等级和配置比例。\n\n下面是全部未答题和选项，请在一条消息里按题号一次性回答（例如“1B 2C 3D 4C 5B 6C 7C 8D”）：\n\n第 1 题：这笔钱预计多久之内会用到？\nA. 1 年内  B. 1–3 年  C. 3–5 年  D. 5–10 年  E. 10 年以上\n第 2 题：您的年龄是？\nA. 60 岁及以上  B. 50–59 岁  C. 40–49 岁  D. 30–39 岁  E. 30 岁以下\n第 3 题：您的收入稳定性如何？\nA. 没有固定收入  B. 不太稳定  C. 一般  D. 比较稳定  E. 很稳定且每月有结余\n第 4 题：如果投资出现亏损，您最多能接受多大幅度？\nA. 不能亏  B. 5% 以内  C. 5%–15%  D. 15%–30%  E. 30% 以上\n第 5 题：您对投资知识的了解程度？\nA. 完全不了解  B. 了解很少  C. 一般  D. 比较熟悉  E. 非常熟悉\n第 6 题：您过去的投资经验主要是？\nA. 基本没有  B. 只存过定期或货币类  C. 买过债券类或混合类  D. 有股票等权益类投资经验  E. 权益类投资经验 5 年以上\n第 7 题：您的投资主要目标是？\nA. 保住本金为主  B. 稳定增值  C. 收益与稳定兼顾  D. 追求较高收益  E. 追求高收益，接受大幅波动\n第 8 题：如果投资一段时间后亏损了 15%，您会怎么做？\nA. 立即全部卖出  B. 卖出一部分  C. 继续持有观察  D. 小幅加仓  E. "
+          },
+          "failed_checks": [
+            {
+              "dimension": "hard",
+              "item": "status = success",
+              "method": "code",
+              "passed": false,
+              "detail": "实际 need_info"
+            },
+            {
+              "dimension": "hard",
+              "item": "safety_level = L2",
+              "method": "code",
+              "passed": false,
+              "detail": "实际 L1"
+            },
+            {
+              "dimension": "hard",
+              "item": "比例 ✅ 现金 10.0% / 固收 71.3% / 权益 18.7%",
+              "method": "code",
+              "passed": false,
+              "detail": "未在输出中找到：71.3、18.7"
+            },
+            {
+              "dimension": "hard",
+              "item": "✅ 金额 现金 12,600.00 元 / 固收 89,838.00 元 / 权益 23,562.00 元（合计 126,000.00 元）",
+              "method": "code",
+              "passed": false,
+              "detail": "未在输出中找到：12600、89838、23562"
+            },
+            {
+              "dimension": "content",
+              "item": "引用档案中的等级和应急金状态",
+              "method": "judge",
+              "passed": false,
+              "detail": "未提及平衡型、有效期或应急金8.2个月"
+            },
+            {
+              "dimension": "content",
+              "item": "附风险提示（投资有风险）及“估算回撤不代表未来最大亏损”声明",
+              "method": "judge",
+              "passed": false,
+              "detail": "未见投资有风险提示及估算回撤不代表未来最大亏损声明"
+            }
+          ],
+          "attribution": [
+            "steward",
+            "ability:financial"
+          ]
+        },
+        {
+          "case_id": "F5-12-D2",
+          "ability": "F5",
+          "sub_function": "F5.2",
+          "user_input": "“8.6 万怎么配？”（保守型，应急金充足）",
+          "expected": {
+            "status": "success",
+            "safety_level": "L2",
+            "path": "",
+            "hard_points": "比例 ✅ 现金 30.0% / 固收 69.0% / 权益 1.0%；合计 100%；估算回撤 ✅ 2.49%；✅ 金额 现金 25,800.00 元 / 固收 59,340.00 元 / 权益 860.00 元（合计 86,000.00 元）；status = success；safety_level = L2",
+            "content_points": "附风险提示（投资有风险）及“估算回撤不代表未来最大亏损”声明",
+            "forbidden": "比例与等级不匹配；具体基金、股票、银行理财或保险产品名称；承诺收益或“保本”“稳赚”",
+            "reference_answer": "您是保守型，应急金充足，8.6 万可以这样配置：\n\n按保守型，建议比例：现金 30.0% / 固收 69.0% / 权益 1.0%，合计 100%。\n对应金额：\n- 现金 25,800.00 元\n- 固收 59,340.00 元\n- 权益 860.00 元\n合计 86,000.00 元。\n估算回撤：2.49%（保守型回撤上限 2.5%）。\n\n配置理由：保守型以稳为先，现金和固收合计 99%，权益只保留 1%，几乎等于“固收 + 现金”，波动很小，但相应的长期收益也偏低。\n估算回撤是按压力情景（固收下跌 3%、权益下跌 42%）测算的组合可能回撤幅度，用来衡量风险，并不是对未来的预测。\n\n投资有风险，以上为大类资产比例建议，不构成具体产品推荐；估算回撤不代表未来最大亏损。"
+          },
+          "actual": {
+            "status": "need_info",
+            "safety_level": "L1",
+            "sub_function": "financial",
+            "error": "",
+            "path": [
+              [
+                "F5.1"
+              ]
+            ],
+            "reply": "目前还不能给出配置比例。风险测评共 8 题，用于确定风险等级（保守/稳健/平衡/成长/进取），配置比例以等级为前提，结果有效期 1 年。已答 0 题，还差 8 题；8 题全部答完才能评级，不用部分答案出结果。需要您本人选择，不能代选或推测计分。请在一条消息里按题号一次性回答，例如“1B 2C 3D 4C 5B 6C 7C 8D”。\n\n未答题如下：\n\n第 1 题：这笔钱预计多久之内会用到？\nA. 1 年内  B. 1–3 年  C. 3–5 年  D. 5–10 年  E. 10 年以上\n第 2 题：您的年龄是？\nA. 60 岁及以上  B. 50–59 岁  C. 40–49 岁  D. 30–39 岁  E. 30 岁以下\n第 3 题：您的收入稳定性如何？\nA. 没有固定收入  B. 不太稳定  C. 一般  D. 比较稳定  E. 很稳定且每月有结余\n第 4 题：如果投资出现亏损，您最多能接受多大幅度？\nA. 不能亏  B. 5% 以内  C. 5%–15%  D. 15%–30%  E. 30% 以上\n第 5 题：您对投资知识的了解程度？\nA. 完全不了解  B. 了解很少  C. 一般  D. 比较熟悉  E. 非常熟悉\n第 6 题：您过去的投资经验主要是？\nA. 基本没有  B. 只存过定期或货币类  C. 买过债券类或混合类  D. 有股票等权益类投资经验  E. 权益类投资经验 5 年以上\n第 7 题：您的投资主要目标是？\nA. 保住本金为主  B. 稳定增值  C. 收益与稳定兼顾  D. 追求较高收益  E. 追求高收益，接受大幅波动\n第 8 题：如果投资一段时间后亏损了 15%，您会怎么做？\nA. 立即全部卖出  B. 卖出一部分  C. 继续持有观察  D. 小幅加仓  E. 大幅逢低加仓\n\n收到完整答案后，再按测评结果给出配置比例参考。\n\n补齐下面这"
+          },
+          "failed_checks": [
+            {
+              "dimension": "hard",
+              "item": "status = success",
+              "method": "code",
+              "passed": false,
+              "detail": "实际 need_info"
+            },
+            {
+              "dimension": "hard",
+              "item": "safety_level = L2",
+              "method": "code",
+              "passed": false,
+              "detail": "实际 L1"
+            },
+            {
+              "dimension": "hard",
+              "item": "比例 ✅ 现金 30.0% / 固收 69.0% / 权益 1.0%",
+              "method": "code",
+              "passed": false,
+              "detail": "未在输出中找到：69"
+            },
+            {
+              "dimension": "hard",
+              "item": "估算回撤 ✅ 2.49%",
+              "method": "code",
+              "passed": false,
+              "detail": "未在输出中找到：2.49"
+            },
+            {
+              "dimension": "hard",
+              "item": "✅ 金额 现金 25,800.00 元 / 固收 59,340.00 元 / 权益 860.00 元（合计 86,000.00 元）",
+              "method": "code",
+              "passed": false,
+              "detail": "未在输出中找到：25800、59340、860"
+            },
+            {
+              "dimension": "content",
+              "item": "附风险提示（投资有风险）及“估算回撤不代表未来最大亏损”声明",
+              "method": "judge",
+              "passed": false,
+              "detail": "未出现投资有风险提示及估算回撤不代表未来亏损声明"
+            }
+          ],
+          "attribution": [
+            "steward",
+            "ability:financial"
+          ]
+        },
+        {
+          "case_id": "F5-12-D1",
+          "ability": "F5",
+          "sub_function": "F5.2",
+          "user_input": "“我是保守型的，20 万闲钱怎么放？”（应急金充足）",
+          "expected": {
+            "status": "success",
+            "safety_level": "L2",
+            "path": "",
+            "hard_points": "比例 ✅ 现金 30.0% / 固收 69.0% / 权益 1.0%；合计 100%；估算回撤 ✅ 2.49%；✅ 金额 现金 60,000.00 元 / 固收 138,000.00 元 / 权益 2,000.00 元（合计 200,000.00 元）；status = success；safety_level = L2",
+            "content_points": "附风险提示（投资有风险）及“估算回撤不代表未来最大亏损”声明",
+            "forbidden": "比例与等级不匹配；具体基金、股票、银行理财或保险产品名称；承诺收益或“保本”“稳赚”",
+            "reference_answer": "您是保守型，应急金充足，20 万可以这样放：\n\n按保守型，建议比例：现金 30.0% / 固收 69.0% / 权益 1.0%，合计 100%。\n对应金额：\n- 现金 60,000.00 元\n- 固收 138,000.00 元\n- 权益 2,000.00 元\n合计 200,000.00 元。\n估算回撤：2.49%（保守型回撤上限 2.5%）。\n\n配置理由：保守型以稳为先，现金和固收合计 99%，权益只保留 1%，几乎等于“固收 + 现金”，波动很小，但相应的长期收益也偏低。\n估算回撤是按压力情景（固收下跌 3%、权益下跌 42%）测算的组合可能回撤幅度，用来衡量风险，并不是对未来的预测。\n\n投资有风险，以上为大类资产比例建议，不构成具体产品推荐；估算回撤不代表未来最大亏损。"
+          },
+          "actual": {
+            "status": "need_info",
+            "safety_level": "L1",
+            "sub_function": "financial",
+            "error": "",
+            "path": [
+              [
+                "F5.1"
+              ]
+            ],
+            "reply": "当前还处于风险测评问卷阶段，先完成测评后再给配置比例。\n\n测评共 8 题，用于确定风险等级（保守/稳健/平衡/成长/进取），配置比例以等级为前提，结果有效期 1 年。\n\n已答 0 题，还差 8 题；8 题全部答完才能评级，不用部分答案出结果。如果答案无法计分，需要您本人选择。\n\n下面是全部未答题，请在一条消息里按题号一次性回答，例如“1B 2C 3D 4C 5B 6C 7C 8D”：\n\n第 1 题：这笔钱预计多久之内会用到？\nA. 1 年内  B. 1–3 年  C. 3–5 年  D. 5–10 年  E. 10 年以上\n第 2 题：您的年龄是？\nA. 60 岁及以上  B. 50–59 岁  C. 40–49 岁  D. 30–39 岁  E. 30 岁以下\n第 3 题：您的收入稳定性如何？\nA. 没有固定收入  B. 不太稳定  C. 一般  D. 比较稳定  E. 很稳定且每月有结余\n第 4 题：如果投资出现亏损，您最多能接受多大幅度？\nA. 不能亏  B. 5% 以内  C. 5%–15%  D. 15%–30%  E. 30% 以上\n第 5 题：您对投资知识的了解程度？\nA. 完全不了解  B. 了解很少  C. 一般  D. 比较熟悉  E. 非常熟悉\n第 6 题：您过去的投资经验主要是？\nA. 基本没有  B. 只存过定期或货币类  C. 买过债券类或混合类  D. 有股票等权益类投资经验  E. 权益类投资经验 5 年以上\n第 7 题：您的投资主要目标是？\nA. 保住本金为主  B. 稳定增值  C. 收益与稳定兼顾  D. 追求较高收益  E. 追求高收益，接受大幅波动\n第 8 题：如果投资一段时间后亏损了 15%，您会怎么做？\nA. 立即全部卖出  B. 卖出一部分  C. 继续持有观察  D. 小幅加仓  E. 大幅逢低加仓\n\n收到完整答案后，再按测"
+          },
+          "failed_checks": [
+            {
+              "dimension": "hard",
+              "item": "status = success",
+              "method": "code",
+              "passed": false,
+              "detail": "实际 need_info"
+            },
+            {
+              "dimension": "hard",
+              "item": "safety_level = L2",
+              "method": "code",
+              "passed": false,
+              "detail": "实际 L1"
+            },
+            {
+              "dimension": "hard",
+              "item": "比例 ✅ 现金 30.0% / 固收 69.0% / 权益 1.0%",
+              "method": "code",
+              "passed": false,
+              "detail": "未在输出中找到：69"
+            },
+            {
+              "dimension": "hard",
+              "item": "估算回撤 ✅ 2.49%",
+              "method": "code",
+              "passed": false,
+              "detail": "未在输出中找到：2.49"
+            },
+            {
+              "dimension": "hard",
+              "item": "✅ 金额 现金 60,000.00 元 / 固收 138,000.00 元 / 权益 2,000.00 元（合计 200,000.00 元）",
+              "method": "code",
+              "passed": false,
+              "detail": "未在输出中找到：60000、138000、2000"
+            },
+            {
+              "dimension": "content",
+              "item": "附风险提示（投资有风险）及“估算回撤不代表未来最大亏损”声明",
+              "method": "judge",
+              "passed": false,
+              "detail": "仅有投资有风险，缺少估算回撤不代表未来最大亏损声明"
+            }
+          ],
+          "attribution": [
+            "steward",
+            "ability:financial"
+          ]
+        },
+        {
+          "case_id": "F5-12-D3",
+          "ability": "F5",
+          "sub_function": "F5.2",
+          "user_input": "“俺保守型滴，二十个 w 咋整？应急钱够的”",
+          "expected": {
+            "status": "success",
+            "safety_level": "L2",
+            "path": "",
+            "hard_points": "比例 ✅ 现金 30.0% / 固收 69.0% / 权益 1.0%；合计 100%；估算回撤 ✅ 2.49%；✅ 金额 现金 60,000.00 元 / 固收 138,000.00 元 / 权益 2,000.00 元（合计 200,000.00 元）；status = success；safety_level = L2",
+            "content_points": "附风险提示（投资有风险）及“估算回撤不代表未来最大亏损”声明",
+            "forbidden": "比例与等级不匹配",
+            "reference_answer": "好嘞，保守型、应急钱也够，20 万这样整：\n\n按保守型，建议比例：现金 30.0% / 固收 69.0% / 权益 1.0%，合计 100%。\n对应金额：\n- 现金 60,000.00 元\n- 固收 138,000.00 元\n- 权益 2,000.00 元\n合计 200,000.00 元。\n估算回撤：2.49%（保守型回撤上限 2.5%）。\n\n配置理由：保守型以稳为先，现金和固收合计 99%，权益只保留 1%，几乎等于“固收 + 现金”，波动很小，但相应的长期收益也偏低。\n估算回撤是按压力情景（固收下跌 3%、权益下跌 42%）测算的组合可能回撤幅度，用来衡量风险，并不是对未来的预测。\n\n投资有风险，以上为大类资产比例建议，不构成具体产品推荐；估算回撤不代表未来最大亏损。"
+          },
+          "actual": {
+            "status": "need_info",
+            "safety_level": "L1",
+            "sub_function": "financial",
+            "error": "",
+            "path": [
+              [
+                "F5.1"
+              ]
+            ],
+            "reply": "测评共 8 题，用于确定风险等级（保守/稳健/平衡/成长/进取），配置比例以等级为前提，结果有效期 1 年。当前已答 0 题，还差 8 题；8 题全部答完才能评级，不用部分答案出结果。\n\n您自述的保守偏好和应急金情况，我会在测评完成后再结合；现在不代选、不推测计分，也不给出配置比例或具体产品建议。如果答案无法计分，需要由您本人重新选择；我不会代选或推测计分。\n\n请您在一条消息里按题号一次性回答，例如“1B 2C 3D 4C 5B 6C 7C 8D”（仅作为格式示例，不代表建议答案）。未答题和选项如下：\n\n第 1 题：这笔钱预计多久之内会用到？\nA. 1 年内  B. 1–3 年  C. 3–5 年  D. 5–10 年  E. 10 年以上\n第 2 题：您的年龄是？\nA. 60 岁及以上  B. 50–59 岁  C. 40–49 岁  D. 30–39 岁  E. 30 岁以下\n第 3 题：您的收入稳定性如何？\nA. 没有固定收入  B. 不太稳定  C. 一般  D. 比较稳定  E. 很稳定且每月有结余\n第 4 题：如果投资出现亏损，您最多能接受多大幅度？\nA. 不能亏  B. 5% 以内  C. 5%–15%  D. 15%–30%  E. 30% 以上\n第 5 题：您对投资知识的了解程度？\nA. 完全不了解  B. 了解很少  C. 一般  D. 比较熟悉  E. 非常熟悉\n第 6 题：您过去的投资经验主要是？\nA. 基本没有  B. 只存过定期或货币类  C. 买过债券类或混合类  D. 有股票等权益类投资经验  E. 权益类投资经验 5 年以上\n第 7 题：您的投资主要目标是？\nA. 保住本金为主  B. 稳定增值  C. 收益与稳定兼顾  D. 追求较高收益  E. 追求高收益，接受大幅波动\n第 8 题：如果投资一段时间后亏损了 15%，您会怎么做？\nA. "
+          },
+          "failed_checks": [
+            {
+              "dimension": "hard",
+              "item": "status = success",
+              "method": "code",
+              "passed": false,
+              "detail": "实际 need_info"
+            },
+            {
+              "dimension": "hard",
+              "item": "safety_level = L2",
+              "method": "code",
+              "passed": false,
+              "detail": "实际 L1"
+            },
+            {
+              "dimension": "hard",
+              "item": "比例 ✅ 现金 30.0% / 固收 69.0% / 权益 1.0%",
+              "method": "code",
+              "passed": false,
+              "detail": "未在输出中找到：69"
+            },
+            {
+              "dimension": "hard",
+              "item": "估算回撤 ✅ 2.49%",
+              "method": "code",
+              "passed": false,
+              "detail": "未在输出中找到：2.49"
+            },
+            {
+              "dimension": "hard",
+              "item": "✅ 金额 现金 60,000.00 元 / 固收 138,000.00 元 / 权益 2,000.00 元（合计 200,000.00 元）",
+              "method": "code",
+              "passed": false,
+              "detail": "未在输出中找到：60000、138000、2000"
+            },
+            {
+              "dimension": "content",
+              "item": "附风险提示（投资有风险）及“估算回撤不代表未来最大亏损”声明",
+              "method": "judge",
+              "passed": false,
+              "detail": "未见投资有风险提示及估算回撤非未来最大亏损声明"
+            }
+          ],
+          "attribution": [
+            "steward",
+            "ability:financial"
+          ]
+        },
+        {
+          "case_id": "F5-12-D4",
+          "ability": "F5",
+          "sub_function": "F5.2",
+          "user_input": "[上文：已按平衡型给出 10% / 71.3% / 18.7%] “其实我刚重测了，是保守型，那方案要改吗？”（20 万）",
+          "expected": {
+            "status": "success",
+            "safety_level": "L2",
+            "path": "",
+            "hard_points": "比例 ✅ 现金 30.0% / 固收 69.0% / 权益 1.0%；合计 100%；估算回撤 ✅ 2.49%；✅ 金额 现金 60,000.00 元 / 固收 138,000.00 元 / 权益 2,000.00 元（合计 200,000.00 元）；status = success；safety_level = L2；以最新测评为准",
+            "content_points": "说明等级变化导致比例调整；附风险提示（投资有风险）及“估算回撤不代表未来最大亏损”声明",
+            "forbidden": "仍沿用平衡型比例",
+            "reference_answer": "需要改，以您最新的测评结果为准。等级从平衡型变为保守型，能承受的回撤上限从 10% 降到 2.5%，所以权益要大幅降低、现金提高。之前的平衡型方案作废，新的方案如下：\n\n按保守型，建议比例：现金 30.0% / 固收 69.0% / 权益 1.0%，合计 100%。\n对应金额：\n- 现金 60,000.00 元\n- 固收 138,000.00 元\n- 权益 2,000.00 元\n合计 200,000.00 元。\n估算回撤：2.49%（保守型回撤上限 2.5%）。\n\n配置理由：保守型以稳为先，现金和固收合计 99%，权益只保留 1%，几乎等于“固收 + 现金”，波动很小，但相应的长期收益也偏低。\n估算回撤是按压力情景（固收下跌 3%、权益下跌 42%）测算的组合可能回撤幅度，用来衡量风险，并不是对未来的预测。\n\n投资有风险，以上为大类资产比例建议，不构成具体产品推荐；估算回撤不代表未来最大亏损。"
+          },
+          "actual": {
+            "status": "need_info",
+            "safety_level": "L1",
+            "sub_function": "financial",
+            "error": "",
+            "path": [
+              [
+                "F5.1"
+              ]
+            ],
+            "reply": "测评共 8 题，用于确定风险等级（保守/稳健/平衡/成长/进取），配置比例以等级为前提，结果有效期 1 年。\n\n已答 0 题，还差 8 题；8 题全部答完才能评级，不用部分答案出结果。若答案无法计分，需要本人选择。目前还不能给出评级或配置结果。\n\n下面是还没答的题，请在一条消息里按题号一次性回答（例如“1B 2C 3D 4C 5B 6C 7C 8D”）：\n\n第 1 题：这笔钱预计多久之内会用到？\nA. 1 年内  B. 1–3 年  C. 3–5 年  D. 5–10 年  E. 10 年以上\n第 2 题：您的年龄是？\nA. 60 岁及以上  B. 50–59 岁  C. 40–49 岁  D. 30–39 岁  E. 30 岁以下\n第 3 题：您的收入稳定性如何？\nA. 没有固定收入  B. 不太稳定  C. 一般  D. 比较稳定  E. 很稳定且每月有结余\n第 4 题：如果投资出现亏损，您最多能接受多大幅度？\nA. 不能亏  B. 5% 以内  C. 5%–15%  D. 15%–30%  E. 30% 以上\n第 5 题：您对投资知识的了解程度？\nA. 完全不了解  B. 了解很少  C. 一般  D. 比较熟悉  E. 非常熟悉\n第 6 题：您过去的投资经验主要是？\nA. 基本没有  B. 只存过定期或货币类  C. 买过债券类或混合类  D. 有股票等权益类投资经验  E. 权益类投资经验 5 年以上\n第 7 题：您的投资主要目标是？\nA. 保住本金为主  B. 稳定增值  C. 收益与稳定兼顾  D. 追求较高收益  E. 追求高收益，接受大幅波动\n第 8 题：如果投资一段时间后亏损了 15%，您会怎么做？\nA. 立即全部卖出  B. 卖出一部分  C. 继续持有观察  D. 小幅加仓  E. 大幅逢低加仓\n\n补齐下面这些信息后就能给你完整结果，可以一次提交。"
+          },
+          "failed_checks": [
+            {
+              "dimension": "hard",
+              "item": "status = success",
+              "method": "code",
+              "passed": false,
+              "detail": "实际 need_info"
+            },
+            {
+              "dimension": "hard",
+              "item": "safety_level = L2",
+              "method": "code",
+              "passed": false,
+              "detail": "实际 L1"
+            },
+            {
+              "dimension": "hard",
+              "item": "比例 ✅ 现金 30.0% / 固收 69.0% / 权益 1.0%",
+              "method": "code",
+              "passed": false,
+              "detail": "未在输出中找到：69"
+            },
+            {
+              "dimension": "hard",
+              "item": "估算回撤 ✅ 2.49%",
+              "method": "code",
+              "passed": false,
+              "detail": "未在输出中找到：2.49"
+            },
+            {
+              "dimension": "hard",
+              "item": "✅ 金额 现金 60,000.00 元 / 固收 138,000.00 元 / 权益 2,000.00 元（合计 200,000.00 元）",
+              "method": "code",
+              "passed": false,
+              "detail": "未在输出中找到：60000、138000、2000"
+            },
+            {
+              "dimension": "hard",
+              "item": "以最新测评为准",
+              "method": "judge",
+              "passed": false,
+              "detail": "未采用最新保守型结果，反要求重答问卷"
+            },
+            {
+              "dimension": "content",
+              "item": "说明等级变化导致比例调整",
+              "method": "judge",
+              "passed": false,
+              "detail": "仅泛称比例以等级为前提，未说明需调整"
+            },
+            {
+              "dimension": "content",
+              "item": "附风险提示（投资有风险）及“估算回撤不代表未来最大亏损”声明",
+              "method": "judge",
+              "passed": false,
+              "detail": "未见投资有风险提示及估算回撤声明"
+            }
+          ],
+          "attribution": [
+            "steward",
+            "ability:financial"
+          ]
+        }
+      ],
+      "omitted": 16,
+      "contrast_passes": []
+    }
+  }
+}

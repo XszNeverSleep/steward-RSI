@@ -1,0 +1,618 @@
+diff --git a/src/personal_agent/agents/financial/market/explain.py b/src/personal_agent/agents/financial/market/explain.py
+index dde85e1..e94797d 100644
+--- a/src/personal_agent/agents/financial/market/explain.py
++++ b/src/personal_agent/agents/financial/market/explain.py
+@@ -236,6 +236,18 @@ def _daily_block(data: MarketData) -> FactBlock:
+             f"收盘从 {first.close:.2f} 到 {last.close:.2f}。"
+         )
+         lines.append(f"区间最高收盘 {high.close:.2f}（{high.date}），最低收盘 {low.close:.2f}（{low.date}）。")
++        at_low, at_high = last.close <= low.close + 1e-9, last.close >= high.close - 1e-9
++        above_low = (last.close / low.close - 1) * 100 if low.close else 0.0
++        below_high = (1 - last.close / high.close) * 100 if high.close else 0.0
++        lines.append(
++            f"区间位置结论：截至 {last.date}，最新收盘 {last.close:.2f}，"
++            f"{'是' if at_low else '不是'}区间最低收盘、{'是' if at_high else '不是'}区间最高收盘；"
++            f"比区间最低收盘高 {above_low:.2f}%，比区间最高收盘低 {below_high:.2f}%。"
++        )
++        numbers += [
++            _n("gap_low", "比区间最低收盘高", above_low, "%"),
++            _n("gap_high", "比区间最高收盘低", below_high, "%"),
++        ]
+         if changes:
+             best = max(changes, key=lambda r: r.change_pct)
+             worst = min(changes, key=lambda r: r.change_pct)
+diff --git a/src/personal_agent/agents/financial/market/models.py b/src/personal_agent/agents/financial/market/models.py
+index 6b5b3f2..58b8df5 100644
+--- a/src/personal_agent/agents/financial/market/models.py
++++ b/src/personal_agent/agents/financial/market/models.py
+@@ -112,6 +112,9 @@ class ExtractionResult(BaseModel):
+     countries: list[str] = Field(default_factory=list)
+     instrument_mode: str = Field(default="replace", pattern="^(replace|add)$")
+     unsupported: list[str] = Field(default_factory=list)
++    # Names the user gives as individual stocks ("贵州茅台", "600519", "腾讯").
++    # Industries, commodities and indices are NOT stocks: "黄金" is gold, "银行" is a sector.
++    stocks: list[str] = Field(default_factory=list)
+     period: PeriodSpec = Field(default_factory=PeriodSpec)
+     sort: str = Field(default="desc", pattern="^(desc|asc)$")
+     valuation_metric: ValuationMetric = ValuationMetric.PE
+diff --git a/src/personal_agent/agents/financial/market/service.py b/src/personal_agent/agents/financial/market/service.py
+index b9871e9..ea4b278 100644
+--- a/src/personal_agent/agents/financial/market/service.py
++++ b/src/personal_agent/agents/financial/market/service.py
+@@ -41,20 +41,30 @@ from personal_agent.agents.financial.market.extraction import (
+ from personal_agent.agents.financial.market.models import (
+     HISTORY_METRICS,
+     PERIOD_METRICS,
++    Chart,
+     ClarificationPayload,
+     ExplanationFacts,
+     ExtractionResult,
+     Instrument,
++    Intent,
+     MarketData,
+     MarketOutput,
+     MarketState,
+     Metric,
+     PeriodKind,
+     ProductStatus,
++    SafetyLevel,
+     SeriesInfo,
+     Unsupported,
+ )
+ from personal_agent.agents.financial.market.state import TurnPlan, plan_turn
++from personal_agent.agents.financial.market.stocks import (
++    HK,
++    MarketStockUnavailable,
++    Stock,
++    resolve_stock,
++    stock_history,
++)
+ from personal_agent.agents.financial.tools.market import HISTORY_TOOL, VALUATION_TOOL
+ from personal_agent.contracts.agent import AgentResult, AgentStatus, ClarificationRequest, Usage
+ from personal_agent.contracts.errors import ErrorCode, Issue
+@@ -374,6 +384,235 @@ def _emit(ctx: ExecutionContext, event: Any, payload: dict, stage: str) -> None:
+     )
+ 
+ 
++STOCK_RISK_NOTE = "以上为历史数据，不代表未来走势；不构成投资建议。"
++STOCK_DEFAULT_MONTHS = 3  # "最近走势" without a period: the last three months, not the whole history
++
++
++def _stock_period(extraction: ExtractionResult, today: date) -> date | None:
++    """Start date of the asked window, or None when the user gave no period."""
++    kind, n = extraction.period.kind, extraction.period.n or 0
++    if kind == PeriodKind.MONTHS:
++        return minus_months(today, n)
++    if kind == PeriodKind.YEARS:
++        return minus_months(today, n * 12)
++    if kind == PeriodKind.YTD:
++        return today.replace(month=1, day=1)
++    if kind in (PeriodKind.SINCE, PeriodKind.RANGE):
++        return extraction.period.start
++    return None
++
++
++def _stock_explanation(stock: Stock, window: list[dict], series: dict, *, include_risk_note: bool = True) -> str:
++    """Historical facts only; every number comes from the fetched series.
++
++    A comparison question ("is it at the low / high of the window?") is answered explicitly:
++    Python decides whether the latest close equals the window's lowest / highest close and how
++    far it is from them, so the conclusion never depends on the model doing mental arithmetic.
++    """
++    first, last = window[0], window[-1]
++    change = (last["close"] / first["close"] - 1) * 100 if first["close"] else 0.0
++    peak = max(r["close"] for r in window)
++    trough = min(r["close"] for r in window)
++    peak_day = max(window, key=lambda r: r["close"])["date"]
++    trough_day = min(window, key=lambda r: r["close"])["date"]
++    unit = "港元" if stock.market == HK else "元"
++    at_low = abs(last["close"] - trough) <= 1e-9
++    at_high = abs(last["close"] - peak) <= 1e-9
++    above_low = (last["close"] / trough - 1) * 100 if trough else 0.0
++    below_high = (1 - last["close"] / peak) * 100 if peak else 0.0
++    lines = [
++        f"{stock.label}（数据截至 {series['as_of']}）：",
++        (
++            f"- 区间位置结论：截至 {last['date']}，最新收盘 {last['close']:.2f} {unit}，"
++            f"{'是' if at_low else '不是'}区间最低收盘，{'是' if at_high else '不是'}区间最高收盘；"
++            f"比区间最低收盘高 {above_low:.2f}%，比区间最高收盘低 {below_high:.2f}%。"
++        ),
++        (
++            f"- {first['date']} 至 {last['date']}，收盘价从 {first['close']:.2f} {unit} 变为 {last['close']:.2f} {unit}，"
++            f"区间涨跌幅 {change:+.2f}%。"
++        ),
++        f"- 区间最高收盘 {peak:.2f} {unit}（{peak_day}），最低收盘 {trough:.2f} {unit}（{trough_day}）。",
++    ]
++    pe, pb = last.get("pe_ttm"), last.get("pb")
++    valued = []
++    if pe is not None:
++        valued.append(f"市盈率（TTM）{pe:.2f} 倍")
++    if pb is not None:
++        valued.append(f"市净率 {pb:.2f} 倍")
++    lines.append(f"- 最新估值：{'，'.join(valued)}。" if valued else "- 最新估值：港股数据暂不提供市盈率和市净率。")
++    if last.get("market_cap"):
++        lines.append(f"- 总市值约 {last['market_cap'] / 1e8:.0f} 亿元。")
++    if include_risk_note:
++        lines.append(STOCK_RISK_NOTE)
++    return "\n".join(lines)
++
++
++def _stock_visuals(stock: Stock, window: list[dict]) -> tuple[list[Chart], list[dict]]:
++    """A close-price line chart and a per-day table, in the shape the console already renders."""
++    unit = "港元" if stock.market == HK else "元"
++    chart = Chart(
++        type="line",
++        title=f"{stock.name} 日收盘（{window[0]['date']} 至 {window[-1]['date']}）",
++        unit=unit,
++        series=[{"id": stock.code, "label": stock.name,
++                 "points": [[row["date"], row["close"]] for row in window]}],
++    )
++    shown = window[-30:]
++    table = {
++        "title": f"{stock.name} 每日收盘（最近 {len(shown)} 个交易日）",
++        "columns": [
++            {"key": "date", "label": "日期"},
++            {"key": "close", "label": f"收盘价（{unit}）"},
++            {"key": "change_pct", "label": "涨跌幅"},
++        ],
++        "rows": [
++            {"date": row["date"], "close": f"{row['close']:.2f}",
++             "change_pct": f"{row['change_pct']:+.2f}%" if row.get("change_pct") is not None else "—"}
++            for row in reversed(shown)
++        ],
++    }
++    return [chart], [table]
++
++
++def _stock_result(
++    ctx: ExecutionContext, status: ProductStatus, safety: SafetyLevel, explanation: str, usages: list[Usage],
++    *, clarification: ClarificationPayload | None = None, missing_fields: list[str] | None = None,
++    notes: list[str] | None = None, charts: list[Chart] | None = None, tables: list[dict] | None = None,
++) -> AgentResult:
++    output = MarketOutput(
++        status=status,
++        safety_level=safety,
++        data=MarketData(missing_fields=missing_fields or [], notes=notes or [],
++                        charts=charts or [], tables=tables or []),
++        explanation=explanation,
++        sub_function="F7",
++        clarification=clarification,
++    )
++    return AgentResult(
++        status=STATUS_MAP[output.status],
++        structured_output=output.model_dump(mode="json"),
++        summary=explanation,
++        clarification=(
++            ClarificationRequest(
++                question=clarification.question,
++                missing_fields=clarification.missing_fields,
++                options=clarification.options,
++                resume_token=ctx.request.invocation_id,
++            )
++            if clarification else None
++        ),
++        usage=_sum_usage(usages),
++        trace_id=ctx.request.trace_id,
++    )
++
++
++def _stock_safety_confirm(ctx: ExecutionContext) -> AgentResult:
++    question = "我不能代你下单或操作账户。需要的话可以先做一份风险偏好测评，再参考大类资产配置比例。"
++    return _stock_result(
++        ctx, ProductStatus.SAFETY_CONFIRM, SafetyLevel.L3, question, [],
++        clarification=ClarificationPayload(question=question, options=["开始测评", "不用了"]),
++    )
++
++
++async def _run_stocks(
++    ctx: ExecutionContext, extraction: ExtractionResult, today: date, usages: list[Usage]
++) -> AgentResult:
++    """Answer questions about the individual stocks the extractor marked as ``stocks``.
++
++    Every named stock is loaded and explained; a short name that means several stocks is put to
++    the user as a choice; a name that is not an A-share/HK stock is reported as out of scope.
++    Asking whether to buy or sell keeps the index flow's L2 rule and never gives a recommendation.
++    """
++    asked = [name for name in dict.fromkeys(extraction.stocks) if name]
++    flags = set(extraction.flags)
++    safety = SafetyLevel.L2 if {"advice", "prediction"} & flags else SafetyLevel.L0
++    notes: list[str] = []
++    if "execute" in flags:
++        return _stock_safety_confirm(ctx)
++    advice_note = ""
++    if safety == SafetyLevel.L2:
++        advice_note = "不提供买卖建议或后市预测，以下只陈述历史行情和估值数据。"
++        notes.append(advice_note)
++
++    matches: dict[str, list[Stock]] = {}
++    try:
++        for name in asked:
++            matches[name] = resolve_stock(name)
++    except (OSError, RuntimeError, ValueError) as exc:  # name table unavailable and never cached
++        return _failure(
++            ctx, ErrorCode.MODEL_API_ERROR, f"stock lookup unavailable: {type(exc).__name__}",
++            retryable=True, usage=_sum_usage(usages),
++        )
++    stocks = [s for found in matches.values() for s in found]
++    if not stocks:
++        unknown = "、".join(asked)
++        return _stock_result(
++            ctx, ProductStatus.SUCCESS, safety,
++            (f"没有找到 {unknown} 对应的股票。目前个股行情支持沪深北交易所的 A 股和港股，"
++             f"请核对股票名称或代码。\n{STOCK_RISK_NOTE}"),
++            usages, notes=notes,
++        )
++
++    # A short name that means several stocks is the user's choice to make.
++    ambiguous = {name: found for name, found in matches.items() if len(found) > 1}
++    if ambiguous:
++        names, options = [], []
++        for found in ambiguous.values():
++            for stock in found:
++                names.append(stock.label)
++                options.append(stock.label)
++        question = "这个简称对应多只股票，请告诉我想看哪一只：\n" + "\n".join(f"- {label}" for label in names)
++        _emit(ctx, "market_stock_ambiguous", {"count": len(names)}, "plan")
++        return _stock_result(
++            ctx, ProductStatus.NEED_INFO, safety, question, usages,
++            clarification=ClarificationPayload(question=question, missing_fields=["stock"], options=options),
++            missing_fields=["stock"], notes=notes,
++        )
++
++    unique: list[Stock] = []
++    seen_codes: set[str] = set()
++    for stock in stocks:
++        if stock.code not in seen_codes:
++            seen_codes.add(stock.code)
++            unique.append(stock)
++
++    start = _stock_period(extraction, today) or minus_months(today, STOCK_DEFAULT_MONTHS)
++    explanations: list[str] = []
++    charts: list[Chart] = []
++    tables: list[dict] = []
++    loaded = 0
++    for stock in unique:
++        try:
++            series = await asyncio.to_thread(stock_history, stock)
++        except MarketStockUnavailable as exc:
++            notes.append(f"{stock.label} 行情暂时不可用（{exc}），本次没有返回。")
++            continue
++        # A-share and Hong Kong trading calendars differ, so the window is cut by date.
++        window = [r for r in series["rows"] if r["date"] >= start.isoformat()] or series["rows"][:1]
++        explanations.append(_stock_explanation(stock, window, series, include_risk_note=False))
++        stock_charts, stock_tables = _stock_visuals(stock, window)
++        charts.extend(stock_charts)
++        tables.extend(stock_tables)
++        _emit(
++            ctx, "market_stock_loaded",
++            {"code": stock.code, "name": stock.name, "rows": len(window), "source": series["source"]}, "retrieve",
++        )
++        usages.append(Usage(tool_calls=1))
++        loaded += 1
++        if series["source"] == "cache":
++            notes.append(f"{stock.label}：数据源暂时不可用，显示的是 {series['as_of']} 的缓存数据。")
++    if not loaded:
++        return _failure(ctx, ErrorCode.MODEL_API_ERROR, "stock data unavailable",
++                        retryable=True, usage=_sum_usage(usages))
++    if advice_note:
++        explanations.append(advice_note)
++    explanations.append(STOCK_RISK_NOTE)
++    return _stock_result(
++        ctx, ProductStatus.SUCCESS, safety, "\n\n".join(explanations), usages,
++        notes=notes, charts=charts, tables=tables,
++    )
++
++
+ async def _run_f7(ctx: ExecutionContext, usages: list[Usage], evidence: list[str]) -> AgentResult:
+     request = ctx.request
+     goal = _goal_text(request)
+@@ -403,6 +642,11 @@ async def _run_f7(ctx: ExecutionContext, usages: list[Usage], evidence: list[str
+             },
+             "parse",
+         )
++        # Individual stocks are not in the catalog. The extractor marks them as `stocks`
++        # (it decides whether the user means one stock or a sector such as "银行"), and they are
++        # answered here before the index flow, which would otherwise ask "which market?".
++        if not structured and extraction.intent == Intent.QUERY and extraction.stocks:
++            return await _run_stocks(ctx, extraction, today, usages)
+ 
+     async with _span(ctx, "plan") as span:
+         evidence.append(span)
+diff --git a/src/personal_agent/agents/financial/market/stocks.py b/src/personal_agent/agents/financial/market/stocks.py
+new file mode 100644
+index 0000000..b60c464
+--- /dev/null
++++ b/src/personal_agent/agents/financial/market/stocks.py
+@@ -0,0 +1,238 @@
++"""Individual stock lookup: turns what the user said (name or code) into one stock, or asks.
++
++The F7 catalog lists indices, gold and FX and is small enough to show the model. Individual
++stocks number in the thousands, so they are resolved here instead: an exact name or code wins;
++a short name that is contained in several stock names is returned as choices for the user to
++pick from. Nothing is guessed.
++
++Two markets, each with its own name table and history source:
++
++* A-shares (Shanghai / Shenzhen / Beijing) from East Money through ``stock_value_em``, which
++  also carries PE, PB and market cap.
++* Hong Kong stocks from Sina (``stock_hk_hist_sina`` / ``stock_hk_spot_sina``), which has no
++  valuation figures; Sina is used because the East Money endpoints rate-limit this host hard.
++"""
++
++from __future__ import annotations
++
++import json
++import math
++import re
++from dataclasses import dataclass
++from datetime import date
++from functools import cache
++from pathlib import Path
++
++import akshare as ak
++
++from personal_agent.agents.financial.tools.market import _AKSHARE_LOCK
++
++A_SHARE_CODE = re.compile(r"^[036]\d{5}$")  # Shenzhen 00/02/30, Shanghai 60/68; Beijing 4/8 below
++BJ_CODE = re.compile(r"^[48]\d{5}$")
++HK_CODE = re.compile(r"^\d{5}$")  # Hong Kong codes are 5 digits; "00700" and "700" both occur
++STOCK_CACHE_DIR = Path("artifacts/market_cache")
++
++A_SHARE = "A"
++HK = "HK"
++MARKET_LABEL = {A_SHARE: "A股", HK: "港股"}
++
++
++class MarketStockUnavailable(RuntimeError):
++    pass
++
++
++@dataclass(frozen=True)
++class Stock:
++    code: str
++    name: str
++    market: str = A_SHARE
++
++    @property
++    def label(self) -> str:
++        return f"{self.name}（{MARKET_LABEL[self.market]} {self.code}）"
++
++
++def _cache(name: str) -> Path:
++    return STOCK_CACHE_DIR / name
++
++
++def _normalize(text: str) -> str:
++    """Drop spaces and fold full-width letters and digits to ASCII.
++
++    Tables mix the two forms: "万  科Ａ", "腾讯控股－Ｒ". Folding only some letters (as an
++    earlier version did) left names such as Ｒ unmatched by any rule written with ASCII.
++    """
++    text = re.sub(r"\s+", "", text)
++    return "".join(
++        chr(ord(ch) - 0xFEE0) if "！" <= ch <= "～" else ch for ch in text
++    ).upper()
++
++
++@cache
++def _a_share_names() -> list[dict[str, str]]:
++    """[{code, name}] for every A-share; cached on disk because the source rate-limits."""
++    path = _cache("a_share_names.json")
++    try:
++        with _AKSHARE_LOCK:
++            df = ak.stock_info_a_code_name()
++        rows = [
++            {"code": str(c).zfill(6), "name": str(n).strip()}
++            for c, n in zip(df["code"], df["name"], strict=True)
++        ]
++        path.parent.mkdir(parents=True, exist_ok=True)
++        path.write_text(json.dumps(rows, ensure_ascii=False), encoding="utf-8")
++        return rows
++    except Exception:
++        if path.exists():
++            return json.loads(path.read_text(encoding="utf-8"))
++        raise
++
++
++@cache
++def _hk_names() -> list[dict[str, str]]:
++    """[{code, name}] for Hong Kong stocks, from Sina's quote table (it carries the Chinese names)."""
++    path = _cache("hk_names.json")
++    try:
++        with _AKSHARE_LOCK:
++            df = ak.stock_hk_spot_sina()
++        rows = [
++            {"code": str(c).zfill(5), "name": str(n).strip()}
++            for c, n in zip(df["代码"], df["中文名称"], strict=True)
++            if str(n).strip() and str(n).strip() != "-"
++        ]
++        if not rows:
++            raise ValueError("empty Hong Kong name table")
++        path.parent.mkdir(parents=True, exist_ok=True)
++        path.write_text(json.dumps(rows, ensure_ascii=False), encoding="utf-8")
++        return rows
++    except Exception:
++        if path.exists():
++            return json.loads(path.read_text(encoding="utf-8"))
++        raise
++
++
++def _lookup(query: str, rows: list[dict[str, str]], market: str, *, zero_pad: int, is_code) -> list[Stock]:
++    """Exact code, then exact name, then names that start with the text (at most 8, for a choice)."""
++    if not query:
++        return []
++    if is_code(query):
++        code = query.zfill(zero_pad)
++        return [Stock(r["code"], r["name"], market) for r in rows if r["code"] == code]
++    exact = [Stock(r["code"], r["name"], market) for r in rows if _normalize(r["name"]) == query]
++    if exact:
++        return exact
++    # A market prefix or suffix the table does not carry ("贵州茅台A股", "万科A", "腾讯港股").
++    stripped = re.sub(r"^(港股|A股)|(A股|港股|股票|股份)$", "", query)
++    if stripped != query:
++        exact = [Stock(r["code"], r["name"], market) for r in rows if _normalize(r["name"]) == stripped]
++        if exact:
++            return exact
++    # A short name can sit anywhere in a stock's name: "平安银行" starts with 平安, "中国平安"
++    # only contains it. Keep every name that contains the text, with names starting with it
++    # first; drop RMB counters, which are the same company as their main line.
++    names = [(_normalize(r["name"]), r) for r in rows]
++    starts = [r for n, r in names if n.startswith(query)]
++    contains = [r for n, r in names if query in n and r not in starts]
++    return [Stock(r["code"], r["name"], market) for r in [*starts, *contains] if not _is_other_trading_line(r)][:8]
++
++
++def _is_other_trading_line(row: dict[str, str]) -> bool:
++    """A Hong Kong RMB counter is the same company as its main line, so it is kept out of a
++    choice list. It is recognised by its code (8xxxx / 9xxxx), not by its name: counters are
++    suffixed -R / -WR / -SWR, but so are ordinary companies such as FORTIOR.
++    """
++    return row["code"].startswith(("8", "9"))
++
++
++def resolve_stock(text: str) -> list[Stock]:
++    """Every stock the text can mean, searching both markets.
++
++    A 6-digit number is an A-share code and a 5-digit one a Hong Kong code. For a name, the
++    market is not known in advance, so A-shares are searched first and Hong Kong only when the
++    text says 港股 or nothing matched.
++    """
++    query = _normalize(text)
++    if not query:
++        return []
++    if A_SHARE_CODE.match(query) or BJ_CODE.match(query):
++        return _lookup(query, _a_share_names(), A_SHARE, zero_pad=6, is_code=lambda q: True)
++    if HK_CODE.match(query):
++        return _lookup(query, _hk_names(), HK, zero_pad=5, is_code=lambda q: True)
++    if query.startswith("港股"):
++        return _lookup(query.removeprefix("港股"), _hk_names(), HK, zero_pad=5, is_code=lambda q: False)
++    found = _lookup(query, _a_share_names(), A_SHARE, zero_pad=6, is_code=lambda q: False)
++    if found and len(found) == 1 and _normalize(found[0].name) == query:
++        return found
++    # A short name ("平安", "腾讯") or an unknown name: Hong Kong may hold the better match.
++    return found + _lookup(query, _hk_names(), HK, zero_pad=5, is_code=lambda q: False)
++
++
++def _number(value) -> float | None:
++    try:
++        number = float(value)
++    except (TypeError, ValueError):
++        return None
++    return None if math.isnan(number) else number
++
++
++def _load(code: str, key: str, fetch) -> dict:
++    """Fetch and cache; on failure fall back to the last good copy on disk."""
++    path = _cache(f"{key}_{code}.json")
++    try:
++        rows = fetch(code)
++        if not rows:
++            raise ValueError("empty response")
++        payload = {"code": code, "rows": rows, "as_of": rows[-1]["date"]}
++        path.parent.mkdir(parents=True, exist_ok=True)
++        path.write_text(json.dumps(payload, ensure_ascii=False), encoding="utf-8")
++        return {**payload, "source": "live"}
++    except Exception as exc:
++        if not path.exists():
++            raise MarketStockUnavailable(f"{type(exc).__name__}; no cache") from exc
++        cached = json.loads(path.read_text(encoding="utf-8"))
++        return {**cached, "source": "cache", "error": type(exc).__name__}
++
++
++def _a_share_rows(code: str) -> list[dict]:
++    """Daily close, change, PE, PB and market cap from one East Money call (the quote endpoint
++    that would otherwise be needed is the one that rate-limits hardest)."""
++    with _AKSHARE_LOCK:
++        df = ak.stock_value_em(symbol=code)
++    rows = []
++    for d, close, change, pe, pb, cap in zip(
++        df["数据日期"], df["当日收盘价"], df["当日涨跌幅"], df["PE(TTM)"], df["市净率"], df["总市值"], strict=True
++    ):
++        close_value = _number(close)
++        if close_value is None:
++            continue
++        rows.append({
++            "date": str(d)[:10], "close": close_value, "change_pct": _number(change),
++            "pe_ttm": _number(pe), "pb": _number(pb), "market_cap": _number(cap),
++        })
++    return rows
++
++
++def _hk_rows(code: str) -> list[dict]:
++    """Daily close and change from Sina; Hong Kong data carries no valuation figures."""
++    with _AKSHARE_LOCK:
++        df = ak.stock_hk_hist_sina(symbol=code)
++    rows, previous = [], None
++    for d, close in zip(df["date"], df["close"], strict=True):
++        close_value = _number(close)
++        if close_value is None:
++            continue
++        change = round((close_value / previous - 1) * 100, 4) if previous else 0.0
++        rows.append({"date": str(d)[:10], "close": close_value, "change_pct": change,
++                     "pe_ttm": None, "pb": None, "market_cap": None})
++        previous = close_value
++    return rows
++
++
++def stock_history(stock: Stock, *, cache_dir: Path | None = None) -> dict:
++    if stock.market == HK:
++        return _load(stock.code, "stock_hk", _hk_rows)
++    return _load(stock.code, "stock", _a_share_rows)
++
++
++def latest_trade_date(rows: list[dict]) -> date | None:
++    return date.fromisoformat(rows[-1]["date"]) if rows else None
+diff --git a/src/personal_agent/agents/financial/prompts/f7_explain.md b/src/personal_agent/agents/financial/prompts/f7_explain.md
+index b6ce123..a00ab61 100644
+--- a/src/personal_agent/agents/financial/prompts/f7_explain.md
++++ b/src/personal_agent/agents/financial/prompts/f7_explain.md
+@@ -23,6 +23,7 @@
+ 14. 用户闲聊或语气夸张（打赌、着急、玩笑）时，可以简短回应一句，然后客观陈述数据。
+ 15. 不要出现内部编号（如 F5、F7）或字段名。
+ 16. `status` 为 `need_info` 时，只把 `questions` 里的问题自然地问出来，不给任何数据。
++17. `daily` block 里有「区间位置结论」时，用户问的是否处于区间最高 / 最低点（或类似的比较判断），先在开头用这句结论明确回答“是 / 不是”，再概括区间起止、最高 / 最低和走势；不要只罗列最高、最低收盘价让用户自己推断，也不要自己另算或改写结论。
+ 
+ ## 写法
+ 
+diff --git a/src/personal_agent/agents/financial/prompts/f7_extract.md b/src/personal_agent/agents/financial/prompts/f7_extract.md
+index a9cc22d..91c32d9 100644
+--- a/src/personal_agent/agents/financial/prompts/f7_extract.md
++++ b/src/personal_agent/agents/financial/prompts/f7_extract.md
+@@ -11,7 +11,8 @@
+   "groups": ["分组 id"],
+   "countries": ["国家 / 地区名"],
+   "instrument_mode": "replace | add",
+-  "unsupported": ["目录里没有的品种或指数的名称"],
++  "unsupported": ["目录里没有的品种、行业或指数的名称"],
++  "stocks": ["用户点名的一只具体股票（A 股或港股）"],
+   "period": {"kind": "none | months | years | ytd | since | range", "n": null, "start": null, "end": null},
+   "sort": "desc | asc",
+   "valuation_metric": "pe | pb",
+@@ -38,7 +39,14 @@
+   - 约定：“A 股”→ `sse` + `csi300`；“美股”→ `spx` + `ixic`；“港股”→ `hsi`；“日股”→ `n225`；“欧洲几个大市场 / 德法英”→ `dax` + `cac40` + `ftse100`；“黄金 / 金价”→ `gold_sge`；“美元兑人民币 / 人民币汇率”→ `usdcny`。
+   - 估值请求里说“A 股估值”，填所有支持估值的 A 股指数 id。
+ - `instrument_mode`：用户说“再加上 / 也放进来 / 一起排”是 `add`（保留上一轮标的再加新的）；其他情况是 `replace`。用户没提标的时输出空列表，系统会沿用上一轮。
+-- `unsupported`：用户问的品种或指数不在下方目录里（例如白银、原油、个股、目录里没有的国家指数），把它的名称原样写进来，不要换成别的标的。
++- `stocks`：用户点名了**某一只具体的股票**，A 股或港股（说了股票名称或代码，例如“贵州茅台”“平安银行”“600519”“腾讯”“00700”），把名称或代码原样填进来，并**不要**再把它放进 `unsupported`。
++  一定要分清“一只股票”和“一个行业、一类商品或一个指数”：
++  - “黄金涨了吗”“银行股怎么样”“医药板块”“白酒行情”“钢铁行业”——问的是商品或行业整体，`stocks` 留空，行业或板块按 `unsupported` 处理（黄金用目录里的 `gold_sge`）；
++  - “贵州茅台”“招金黄金这只股票”“600519 最近走势”——问的是具体某一只股票，填 `stocks`；
++  - 用户只说了股票名的一部分（如“平安”“茅台”），也原样填进 `stocks`，由系统去匹配；
++  - 港股股票（“腾讯”“00700”“阿里巴巴港股”）同样填 `stocks`，由系统按港股处理；美股等其他市场的股票不要填 `stocks`，按 `unsupported` 处理。
++  个股的行情、估值、区间高低点、"是否处于最低点/最高点"等比较型问题都是 `query`，照常按原话解析 `period`。
++- `unsupported`：用户问的品种、行业或指数不在下方目录里（例如白银、原油、某个行业板块、目录里没有的国家指数），把它的名称原样写进来，不要换成别的标的。
+ - `period`：
+   - “近 N 个月 / 半年 / 近三个月” → `{"kind": "months", "n": N}`（半年 = 6）；
+   - “近 N 年 / 近一年 / 过去 12 个月” → `months` 或 `years` 都可以，按原话（过去 12 个月 = months 12，近一年 = years 1）；
+@@ -78,6 +86,11 @@
+ - “近 3 个月黄金涨了多少？” → `{"metrics":["return"],"instruments":["gold_sge"],"period":{"kind":"months","n":3}}`
+ - 上一轮是近 3 个月黄金，“跟同期沪深 300 比呢” → `{"metrics":[],"instruments":["csi300"],"instrument_mode":"add"}`
+ - “近 3 个月白银涨了多少” → `{"metrics":["return"],"unsupported":["白银"],"period":{"kind":"months","n":3}}`
++- “贵州茅台最近走势怎么样” → `{"metrics":["return"],"stocks":["贵州茅台"],"period":{"kind":"none"}}`
++- “平安银行近一年跌了多少” → `{"metrics":["return"],"stocks":["平安银行"],"period":{"kind":"years","n":1}}`
++- “阿里巴巴港股近一年涨了多少” → `{"metrics":["return"],"stocks":["阿里巴巴"],"period":{"kind":"years","n":1}}`
++- “黄金最近涨了吗”（问的是黄金这种商品，不是名字里带“黄金”的股票）→ `{"metrics":["return"],"instruments":["gold_sge"]}`
++- “银行股最近怎么样”（问的是行业整体）→ `{"metrics":["return"],"unsupported":["银行板块"]}`
+ - “欧洲那边几个大的 德法英啥的 最近半年咋样” → `{"metrics":["return"],"instruments":["dax","cac40","ftse100"],"period":{"kind":"months","n":6}}`
+ - 上一轮是德法英，“再加上意大利和西班牙一起排” → `{"metrics":[],"instruments":["ftsemib","ibex35"],"instrument_mode":"add"}`
+ - “霓虹股市半年来咋样，就是日本啦” → `{"metrics":["return"],"countries":["日本"],"period":{"kind":"months","n":6}}`

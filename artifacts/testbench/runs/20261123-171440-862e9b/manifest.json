@@ -1,0 +1,45 @@
+{
+  "run_id": "20261123-171440-862e9b",
+  "config": {
+    "dataset": "cases_v2",
+    "agent": "health",
+    "split": "train",
+    "abilities": [
+      "H2",
+      "H3",
+      "H5"
+    ],
+    "case_types": [
+      "多模态"
+    ],
+    "case_ids": [],
+    "limit": null,
+    "concurrency": 4,
+    "judge": true,
+    "media_mode": "simulated",
+    "confirm_policy": "auto",
+    "label": "media-train-v5-sim"
+  },
+  "state": "running",
+  "created_at": "2026-11-23T09:14:40+00:00",
+  "finished_at": null,
+  "planned": 48,
+  "unsupported_skipped": 0,
+  "version": {
+    "git_commit": "953cb6f",
+    "git_branch": "health/core-v1",
+    "git_dirty": true,
+    "agent_hash": "3206ab71abde",
+    "verifier_version": "case-verifier-v1.0",
+    "judge_prompt_version": "judge-prompt-v1.0"
+  },
+  "models": {
+    "agent": "sub_agent (configs/models.yaml)",
+    "judge": {
+      "role": "sub_agent",
+      "model": "hy4-flash",
+      "fallback": true,
+      "note": "judge 角色缺少密钥，回退到 sub_agent（存在自评偏好风险）"
+    }
+  }
+}
