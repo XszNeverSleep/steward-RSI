@@ -34,3 +34,9 @@ xcuserdata/
 
 # Optimizer candidate worktrees (should live outside the repo; guard just in case)
 .worktrees/
+
+# Product site: large media stays on disk but never enters git (site/ code does)
+site/assets/demo.mp4
+site/assets/poster.jpg
+site/assets/chapters/
+site/assets/shot-*.png

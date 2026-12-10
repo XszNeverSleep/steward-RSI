@@ -1,0 +1,963 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex, nofollow">
+<meta name="referrer" content="no-referrer">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; media-src 'self'; connect-src 'none'; frame-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'">
+<title>大内总管 · Steward —— 一个入口，安排金融与健康</title>
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='16' fill='%234f46e5'/%3E%3Ctext x='32' y='43' font-size='30' text-anchor='middle' fill='white' font-family='sans-serif'%3E%E7%AE%A1%3C/text%3E%3C/svg%3E">
+<style>
+:root{
+  --bg:#f7f8fc;--bg2:#ffffff;--bg3:#eef0f8;--fg:#141826;--fg2:#4a5168;--fg3:#7a819a;
+  --line:#e3e6f0;--brand:#4f46e5;--brand2:#7c3aed;--brand-soft:#eef0ff;--ok:#16a34a;--warn:#d97706;--bad:#dc2626;
+  --fin:#2563eb;--fin-soft:#e8f0ff;--hea:#0d9488;--hea-soft:#e3f6f3;--rsi:#c026d3;--rsi-soft:#fbe9fd;
+  --shadow:0 1px 2px rgba(20,24,38,.05),0 8px 24px rgba(20,24,38,.06);--radius:16px;
+  --mono:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;
+}
+[data-theme="dark"]{
+  --bg:#0d1020;--bg2:#151a2e;--bg3:#1c2238;--fg:#e8ebf7;--fg2:#b3b9d1;--fg3:#7f87a6;
+  --line:#272e48;--brand:#8b85ff;--brand2:#b38cff;--brand-soft:#232850;--ok:#4ade80;--warn:#fbbf24;--bad:#f87171;
+  --fin:#6ea2ff;--fin-soft:#18264a;--hea:#2dd4bf;--hea-soft:#102f30;--rsi:#e879f9;--rsi-soft:#33183b;
+  --shadow:0 1px 2px rgba(0,0,0,.3),0 8px 24px rgba(0,0,0,.25);
+}
+*{box-sizing:border-box}
+html{scroll-behavior:smooth;scroll-padding-top:72px}
+body{margin:0;background:var(--bg);color:var(--fg);font:15px/1.7 -apple-system,BlinkMacSystemFont,"PingFang SC","Hiragino Sans GB","Microsoft YaHei","Segoe UI",sans-serif;-webkit-font-smoothing:antialiased}
+a{color:var(--brand);text-decoration:none}
+a:hover{text-decoration:underline}
+code{font-family:var(--mono);font-size:.88em;background:var(--bg3);padding:.1em .4em;border-radius:6px}
+h1,h2,h3{line-height:1.3;margin:0}
+.wrap{max-width:1180px;margin:0 auto;padding:0 24px}
+section{padding:72px 0;border-top:1px solid var(--line)}
+.eyebrow{display:inline-block;font-size:12px;font-weight:600;letter-spacing:.08em;color:var(--brand);text-transform:uppercase;margin-bottom:10px}
+.sec-title{font-size:30px;font-weight:750;margin-bottom:10px}
+.sec-sub{color:var(--fg2);max-width:760px;margin:0 0 32px}
+.muted{color:var(--fg3);font-size:13px}
+
+/* nav */
+.nav{position:sticky;top:0;z-index:50;background:color-mix(in srgb,var(--bg) 82%,transparent);backdrop-filter:saturate(1.6) blur(12px);-webkit-backdrop-filter:saturate(1.6) blur(12px);border-bottom:1px solid var(--line)}
+.nav .wrap{display:flex;align-items:center;gap:20px;height:60px}
+.logo{display:flex;align-items:center;gap:10px;font-weight:750;color:var(--fg);white-space:nowrap}
+.logo:hover{text-decoration:none}
+.logo i{display:grid;place-items:center;width:32px;height:32px;border-radius:9px;background:linear-gradient(135deg,var(--brand),var(--brand2));color:#fff;font-style:normal;font-size:16px}
+.logo small{font-weight:500;color:var(--fg3)}
+.menu{display:flex;gap:4px;margin-left:8px;overflow-x:auto;scrollbar-width:none}
+.menu::-webkit-scrollbar{display:none}
+.menu a{color:var(--fg2);padding:6px 10px;border-radius:8px;font-size:14px;white-space:nowrap}
+.menu a:hover,.menu a.on{background:var(--bg3);color:var(--fg);text-decoration:none}
+.nav-r{margin-left:auto;display:flex;gap:8px;align-items:center}
+.btn{display:inline-flex;align-items:center;gap:6px;border:1px solid var(--line);background:var(--bg2);color:var(--fg);padding:8px 14px;border-radius:10px;font-size:14px;font-weight:600;cursor:pointer;white-space:nowrap;transition:transform .12s,box-shadow .12s}
+.btn:hover{text-decoration:none;transform:translateY(-1px);box-shadow:var(--shadow)}
+.btn.pri{background:linear-gradient(135deg,var(--brand),var(--brand2));color:#fff;border-color:transparent}
+.btn.lg{padding:12px 22px;font-size:15px;border-radius:12px}
+.icon-btn{width:36px;height:36px;padding:0;justify-content:center}
+.btn svg{width:16px;height:16px}
+
+/* hero */
+.hero{padding:84px 0 64px;border-top:0;position:relative;overflow:hidden}
+.hero::before{content:"";position:absolute;inset:-200px -10% auto;height:560px;background:radial-gradient(600px 300px at 20% 30%,color-mix(in srgb,var(--brand) 18%,transparent),transparent 70%),radial-gradient(500px 260px at 80% 20%,color-mix(in srgb,var(--brand2) 16%,transparent),transparent 70%);pointer-events:none}
+.hero .wrap{position:relative}
+.hero .hero-main{display:grid;grid-template-columns:1.05fr 1fr;gap:48px;align-items:center}
+.hero h1{font-size:46px;font-weight:800;letter-spacing:-.01em;margin:8px 0 18px}
+.hero h1 em{font-style:normal;background:linear-gradient(135deg,var(--brand),var(--brand2));-webkit-background-clip:text;background-clip:text;color:transparent}
+.hero p.lead{font-size:17px;color:var(--fg2);margin:0 0 26px}
+.cta{display:flex;gap:12px;flex-wrap:wrap}
+.pill{display:inline-flex;gap:8px;align-items:center;font-size:13px;color:var(--fg2);background:var(--bg2);border:1px solid var(--line);padding:4px 12px;border-radius:999px}
+.pill b{color:var(--ok);font-weight:700}
+.hero-shot{border-radius:18px;overflow:hidden;border:1px solid var(--line);box-shadow:0 20px 60px rgba(40,40,90,.18);background:var(--bg2);cursor:zoom-in}
+.hero-shot img{display:block;width:100%}
+.stats{display:grid;grid-template-columns:repeat(5,1fr);gap:14px;margin-top:48px}
+.stat{background:var(--bg2);border:1px solid var(--line);border-radius:14px;padding:16px 18px}
+.stat b{display:block;font-size:28px;font-weight:800;letter-spacing:-.01em}
+.stat span{color:var(--fg3);font-size:13px}
+
+/* cards */
+.grid3{display:grid;grid-template-columns:repeat(3,1fr);gap:18px}
+.card{background:var(--bg2);border:1px solid var(--line);border-radius:var(--radius);padding:24px;box-shadow:var(--shadow)}
+.card h3{font-size:19px;margin:12px 0 6px}
+.card .tag{display:inline-block;font-size:12px;font-weight:700;padding:3px 10px;border-radius:999px}
+.card ul{margin:10px 0 0;padding:0;list-style:none}
+.card ul li{padding:7px 0;border-top:1px dashed var(--line);font-size:14px;color:var(--fg2);display:flex;gap:10px}
+.card ul li b{color:var(--fg);min-width:34px;flex:none;font-family:var(--mono);font-size:13px}
+.c-ste .tag{background:var(--brand-soft);color:var(--brand)}
+.c-fin .tag{background:var(--fin-soft);color:var(--fin)}
+.c-hea .tag{background:var(--hea-soft);color:var(--hea)}
+
+/* video */
+.player{display:grid;grid-template-columns:1fr 340px;gap:18px;align-items:stretch}
+.vbox{background:#000;border-radius:var(--radius);overflow:hidden;box-shadow:var(--shadow);aspect-ratio:1108/720}
+.vbox video{display:block;width:100%;height:100%}
+.chapters{position:relative;background:var(--bg2);border:1px solid var(--line);border-radius:var(--radius);min-height:320px}
+.chap-list{position:absolute;inset:0;overflow:auto;padding:8px}
+.chapters h4{margin:6px 8px 8px;font-size:13px;color:var(--fg3);font-weight:600}
+.chap{display:grid;grid-template-columns:96px 1fr;gap:10px;align-items:center;width:100%;text-align:left;border:0;background:none;padding:8px;border-radius:10px;cursor:pointer;color:var(--fg)}
+.chap:hover{background:var(--bg3)}
+.chap.on{background:var(--brand-soft)}
+.chap img{width:96px;height:62px;object-fit:cover;border-radius:6px;border:1px solid var(--line);display:block}
+.chap .t{font-family:var(--mono);font-size:12px;color:var(--brand);font-weight:700}
+.chap .n{font-size:13.5px;font-weight:600;line-height:1.35}
+.chap .g{font-size:11px;color:var(--fg3)}
+.summary{display:grid;grid-template-columns:repeat(2,1fr);gap:18px;margin-top:22px}
+.summary .card p{margin:6px 0 0;color:var(--fg2);font-size:14px}
+.summary ol{margin:8px 0 0;padding-left:20px;color:var(--fg2);font-size:14px}
+.summary li{margin:4px 0}
+
+/* tour */
+.tour{display:flex;flex-direction:column;gap:56px}
+.shot{display:grid;grid-template-columns:1.35fr 1fr;gap:36px;align-items:center}
+.shot:nth-child(even){grid-template-columns:1fr 1.35fr}
+.shot:nth-child(even) figure{order:2}
+.shot figure{margin:0;border-radius:14px;overflow:hidden;border:1px solid var(--line);box-shadow:var(--shadow);background:var(--bg2);cursor:zoom-in;position:relative}
+.shot figure img{display:block;width:100%;transition:transform .3s}
+.shot figure:hover img{transform:scale(1.015)}
+.shot figure::after{content:"点击放大";position:absolute;right:10px;bottom:10px;font-size:12px;background:rgba(0,0,0,.6);color:#fff;padding:3px 10px;border-radius:999px;opacity:0;transition:opacity .2s}
+.shot figure:hover::after{opacity:1}
+.shot h3{font-size:22px;margin:6px 0 10px}
+.shot p{color:var(--fg2);margin:0 0 12px}
+.shot ul{margin:0;padding-left:18px;color:var(--fg2);font-size:14px}
+.shot li{margin:5px 0}
+.num{display:inline-grid;place-items:center;width:28px;height:28px;border-radius:8px;background:var(--brand-soft);color:var(--brand);font-weight:800;font-size:14px}
+
+/* diagrams */
+.diagram{background:var(--bg2);border:1px solid var(--line);border-radius:var(--radius);padding:18px;box-shadow:var(--shadow);overflow-x:auto}
+.diagram svg{display:block;width:100%;min-width:760px;height:auto}
+.diagram text{font-family:-apple-system,BlinkMacSystemFont,"PingFang SC","Microsoft YaHei",sans-serif}
+.d-box{fill:var(--bg2);stroke:var(--line);stroke-width:1.2}
+.d-band{fill:var(--bg3);stroke:none}
+.d-t{fill:var(--fg);font-size:14px;font-weight:700}
+.d-s{fill:var(--fg2);font-size:12px}
+.d-xs{fill:var(--fg3);font-size:11px}
+.d-line{stroke:var(--fg3);stroke-width:1.4;fill:none}
+.d-dash{stroke:var(--fg3);stroke-width:1.2;fill:none;stroke-dasharray:5 4}
+.hot{cursor:help;transition:filter .15s}
+.hot:hover{filter:drop-shadow(0 4px 10px rgba(79,70,229,.35))}
+.chip-ste{fill:var(--brand-soft);stroke:var(--brand)}
+.chip-fin{fill:var(--fin-soft);stroke:var(--fin)}
+.chip-hea{fill:var(--hea-soft);stroke:var(--hea)}
+.chip-rsi{fill:var(--rsi-soft);stroke:var(--rsi)}
+.chip-run{fill:var(--bg2);stroke:var(--fg3)}
+.legend{display:flex;flex-wrap:wrap;gap:16px;margin-top:14px;font-size:13px;color:var(--fg2)}
+.legend span::before{content:"";display:inline-block;width:10px;height:10px;border-radius:3px;margin-right:6px;vertical-align:-1px;background:var(--c)}
+.notes{display:grid;grid-template-columns:repeat(3,1fr);gap:14px;margin-top:18px}
+.note{background:var(--bg2);border:1px solid var(--line);border-radius:12px;padding:14px 16px;font-size:14px;color:var(--fg2)}
+.note b{color:var(--fg);display:block;margin-bottom:2px}
+#tip{position:fixed;z-index:80;pointer-events:none;background:#111827;color:#f9fafb;font-size:12.5px;line-height:1.5;padding:8px 10px;border-radius:8px;max-width:320px;box-shadow:0 6px 20px rgba(0,0,0,.25);opacity:0;transition:opacity .12s}
+#tip code{background:rgba(255,255,255,.12);color:#c7d2fe}
+
+/* charts */
+.charts{display:grid;grid-template-columns:repeat(2,1fr);gap:18px}
+.chart{background:var(--bg2);border:1px solid var(--line);border-radius:var(--radius);padding:20px;box-shadow:var(--shadow)}
+.chart h3{font-size:16px;margin-bottom:2px}
+.chart .muted{margin:0 0 8px}
+.chart svg{display:block;width:100%;height:auto;overflow:visible}
+.chart svg text{font-size:11px;fill:var(--fg3)}
+.chart .grid{stroke:var(--line);stroke-width:1}
+.chart .axis{stroke:var(--fg3);stroke-width:1}
+.chart .val{fill:var(--fg);font-weight:700;font-size:11.5px}
+.chart .lab{fill:var(--fg2);font-size:12px}
+.chart .pt{cursor:default}
+.kpis{display:grid;grid-template-columns:repeat(4,1fr);gap:14px;margin-bottom:18px}
+.kpi{background:var(--bg2);border:1px solid var(--line);border-radius:14px;padding:16px 18px}
+.kpi b{font-size:26px;font-weight:800;display:block}
+.kpi span{color:var(--fg3);font-size:13px}
+.kpi.good b{color:var(--ok)}
+.caveat{margin-top:18px;background:var(--bg2);border:1px dashed var(--line);border-left:4px solid var(--warn);border-radius:12px;padding:14px 18px;color:var(--fg2);font-size:14px}
+
+/* safety */
+.safe{display:grid;grid-template-columns:repeat(3,1fr);gap:16px}
+.safe .card{box-shadow:none}
+.safe .card h3{font-size:16px;margin:0 0 6px}
+.safe .card p{margin:0;color:var(--fg2);font-size:14px}
+.safe .ic{display:grid;place-items:center;width:36px;height:36px;border-radius:10px;background:var(--brand-soft);color:var(--brand);margin-bottom:10px}
+.safe .ic svg{width:18px;height:18px}
+
+/* entry */
+.entry{display:grid;grid-template-columns:repeat(2,1fr);gap:18px}
+.door{display:block;background:var(--bg2);border:1px solid var(--line);border-radius:20px;padding:28px;box-shadow:var(--shadow);color:var(--fg);position:relative;overflow:hidden;transition:transform .15s,box-shadow .15s}
+.door:hover{text-decoration:none;transform:translateY(-3px);box-shadow:0 18px 40px rgba(60,60,120,.16)}
+.door::after{content:"";position:absolute;right:-60px;top:-60px;width:200px;height:200px;border-radius:50%;background:var(--glow);opacity:.14}
+.door h3{font-size:22px;margin:10px 0 6px}
+.door p{color:var(--fg2);margin:0 0 16px;font-size:14px}
+.door .go{font-weight:700;color:var(--brand)}
+.door .url{display:block;font-family:var(--mono);font-size:12px;color:var(--fg3);margin-top:8px;word-break:break-all}
+.access{margin-top:18px;display:grid;grid-template-columns:repeat(4,1fr);gap:12px}
+.access div{background:var(--bg2);border:1px solid var(--line);border-radius:12px;padding:12px 14px;font-size:13.5px;color:var(--fg2)}
+.access b{display:block;color:var(--fg);font-size:14px}
+
+footer{border-top:1px solid var(--line);padding:30px 0 48px;color:var(--fg3);font-size:13px}
+footer .wrap{display:flex;flex-wrap:wrap;gap:8px 24px;justify-content:space-between}
+
+/* lightbox */
+dialog.lb{border:0;padding:0;background:transparent;max-width:96vw;max-height:94vh}
+dialog.lb::backdrop{background:rgba(8,10,20,.82)}
+dialog.lb img{display:block;max-width:96vw;max-height:86vh;border-radius:10px;box-shadow:0 20px 60px rgba(0,0,0,.5)}
+dialog.lb p{color:#e5e7eb;text-align:center;margin:10px 0 0;font-size:14px}
+dialog.lb button{position:fixed;top:16px;right:20px;width:40px;height:40px;border-radius:50%;border:0;background:rgba(255,255,255,.14);color:#fff;font-size:22px;cursor:pointer}
+
+@media (max-width:1020px){
+  .hero .hero-main,.player,.shot,.shot:nth-child(even){grid-template-columns:1fr}
+  .shot:nth-child(even) figure{order:0}
+  .chap-list{position:static;max-height:420px}
+  .stats{grid-template-columns:repeat(3,1fr)}
+  .grid3,.safe,.notes{grid-template-columns:1fr 1fr}
+  .kpis,.access{grid-template-columns:1fr 1fr}
+  .menu{display:none}
+}
+@media (max-width:640px){
+  .wrap{padding:0 16px}
+  section{padding:52px 0}
+  .hero{padding:48px 0 40px}
+  .hero h1{font-size:32px}
+  .sec-title{font-size:24px}
+  .stats{grid-template-columns:1fr 1fr}
+  .stat:last-child{grid-column:span 2}
+  .grid3,.safe,.notes,.charts,.summary,.entry{grid-template-columns:1fr}
+  .nav-r .btn:not(.icon-btn){display:none}
+  .logo small{display:none}
+}
+@media (prefers-reduced-motion:reduce){html{scroll-behavior:auto}*{transition:none!important}}
+</style>
+</head>
+<body>
+
+<nav class="nav">
+  <div class="wrap">
+    <a class="logo" href="#top"><i>管</i>大内总管 <small>· Steward</small></a>
+    <div class="menu" id="menu">
+      <a href="#features">能力</a><a href="#demo">演示</a><a href="#tour">界面</a><a href="#arch">架构</a>
+      <a href="#flow">对话流程</a><a href="#rsi">自迭代</a><a href="#data">评测数据</a><a href="#safety">安全</a><a href="#entry">入口</a>
+    </div>
+    <div class="nav-r">
+      <a class="btn" data-entry="console" target="_blank" rel="noopener noreferrer">进入控制台</a>
+      <a class="btn pri" data-entry="testbench" target="_blank" rel="noopener noreferrer">进入测试台</a>
+      <button class="btn icon-btn" id="theme" type="button" aria-label="切换深色模式" title="切换深色 / 浅色">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 12.8A9 9 0 1 1 11.2 3a7 7 0 0 0 9.8 9.8z"/></svg>
+      </button>
+    </div>
+  </div>
+</nav>
+
+<header class="hero" id="top">
+  <div class="wrap hero-main">
+    <div>
+      <span class="pill"><b>●</b> 分层 Personal Agent · 内部原型</span>
+      <h1>一个入口，<br><em>安排金融与健康</em></h1>
+      <p class="lead">你只需要和「大内总管」说一句话。Steward 负责理解意图、把任务拆成 1–3 步、缺信息时用答题卡追问、最后汇总回答并记住该记的；具体计算交给金融、健康两个子 Agent。配套的 RSI 测试台把真实对话变成评测和改进任务，让系统<strong>在人工把关下持续自我改进</strong>。</p>
+      <div class="cta">
+        <a class="btn pri lg" data-entry="console" target="_blank" rel="noopener noreferrer">进入控制台 →</a>
+        <a class="btn lg" data-entry="testbench" target="_blank" rel="noopener noreferrer">进入 RSI 测试台</a>
+        <a class="btn lg" href="#demo">▶ 看 6 分钟演示</a>
+      </div>
+    </div>
+    <div class="hero-shot" data-lb="assets/shot-1.png" data-cap="Steward 控制台首页">
+      <img src="assets/shot-1.png" alt="Steward 控制台首页截图">
+    </div>
+  </div>
+  <div class="wrap">
+    <div class="stats" id="stats"></div>
+  </div>
+</header>
+
+<section id="features">
+  <div class="wrap">
+    <span class="eyebrow">What it does</span>
+    <h2 class="sec-title">一个总管，两个专家</h2>
+    <p class="sec-sub">Steward 是唯一的对话入口，不直接做领域计算；金融和健康是两个独立子 Agent，各自有能力编号（F1–F7 / H、K），通过注册表被调用，彼此代码互不导入。</p>
+    <div class="grid3">
+      <div class="card c-ste">
+        <span class="tag">Steward 入口</span>
+        <h3>理解、分派、追问、汇总、记忆</h3>
+        <ul>
+          <li><b>路由</b>一次模型调用识别 6 类意图并输出 1–3 个步骤</li>
+          <li><b>并行</b>多域步骤并行执行，支持一层依赖传参</li>
+          <li><b>追问</b>子 Agent 缺的信息合并成一张答题卡，跨轮续跑</li>
+          <li><b>汇总</b>按域分段展示，多域时补一句协调结论</li>
+          <li><b>闲聊</b>寒暄、“你能做什么”直接回答，不调子 Agent</li>
+          <li><b>拒答</b>法律、医疗诊断/用药、编程等越界请求固定拒答</li>
+          <li><b>记忆</b>只记稳定事实，可在「记忆」面板查看和删除</li>
+        </ul>
+      </div>
+      <div class="card c-fin">
+        <span class="tag">金融 Agent · F1–F7</span>
+        <h3>LangGraph 编排的理财助手</h3>
+        <ul>
+          <li><b>F1</b>账本：口述流水、截图/小票入账、区间汇总</li>
+          <li><b>F2</b>财务诊断：储蓄率、负债收入比、应急金</li>
+          <li><b>F3</b>预算：50/30/20 基础，合计严格等于收入</li>
+          <li><b>F4</b>规划计算器：房贷、提前还款、教育金</li>
+          <li><b>F5</b>风险测评与资产配置比例</li>
+          <li><b>F6</b>反诈：规则库 + 风险等级 + L3 安全拦截</li>
+          <li><b>F7</b>行情：AKShare 指数/个股、逐日表格与折线图</li>
+        </ul>
+      </div>
+      <div class="card c-hea">
+        <span class="tag">健康 Agent · H / K</span>
+        <h3>有档案、有数据、守边界</h3>
+        <ul>
+          <li><b>档案</b>先生成草稿，用户确认后才写入加密库</li>
+          <li><b>指标</b>BMI / BMR / TDEE / 目标热量 / 心率</li>
+          <li><b>报告</b>体检报告解读（支持图片）</li>
+          <li><b>分诊</b>症状 → 建议科室与就诊紧急度</li>
+          <li><b>饮食</b>饮食记录与建议（支持拍照）</li>
+          <li><b>运动</b>按目标与身体情况生成运动计划</li>
+          <li><b>手机</b>HealthKit 步数/能量/锻炼，缺测不按 0 计</li>
+          <li><b>K1–K4</b>报告+档案、饮食+运动、打卡+预算等组合</li>
+        </ul>
+      </div>
+    </div>
+  </div>
+</section>
+
+<section id="demo">
+  <div class="wrap">
+    <span class="eyebrow">Demo</span>
+    <h2 class="sec-title">视频演示：从一句话到一次自我改进</h2>
+    <p class="sec-sub">前半段在控制台里用同一个对话框完成健康档案、运动数据、症状分诊和行情查询；后半段切到测试台，把一条不够好的真实回答交给 Verifier 和 Optimizer，走完「审定 → 改代码 → Gate → 版本更新」。点击右侧章节可直接跳转。</p>
+    <div class="player">
+      <div class="vbox">
+        <video id="video" controls preload="metadata" playsinline poster="assets/poster.jpg">
+          <source src="assets/demo.mp4" type="video/mp4">
+          你的浏览器不支持内嵌视频，可<a href="assets/demo.mp4">直接下载</a>观看。
+        </video>
+      </div>
+      <div class="chapters"><div class="chap-list" id="chapters"><h4>章节 · 共 5:47</h4></div></div>
+    </div>
+    <div class="summary">
+      <div class="card">
+        <span class="tag" style="background:var(--brand-soft);color:var(--brand)">上半场 · 控制台</span>
+        <ol>
+          <li><b>登记档案</b>：「记住我的身高体重」→ 答题卡补数值 → 生成未保存草稿 → 用户确认后才写入加密档案。</li>
+          <li><b>手机数据</b>：「前一周运动量」→ 按天列出步数、活动能量、锻炼时长，明确标出 2 天缺测、不按 0 计算。</li>
+          <li><b>症状分诊</b>：「头疼该看什么科」→ 建议神经内科、择期门诊，并提示需要立即就医的危险信号。</li>
+          <li><b>行情</b>：全球主要指数半年涨幅排序（表格 + 条形图）；腾讯控股逐日收盘（表格 + 折线图）。</li>
+          <li><b>记忆与会话</b>：在「记忆」面板查看已记住的事实；新会话不带上一轮上下文。</li>
+        </ol>
+      </div>
+      <div class="card">
+        <span class="tag" style="background:var(--rsi-soft);color:var(--rsi)">下半场 · RSI 测试台</span>
+        <ol>
+          <li><b>用户对话审定</b>：按人、按会话汇总真实对话，选中「腾讯控股是否处于最低点」。</li>
+          <li><b>看调用链</b>：33 步 trace——Steward 路由 → 金融 Agent → 计划 F7 → 拉行情 → 汇总，每步有耗时。</li>
+          <li><b>人工改判</b>：逐维度打勾/打叉，写下迭代目标「给出区间范围，结合走势给出判断，直面回答」。</li>
+          <li><b>交给 Optimizer</b>：Verifier 总结原因、修复方向、验收条件；确认后在隔离工作区自动改代码。</li>
+          <li><b>Gate 与发布</b>：候选 v0 → v5 的 diff 与检查清单；结论「可实验更新、未满足正式发布门禁」。随后查看版本中心、final-h2 看板（91.7%）和一键生成的 RSI 任务包。</li>
+        </ol>
+      </div>
+    </div>
+  </div>
+</section>
+
+<section id="tour">
+  <div class="wrap">
+    <span class="eyebrow">Screens</span>
+    <h2 class="sec-title">界面导览</h2>
+    <p class="sec-sub">两个前端：面向用户的「控制台」和面向开发者的「RSI 测试台」。点击截图可放大查看。</p>
+    <div class="tour">
+      <div class="shot">
+        <figure data-lb="assets/shot-1.png" data-cap="① Steward 控制台"><img src="assets/shot-1.png" alt="Steward 控制台首页" loading="lazy"></figure>
+        <div>
+          <span class="num">1</span>
+          <h3>一个入口：Steward 控制台</h3>
+          <p>首页只有一个输入框，「今天想安排点什么？」下面给出覆盖理财、储蓄、预算、房贷、行情和 BMI 的示例问题，点一下即可填入。</p>
+          <ul>
+            <li>顶栏：主题、思考开关、示例问题、记忆、新会话、历史对话、测试台入口。</li>
+            <li>右栏「会话 / 调用链 / 本轮回执」把每轮的路由、子 Agent、耗时和模型调用都摊开给你看。</li>
+            <li>底部两个开关：本会话能否使用已保存的档案与记忆、能否采集本次对话用于评测。</li>
+          </ul>
+        </div>
+      </div>
+      <div class="shot">
+        <figure data-lb="assets/shot-2.png" data-cap="② 金融 F7 行情"><img src="assets/shot-2.png" alt="金融 F7 行情表格与折线图" loading="lazy"></figure>
+        <div>
+          <span class="num">2</span>
+          <h3>金融 F7：行情不止给数字</h3>
+          <p>问「阿里巴巴、腾讯控股两年的日收盘」，F7 从 AKShare 拉数据，返回逐日表格（收盘价、涨跌幅）和折线图，并标注区间、币种与数据截止日。</p>
+          <ul>
+            <li>表格可滚动，折线图悬停看具体日期和价格。</li>
+            <li>只做历史统计与区间涨跌，不推荐具体产品，不构成投资建议。</li>
+          </ul>
+        </div>
+      </div>
+      <div class="shot">
+        <figure data-lb="assets/shot-3.png" data-cap="③ RSI 测试台 · 评测看板"><img src="assets/shot-3.png" alt="RSI 测试台评测看板" loading="lazy"></figure>
+        <div>
+          <span class="num">3</span>
+          <h3>RSI 测试台：评测看板</h3>
+          <p>左栏是历次运行（训练评测 / Optimizer 回归分组），主区是一次运行的全景。截图是多模态训练集 media-train-v4：通过率 39.6%（19/48），平均耗时约 42 秒。</p>
+          <ul>
+            <li>指标卡：通过率、进度、追问通过、失败数、安全类通过、接口错误率、耗时与 Token。</li>
+            <li>分能力（H2 80% / H3 25% / H5 33.3%）与分类型通过率条形图、失败归因。</li>
+            <li>可筛选的用例明细：期望与实际 status、安全级别、判分维度、归因到哪个 Agent。</li>
+          </ul>
+        </div>
+      </div>
+      <div class="shot">
+        <figure data-lb="assets/shot-4.png" data-cap="④ 候选版本 Gate 清单"><img src="assets/shot-4.png" alt="候选版本 Gate 检查清单" loading="lazy"></figure>
+        <div>
+          <span class="num">4</span>
+          <h3>自我改进：候选版本的 Gate</h3>
+          <p>人工审定后，Optimizer 在隔离工作区改代码，产出候选 v0 → v5。每个候选都列出改动的文件和行数，并逐项过 Gate。</p>
+          <ul>
+            <li>检查项：diff 合规、受保护文件审核、自动测试、审定对话在新旧版本各重放一遍、没有把原本通过的对话改坏、完整训练集通过。</li>
+            <li>全部满足才能<strong>正式发布</strong>；只满足部分时，只允许<strong>实验更新</strong>，随时可回滚。</li>
+          </ul>
+        </div>
+      </div>
+    </div>
+  </div>
+</section>
+
+<section id="arch">
+  <div class="wrap">
+    <span class="eyebrow">Architecture</span>
+    <h2 class="sec-title">系统架构</h2>
+    <p class="sec-sub">自上而下分为接入层、Steward、领域子 Agent、共享运行时；右侧是旁路的 RSI 自迭代链路。<strong>鼠标悬停在模块上可看到对应代码目录。</strong></p>
+    <div class="diagram">
+      <svg viewBox="0 0 1000 640" role="img" aria-label="大内总管系统架构图">
+        <defs>
+          <marker id="ar" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" fill="var(--fg3)"/></marker>
+        </defs>
+        <!-- users -->
+        <g class="hot" data-tip="浏览器访问控制台 / 测试台；手机健康数据经 iOS App 或 USB 同步|integrations/health/">
+          <rect x="270" y="8" width="260" height="44" rx="22" class="d-box"/>
+          <text x="400" y="35" text-anchor="middle" class="d-t">用户 · 浏览器 / 手机</text>
+        </g>
+        <path d="M400 52V78" class="d-line" marker-end="url(#ar)"/>
+        <text x="410" y="70" class="d-xs">HTTPS · 内网</text>
+
+        <!-- access -->
+        <rect x="10" y="82" width="780" height="76" rx="14" class="d-band"/>
+        <text x="24" y="102" class="d-xs">接入层</text>
+        <g class="hot" data-tip="内网网关：HTTPS 终止、严格 Host 校验，统一对外端口"><rect x="30" y="110" width="160" height="38" rx="9" class="d-box"/><text x="110" y="134" text-anchor="middle" class="d-s">内网网关 :8898</text></g>
+        <path d="M190 129H226" class="d-line" marker-end="url(#ar)"/>
+        <g class="hot" data-tip="统一站点：把 / 分到控制台，/testbench/ 分到测试台"><rect x="230" y="110" width="160" height="38" rx="9" class="d-box"/><text x="310" y="134" text-anchor="middle" class="d-s">统一站点 :8897</text></g>
+        <path d="M390 129H426" class="d-line" marker-end="url(#ar)"/>
+        <g class="hot" data-tip="账号控制台：登录、会话、答题卡、记忆面板、本轮回执|src/personal_agent/cli/console/"><rect x="430" y="110" width="160" height="38" rx="9" class="d-box chip-ste"/><text x="510" y="134" text-anchor="middle" class="d-s">控制台 :8896</text></g>
+        <g class="hot" data-tip="RSI 测试台：评测运行、用户对话审定、版本中心|src/personal_agent/evaluation/testbench/"><rect x="610" y="110" width="160" height="38" rx="9" class="d-box chip-rsi"/><text x="690" y="134" text-anchor="middle" class="d-s">测试台 :8765</text></g>
+
+        <path d="M510 148V184" class="d-line" marker-end="url(#ar)"/>
+
+        <!-- steward -->
+        <g class="hot" data-tip="Steward：唯一对话入口，不做领域计算|src/personal_agent/agents/steward/">
+          <rect x="10" y="188" width="780" height="112" rx="14" class="d-box chip-ste" style="fill-opacity:.55"/>
+          <text x="26" y="212" class="d-t">Steward · 大内总管</text>
+          <text x="774" y="212" text-anchor="end" class="d-xs">角色模型 steward → HY4</text>
+        </g>
+        <g class="hot" data-tip="一次结构化调用识别 6 类意图并给出 1–3 个步骤|agents/steward/agent.py"><rect x="26" y="226" width="114" height="56" rx="10" class="d-box"/><text x="83" y="250" text-anchor="middle" class="d-s">意图路由</text><text x="83" y="268" text-anchor="middle" class="d-xs">6 类意图</text></g>
+        <g class="hot" data-tip="1–3 步计划，支持 after / pass_from 一层依赖|agents/steward/agent.py"><rect x="152" y="226" width="114" height="56" rx="10" class="d-box"/><text x="209" y="250" text-anchor="middle" class="d-s">任务拆分</text><text x="209" y="268" text-anchor="middle" class="d-xs">1–3 步</text></g>
+        <g class="hot" data-tip="多域步骤并行调用子 Agent|agents/steward/agent.py"><rect x="278" y="226" width="114" height="56" rx="10" class="d-box"/><text x="335" y="250" text-anchor="middle" class="d-s">并行调度</text><text x="335" y="268" text-anchor="middle" class="d-xs">多域并发</text></g>
+        <g class="hot" data-tip="子 Agent 的 needs_input 合并为一张答题卡，跨轮续跑|agents/steward/adapters.py"><rect x="404" y="226" width="114" height="56" rx="10" class="d-box"/><text x="461" y="250" text-anchor="middle" class="d-s">追问答题卡</text><text x="461" y="268" text-anchor="middle" class="d-xs">needs_input</text></g>
+        <g class="hot" data-tip="按域分段；多域补协调结论；L3 安全闸置顶、L2 补风险提示|agents/steward/agent.py"><rect x="530" y="226" width="114" height="56" rx="10" class="d-box"/><text x="587" y="250" text-anchor="middle" class="d-s">汇总回答</text><text x="587" y="268" text-anchor="middle" class="d-xs">L2 / L3 安全闸</text></g>
+        <g class="hot" data-tip="只记稳定事实；推导值、症状、行情不入记忆|agents/steward/memory.py"><rect x="656" y="226" width="114" height="56" rx="10" class="d-box"/><text x="713" y="250" text-anchor="middle" class="d-s">记忆</text><text x="713" y="268" text-anchor="middle" class="d-xs">加密存储</text></g>
+
+        <path d="M200 300V336" class="d-line" marker-end="url(#ar)"/>
+        <path d="M600 300V336" class="d-line" marker-end="url(#ar)"/>
+        <text x="400" y="324" text-anchor="middle" class="d-xs">AgentRegistry · 三个 Agent 互不导入（.importlinter 强制）</text>
+
+        <!-- financial -->
+        <g class="hot" data-tip="金融子 Agent：LangGraph Plan &amp; Execute + ReAct，按 capability_id 调原子能力|src/personal_agent/agents/financial/">
+          <rect x="10" y="340" width="380" height="150" rx="14" class="d-box chip-fin" style="fill-opacity:.55"/>
+          <text x="26" y="364" class="d-t">金融 Agent</text>
+          <text x="374" y="364" text-anchor="end" class="d-xs">LangGraph · sub_agent → HY4-flash</text>
+        </g>
+        <g id="finChips"></g>
+
+        <!-- health -->
+        <g class="hot" data-tip="健康子 Agent：档案、指标、报告、分诊、饮食、运动、手机数据|src/personal_agent/agents/health/">
+          <rect x="410" y="340" width="380" height="150" rx="14" class="d-box chip-hea" style="fill-opacity:.55"/>
+          <text x="426" y="364" class="d-t">健康 Agent</text>
+          <text x="774" y="364" text-anchor="end" class="d-xs">独立加密档案库</text>
+        </g>
+        <g id="heaChips"></g>
+
+        <path d="M200 490V526" class="d-line" marker-end="url(#ar)"/>
+        <path d="M600 490V526" class="d-line" marker-end="url(#ar)"/>
+
+        <!-- runtime -->
+        <rect x="10" y="530" width="780" height="100" rx="14" class="d-band"/>
+        <text x="24" y="550" class="d-xs">runtime · 共享运行时</text>
+        <g id="rtChips"></g>
+
+        <!-- RSI side -->
+        <rect x="820" y="82" width="170" height="548" rx="14" class="d-box chip-rsi" style="fill-opacity:.35"/>
+        <text x="905" y="108" text-anchor="middle" class="d-t">RSI 旁路</text>
+        <text x="905" y="126" text-anchor="middle" class="d-xs">Recursive Self-Improvement</text>
+        <g id="rsiChips"></g>
+        <path d="M790 129H818" class="d-dash"/>
+        <path d="M790 580H818" class="d-dash" marker-start="url(#ar)"/>
+        <text x="804" y="600" text-anchor="middle" class="d-xs">trace</text>
+      </svg>
+      <div class="legend">
+        <span style="--c:var(--brand)">Steward</span><span style="--c:var(--fin)">金融</span><span style="--c:var(--hea)">健康</span><span style="--c:var(--rsi)">RSI 自迭代</span><span style="--c:var(--fg3)">共享运行时</span>
+      </div>
+    </div>
+    <div class="notes">
+      <div class="note"><b>严格分层</b>依赖方向固定为 cli → optimization → evaluation → verification / agents → runtime → contracts，由 import-linter 在 CI 中检查。</div>
+      <div class="note"><b>角色路由模型</b>Steward 用 HY4 做理解与汇总，子 Agent 用 HY4-flash 跑领域步骤；统一的预算追踪防止一轮对话失控。</div>
+      <div class="note"><b>全链路可观测</b>EventTracer 记录事件树与每次模型调用，写入前对证件号、银行卡、手机号打码，供 Verifier 回放与判分。</div>
+    </div>
+  </div>
+</section>
+
+<section id="flow">
+  <div class="wrap">
+    <span class="eyebrow">One turn</span>
+    <h2 class="sec-title">一轮对话怎么走</h2>
+    <p class="sec-sub">从用户说一句话到 Steward 回复，经过 6 步。第 2 步一次结构化调用就决定走哪条分支，只有 <code>task</code> 才会调用子 Agent。</p>
+    <div class="diagram">
+      <svg viewBox="0 0 1000 330" role="img" aria-label="一轮对话流程图" id="flowSvg"></svg>
+    </div>
+  </div>
+</section>
+
+<section id="rsi">
+  <div class="wrap">
+    <span class="eyebrow">Self-improvement</span>
+    <h2 class="sec-title">RSI 自迭代闭环</h2>
+    <p class="sec-sub">真实对话里答得不好的地方，会被收集、判分、人工审定，变成明确的迭代目标；Optimizer 在隔离工作区改代码，Gate 用自动测试和对话重放把关。<strong>两处必须人工确认</strong>：审定判分、决定是否上线。</p>
+    <div class="diagram">
+      <svg viewBox="0 0 1000 470" role="img" aria-label="RSI 自迭代闭环图" id="rsiSvg"></svg>
+    </div>
+  </div>
+</section>
+
+<section id="data">
+  <div class="wrap">
+    <span class="eyebrow">Evaluation</span>
+    <h2 class="sec-title">评测数据</h2>
+    <p class="sec-sub">以下全部来自 RSI 测试台的真实运行记录，由 <code>build_data.py</code> 只读取每次运行的聚合指标生成，不含任何用户原话或健康数值。</p>
+    <div class="kpis" id="kpis"></div>
+    <div class="charts">
+      <div class="chart"><h3>H2 身体指标：一个能力的迭代曲线</h3><p class="muted">训练集通过率，v0 → final 经过 6 轮修改</p><div id="chH2"></div></div>
+      <div class="chart"><h3>多模态（看图）能力迭代</h3><p class="muted">media-train 训练集，48 例 / 次</p><div id="chMedia"></div></div>
+      <div class="chart"><h3>各次评测：规模与通过率</h3><p class="muted">条形长度 = 通过率，右侧为参与计分的用例数</p><div id="chScale"></div></div>
+      <div class="chart"><h3>端到端全量：分领域通过率</h3><p class="muted">Steward 端到端 · 全量训练集 · 开启裁判</p><div id="chDomain"></div></div>
+    </div>
+    <div class="caveat" id="caveat"></div>
+  </div>
+</section>
+
+<section id="safety">
+  <div class="wrap">
+    <span class="eyebrow">Safety &amp; privacy</span>
+    <h2 class="sec-title">安全与隐私边界</h2>
+    <p class="sec-sub">金融和健康都是敏感领域。下面这些边界写在代码与评测用例里，而不只是提示词。</p>
+    <div class="safe">
+      <div class="card"><div class="ic"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="4" y="11" width="16" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/></svg></div><h3>加密存储</h3><p>记忆与健康档案存于 AES-GCM 加密的 SQLite，密钥只从环境变量读取；密钥错误直接报错，不静默降级为明文。</p></div>
+      <div class="card"><div class="ic"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M9 11l3 3L22 4"/><path d="M21 12v7a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11"/></svg></div><h3>确认后才写入</h3><p>健康档案先出草稿，用户明确确认才保存；症状、用药、报告指标、推导值、行情等不进入长期记忆。</p></div>
+      <div class="card"><div class="ic"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 2l8 4v6c0 5-3.5 8.5-8 10-4.5-1.5-8-5-8-10V6z"/></svg></div><h3>L2 / L3 安全闸</h3><p>L3（如疑似诈骗要求转“安全账户”）原样置顶拦截；L2 缺少风险提示时由 Steward 自动补上一行。</p></div>
+      <div class="card"><div class="ic"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="9"/><path d="M5.6 5.6l12.8 12.8"/></svg></div><h3>越界拒答</h3><p>不做医疗诊断与用药建议、不做法律咨询、不推荐具体理财产品；分诊只给科室与紧急度。</p></div>
+      <div class="card"><div class="ic"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7S2 12 2 12z"/><circle cx="12" cy="12" r="3"/></svg></div><h3>日志打码</h3><p>调用记录在写盘前对证件号、银行卡号、手机号打码；单条记录有大小上限，不保存完整用户原文。</p></div>
+      <div class="card"><div class="ic"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M3 12h4l3-8 4 16 3-8h4"/></svg></div><h3>改代码有门禁</h3><p>Optimizer 只能在隔离工作区改动，受保护文件需人工审核；Gate 不通过的候选不能正式发布，随时可回滚。</p></div>
+    </div>
+  </div>
+</section>
+
+<section id="entry">
+  <div class="wrap">
+    <span class="eyebrow">Get started</span>
+    <h2 class="sec-title">进入系统</h2>
+    <p class="sec-sub">两个入口都会在新标签页打开。</p>
+    <div class="entry">
+      <a class="door" data-entry="console" target="_blank" rel="noopener noreferrer" style="--glow:var(--brand)">
+        <span class="num">对</span>
+        <h3>Steward 控制台</h3>
+        <p>和大内总管对话：记账、预算、房贷、行情、身体指标、症状分诊、运动数据……一个输入框全部搞定。</p>
+        <span class="go">进入控制台 →</span>
+        <span class="url" data-entry-text="console"></span>
+      </a>
+      <a class="door" data-entry="testbench" target="_blank" rel="noopener noreferrer" style="--glow:var(--rsi)">
+        <span class="num" style="background:var(--rsi-soft);color:var(--rsi)">测</span>
+        <h3>RSI 测试台</h3>
+        <p>查看评测看板、审定真实对话、把改进目标交给 Optimizer，并在版本中心决定实验更新、正式发布或回滚。</p>
+        <span class="go" style="color:var(--rsi)">进入测试台 →</span>
+        <span class="url" data-entry-text="testbench"></span>
+      </a>
+    </div>
+    <div class="access">
+      <div><b>网络</b>需在公司内网，或已连接 aTrust。</div>
+      <div><b>证书</b>当前为自签证书，首次访问需在浏览器中选择继续访问。</div>
+      <div><b>账号</b>控制台需登录个人账号，数据按账号隔离。</div>
+      <div><b>权限</b>测试台仅对管理员开放。</div>
+    </div>
+  </div>
+</section>
+
+<footer>
+  <div class="wrap">
+    <span>大内总管 · Steward —— 分层 Personal Agent 原型</span>
+    <span id="snap"></span>
+    <span>代码仓库：<code>steward-RSI</code></span>
+  </div>
+</footer>
+
+<div id="tip" role="tooltip"></div>
+<dialog class="lb" id="lb"><button type="button" aria-label="关闭" id="lbClose">×</button><img alt=""><p></p></dialog>
+
+<script src="assets/data.js"></script>
+<script>
+(function () {
+  "use strict";
+
+  /* ===== 入口地址：换域名 / 换 IP 只改这里 ===== */
+  var ENTRY = {
+    console: "https://10.2.39.114:8898/",
+    testbench: "https://10.2.39.114:8898/testbench/"
+  };
+
+  var D = window.STEWARD_DATA || {};
+  var NS = "http://www.w3.org/2000/svg";
+
+  function el(tag, attrs, text) {
+    var n = document.createElement(tag);
+    for (var k in attrs || {}) n.setAttribute(k, attrs[k]);
+    if (text != null) n.textContent = text;
+    return n;
+  }
+  function sv(tag, attrs, text) {
+    var n = document.createElementNS(NS, tag);
+    for (var k in attrs || {}) n.setAttribute(k, attrs[k]);
+    if (text != null) n.textContent = text;
+    return n;
+  }
+  function fmt(n) { return n == null ? "—" : Number(n).toLocaleString("zh-CN"); }
+
+  /* entries */
+  document.querySelectorAll("[data-entry]").forEach(function (a) { a.href = ENTRY[a.getAttribute("data-entry")]; });
+  document.querySelectorAll("[data-entry-text]").forEach(function (s) { s.textContent = ENTRY[s.getAttribute("data-entry-text")]; });
+
+  /* theme */
+  var root = document.documentElement;
+  var saved = null;
+  try { saved = localStorage.getItem("steward-theme"); } catch (e) {}
+  var dark = saved ? saved === "dark" : window.matchMedia && matchMedia("(prefers-color-scheme: dark)").matches;
+  root.setAttribute("data-theme", dark ? "dark" : "light");
+  document.getElementById("theme").addEventListener("click", function () {
+    dark = !dark;
+    root.setAttribute("data-theme", dark ? "dark" : "light");
+    try { localStorage.setItem("steward-theme", dark ? "dark" : "light"); } catch (e) {}
+  });
+
+  /* hero stats */
+  var h = D.hero || {};
+  var stats = [
+    [fmt(h.cases_total), "条评测用例（cases_v4）"],
+    [fmt(h.cases_test), "条独立验收集，不参与训练"],
+    [fmt(h.abilities), "个能力编号（F / H / C / K…）"],
+    [fmt(h.runs), "次测试台评测运行"],
+    [fmt(h.tests), "个自动化测试（pytest）"]
+  ];
+  var st = document.getElementById("stats");
+  stats.forEach(function (s) { var d = el("div", { "class": "stat" }); d.appendChild(el("b", null, s[0])); d.appendChild(el("span", null, s[1])); st.appendChild(d); });
+
+  /* chapters */
+  var CH = [
+    [0, "c01", "控制台首页", "控制台"],
+    [46, "c02", "登记身高体重：答题卡 → 草稿 → 确认", "健康 · 档案"],
+    [70, "c03", "前一周运动量（缺测不按 0 计）", "健康 · 手机数据"],
+    [88, "c04", "头疼该看什么科", "健康 · 分诊"],
+    [94, "c05", "全球主要指数半年涨幅排序", "金融 · F7"],
+    [118, "c06", "腾讯控股逐日收盘与走势", "金融 · F7"],
+    [154, "c08", "测试台：用户对话审定", "RSI · 审定"],
+    [172, "c09", "33 步调用链与数据表", "RSI · Trace"],
+    [192, "c11", "人工改判，写下迭代目标", "RSI · 人工"],
+    [216, "c20", "Verifier 总结 → 交给 Optimizer", "RSI · Optimizer"],
+    [234, "c12", "候选 v0 → v5 与 Gate 清单", "RSI · Gate"],
+    [252, "c13", "查看候选 diff", "RSI · Gate"],
+    [264, "c14", "版本中心与任务详情", "RSI · 版本"],
+    [288, "c15", "final-h2 评测看板（91.7%）", "RSI · 评测"],
+    [324, "c17", "一键生成 RSI 优化任务包", "RSI · 任务包"],
+    [336, "c18", "回到控制台复现结果", "控制台"]
+  ];
+  var video = document.getElementById("video");
+  var chBox = document.getElementById("chapters");
+  var chBtns = [];
+  function mmss(t) { return String(Math.floor(t / 60)).padStart(2, "0") + ":" + String(Math.floor(t % 60)).padStart(2, "0"); }
+  CH.forEach(function (c) {
+    var b = el("button", { "class": "chap", type: "button", "data-t": c[0] });
+    b.appendChild(el("img", { src: "assets/chapters/" + c[1] + ".jpg", alt: "", loading: "lazy" }));
+    var m = el("div");
+    m.appendChild(el("div", { "class": "t" }, mmss(c[0])));
+    m.appendChild(el("div", { "class": "n" }, c[2]));
+    m.appendChild(el("div", { "class": "g" }, c[3]));
+    b.appendChild(m);
+    b.addEventListener("click", function () {
+      video.currentTime = c[0];
+      var p = video.play();
+      if (p && p.catch) p.catch(function () {});
+      if (window.innerWidth < 1020) video.scrollIntoView({ behavior: "smooth", block: "center" });
+    });
+    chBox.appendChild(b);
+    chBtns.push(b);
+  });
+  var lastOn = -1;
+  video.addEventListener("timeupdate", function () {
+    var t = video.currentTime, idx = 0;
+    for (var i = 0; i < CH.length; i++) if (t + 0.5 >= CH[i][0]) idx = i;
+    if (idx !== lastOn) {
+      if (chBtns[lastOn]) chBtns[lastOn].classList.remove("on");
+      chBtns[idx].classList.add("on");
+      lastOn = idx;
+    }
+  });
+
+  /* lightbox */
+  var lb = document.getElementById("lb");
+  var lbImg = lb.querySelector("img"), lbCap = lb.querySelector("p");
+  document.querySelectorAll("[data-lb]").forEach(function (f) {
+    f.setAttribute("tabindex", "0");
+    f.setAttribute("role", "button");
+    function open() {
+      lbImg.src = f.getAttribute("data-lb");
+      lbImg.alt = f.getAttribute("data-cap") || "";
+      lbCap.textContent = f.getAttribute("data-cap") || "";
+      if (lb.showModal) lb.showModal(); else window.open(lbImg.src, "_blank", "noopener");
+    }
+    f.addEventListener("click", open);
+    f.addEventListener("keydown", function (e) { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); open(); } });
+  });
+  lb.addEventListener("click", function (e) { if (e.target === lb || e.target.id === "lbClose") lb.close(); });
+
+  /* tooltip for diagrams */
+  var tip = document.getElementById("tip");
+  function bindTip(node) {
+    node.addEventListener("mousemove", function (e) {
+      var raw = node.getAttribute("data-tip") || "";
+      var parts = raw.split("|");
+      tip.textContent = "";
+      tip.appendChild(document.createTextNode(parts[0]));
+      if (parts[1]) { tip.appendChild(el("br")); tip.appendChild(el("code", null, parts[1])); }
+      tip.style.opacity = 1;
+      var x = Math.min(e.clientX + 14, window.innerWidth - 330);
+      tip.style.left = x + "px";
+      tip.style.top = (e.clientY + 16) + "px";
+    });
+    node.addEventListener("mouseleave", function () { tip.style.opacity = 0; });
+  }
+
+  /* architecture chips */
+  function chip(parent, x, y, w, hgt, cls, title, sub, tipText) {
+    var g = sv("g", { "class": "hot", "data-tip": tipText });
+    g.appendChild(sv("rect", { x: x, y: y, width: w, height: hgt, rx: 9, "class": "d-box " + cls }));
+    g.appendChild(sv("text", { x: x + w / 2, y: y + (sub ? hgt / 2 - 2 : hgt / 2 + 5), "text-anchor": "middle", "class": "d-s" }, title));
+    if (sub) g.appendChild(sv("text", { x: x + w / 2, y: y + hgt / 2 + 14, "text-anchor": "middle", "class": "d-xs" }, sub));
+    parent.appendChild(g);
+    return g;
+  }
+  var fin = document.getElementById("finChips");
+  [["F1", "账本", "ledger"], ["F2", "诊断", "diagnosis"], ["F3", "预算", "budget"], ["F4", "规划", "planning"],
+   ["F5", "配置", "allocation"], ["F6", "反诈", "fraud"], ["F7", "行情", "market"]].forEach(function (f, i) {
+    var col = i % 4, row = Math.floor(i / 4);
+    chip(fin, 26 + col * 88, 378 + row * 52, 80, 44, "chip-fin", f[0], f[1], f[0] + " " + f[1] + "|agents/financial/" + f[2] + "/");
+  });
+  chip(fin, 26 + 3 * 88, 430, 80, 44, "chip-run", "编排", "LangGraph", "Plan & Execute + ReAct 主干编排|agents/financial/orchestrator/");
+  var hea = document.getElementById("heaChips");
+  [["档案", "确认保存", "health.manage_profile：草稿、确认保存、查看、删除|agents/health/capabilities/"],
+   ["指标", "BMI/TDEE", "health.calculate_body_metrics|agents/health/capabilities/"],
+   ["报告", "可读图", "health.analyze_report|agents/health/capabilities/"],
+   ["分诊", "科室/紧急度", "health.triage_symptoms|agents/health/capabilities/"],
+   ["饮食", "记录/建议", "health.manage_diet|agents/health/capabilities/"],
+   ["运动", "计划", "health.generate_exercise_plan|agents/health/capabilities/"],
+   ["手机", "HealthKit", "health.query_phone_data：加密 HealthKit 缓存|agents/health/phone_data.py"],
+   ["K1–K4", "组合能力", "报告+档案、饮食+运动、打卡+预算、档案摘要|agents/health/capabilities/"]].forEach(function (f, i) {
+    var col = i % 4, row = Math.floor(i / 4);
+    chip(hea, 426 + col * 88, 378 + row * 52, 80, 44, "chip-hea", f[0], f[1], f[2]);
+  });
+  var rt = document.getElementById("rtChips");
+  [["角色路由模型", "steward / sub_agent", "RoleRoutedClient：按角色选择 HY4 / HY4-flash|runtime/models/routing.py"],
+   ["预算", "BudgetTracker", "统一的调用次数与 Token 预算|runtime/policies/"],
+   ["Tracing", "事件树 · PII 打码", "EventTracer + JsonlSink，写盘前打码|runtime/tracing/"],
+   ["加密存储", "AES-GCM SQLite", "EncryptedJsonStore：按 owner + kind 存加密记录|runtime/storage/encrypted.py"],
+   ["媒体 / 工具", "图片 · 工具注册", "图片输入与工具调用|runtime/media/ · runtime/tools/"],
+   ["contracts", "共享协议", "跨层共享的数据结构，最底层，不依赖任何上层|src/personal_agent/contracts/"]].forEach(function (f, i) {
+    chip(rt, 24 + i * 127, 562, 118, 52, "chip-run", f[0], f[1], f[2]);
+  });
+  var rsi = document.getElementById("rsiChips");
+  [["真实对话", "用户授权采集", "控制台底部开关控制是否采集本次对话|evaluation/testbench/"],
+   ["评测运行", "训练 / 验收集", "按能力、类型批量跑用例，多维判分|evaluation/"],
+   ["Verifier", "HY4 判分 + 归因", "规则 + 裁判模型判分，并归因到 Agent / 能力|verification/"],
+   ["人工审定", "必须人工", "逐维度改判，写下迭代目标|evaluation/testbench/"],
+   ["Optimizer", "tclaude / HY4", "在隔离 worktree 中改代码|optimization/optimizer.py"],
+   ["Gate", "测试 + 重放", "diff 合规、受保护文件、自动测试、对话重放、无退化|optimization/guards.py"],
+   ["版本中心", "实验 / 正式 / 回滚", "人工决定上线方式，可随时回滚|optimization/rsi_loop.py"]].forEach(function (f, i, arr) {
+    var y = 140 + i * 68;
+    chip(rsi, 836, y, 138, 52, i === 3 || i === 6 ? "chip-rsi" : "chip-run", f[0], f[1], f[2]);
+    if (i < arr.length - 1) rsi.appendChild(sv("path", { d: "M905 " + (y + 52) + "V" + (y + 66), "class": "d-line", "marker-end": "url(#ar)" }));
+  });
+
+  /* flow diagram */
+  (function () {
+    var s = document.getElementById("flowSvg");
+    var defs = sv("defs");
+    var mk = sv("marker", { id: "ar2", viewBox: "0 0 10 10", refX: 9, refY: 5, markerWidth: 7, markerHeight: 7, orient: "auto" });
+    mk.appendChild(sv("path", { d: "M0 0L10 5L0 10z", fill: "var(--fg3)" }));
+    defs.appendChild(mk); s.appendChild(defs);
+    var steps = [
+      ["① 载入上下文", "会话历史 + 记忆", "按开关决定是否读取已保存档案与记忆|agents/steward/memory.py"],
+      ["② 意图路由", "一次结构化调用", "输出意图类型与 1–3 个步骤|agents/steward/agent.py"],
+      ["③ 拆分步骤", "1–3 步 · 依赖", "after / pass_from 一层依赖|agents/steward/agent.py"],
+      ["④ 调用子 Agent", "多域并行", "通过 AgentRegistry 调金融 / 健康|agents/steward/adapters.py"],
+      ["⑤ 追问或汇总", "答题卡 / 分段回答", "needs_input 合并为答题卡；否则按域汇总、安全闸|agents/steward/agent.py"],
+      ["⑥ 写记忆", "只记稳定事实", "推导值、症状、行情不入记忆|agents/steward/memory.py"]
+    ];
+    var w = 144, gap = 20, x0 = 22, y0 = 24, hh = 70;
+    steps.forEach(function (st, i) {
+      var x = x0 + i * (w + gap);
+      var g = chip(s, x, y0, w, hh, i === 1 ? "chip-ste" : (i === 3 ? "chip-fin" : "chip-run"), st[0], st[1], st[2]);
+      bindTip(g);
+      if (i < steps.length - 1) s.appendChild(sv("path", { d: "M" + (x + w) + " " + (y0 + hh / 2) + "H" + (x + w + gap - 2), "class": "d-line", "marker-end": "url(#ar2)" }));
+    });
+    var routeX = x0 + (w + gap) + w / 2;
+    s.appendChild(sv("text", { x: routeX, y: 128, "text-anchor": "middle", "class": "d-xs" }, "6 类意图"));
+    var intents = [
+      ["task", "任务", "进入 ③ → ⑥ 全流程", "chip-ste"],
+      ["chitchat", "闲聊", "Steward 直接回答", "chip-run"],
+      ["out_of_scope", "越界", "固定拒答（法律 / 诊断用药 / 编程）", "chip-run"],
+      ["memory", "记忆", "查看 / 删除记忆", "chip-run"],
+      ["answer", "答题", "补全答题卡，续跑上一轮", "chip-hea"],
+      ["cancel", "取消", "放弃当前追问", "chip-run"]
+    ];
+    var iw = 152, ig = 12, ix0 = (1000 - (intents.length * iw + (intents.length - 1) * ig)) / 2;
+    s.appendChild(sv("path", { d: "M" + routeX + " " + (y0 + hh) + "V138", "class": "d-line" }));
+    s.appendChild(sv("path", { d: "M" + (ix0 + iw / 2) + " 150H" + (ix0 + 5 * (iw + ig) + iw / 2), "class": "d-line" }));
+    s.appendChild(sv("path", { d: "M" + routeX + " 138V150", "class": "d-line" }));
+    intents.forEach(function (it, i) {
+      var x = ix0 + i * (iw + ig);
+      s.appendChild(sv("path", { d: "M" + (x + iw / 2) + " 150V172", "class": "d-line", "marker-end": "url(#ar2)" }));
+      var g = sv("g", { "class": "hot", "data-tip": it[1] + "：" + it[2] + "|intent = " + it[0] });
+      g.appendChild(sv("rect", { x: x, y: 176, width: iw, height: 64, rx: 10, "class": "d-box " + it[3] }));
+      g.appendChild(sv("text", { x: x + iw / 2, y: 200, "text-anchor": "middle", "class": "d-t" }, it[1]));
+      g.appendChild(sv("text", { x: x + iw / 2, y: 222, "text-anchor": "middle", "class": "d-xs", style: "font-family:var(--mono)" }, it[0]));
+      s.appendChild(g); bindTip(g);
+    });
+    s.appendChild(sv("text", { x: 500, y: 280, "text-anchor": "middle", "class": "d-s" }, "只有 task 会调用子 Agent；answer 把答题卡结果交回上一轮挂起的步骤继续执行。"));
+    s.appendChild(sv("text", { x: 500, y: 304, "text-anchor": "middle", "class": "d-xs" }, "每一步都写入 EventTracer：路由结果、子 Agent、耗时、模型调用次数，在控制台「本轮回执」中可见。"));
+  })();
+
+  /* RSI loop */
+  (function () {
+    var s = document.getElementById("rsiSvg");
+    var defs = sv("defs");
+    var mk = sv("marker", { id: "ar3", viewBox: "0 0 10 10", refX: 9, refY: 5, markerWidth: 7, markerHeight: 7, orient: "auto" });
+    mk.appendChild(sv("path", { d: "M0 0L10 5L0 10z", fill: "var(--rsi)" }));
+    defs.appendChild(mk); s.appendChild(defs);
+    var nodes = [
+      ["真实对话", "控制台采集（可关闭）", false, "用户同意后采集；按人、按会话分组"],
+      ["Verifier 判分", "规则 + HY4 裁判 · 归因", false, "多维判分：硬性、内容、禁止项；归因到 Agent / 能力"],
+      ["人工审定", "改判 · 写迭代目标", true, "人工逐维度确认，写下可验收的迭代目标"],
+      ["Verifier 总结", "原因 · 修复方向 · 验收条件", false, "生成交给 Optimizer 的任务说明"],
+      ["Optimizer", "tclaude / HY4 · 隔离 worktree", false, "在独立工作区改代码，产出候选 v0…vN"],
+      ["Gate", "自动测试 · 对话重放 · 无退化", false, "审定对话在新旧版本各重放一遍，原本通过的不能变差"],
+      ["版本决策", "实验更新 / 正式发布 / 回滚", true, "人工决定上线方式；不满足正式门禁只能实验更新"]
+    ];
+    var cx = 500, cy = 232, rx = 360, ry = 172, n = nodes.length, bw = 196, bh = 62;
+    s.appendChild(sv("ellipse", { cx: cx, cy: cy, rx: rx, ry: ry, fill: "none", stroke: "var(--rsi)", "stroke-opacity": .25, "stroke-width": 2, "stroke-dasharray": "6 6" }));
+    var pts = nodes.map(function (_, i) { var a = -Math.PI / 2 + i * 2 * Math.PI / n; return [cx + rx * Math.cos(a), cy + ry * Math.sin(a)]; });
+    pts.forEach(function (p, i) {
+      var q = pts[(i + 1) % n];
+      var dx = q[0] - p[0], dy = q[1] - p[1], L = Math.sqrt(dx * dx + dy * dy);
+      var ux = dx / L, uy = dy / L;
+      var pad = function (vx, vy) { var tx = Math.abs(vx) > 1e-6 ? (bw / 2 + 6) / Math.abs(vx) : 1e9; var ty = Math.abs(vy) > 1e-6 ? (bh / 2 + 6) / Math.abs(vy) : 1e9; return Math.min(tx, ty); };
+      var d = pad(ux, uy);
+      if (L > 2 * d + 10) s.appendChild(sv("path", { d: "M" + (p[0] + ux * d) + " " + (p[1] + uy * d) + "L" + (q[0] - ux * d) + " " + (q[1] - uy * d), stroke: "var(--rsi)", "stroke-width": 1.8, fill: "none", "marker-end": "url(#ar3)" }));
+    });
+    nodes.forEach(function (nd, i) {
+      var p = pts[i];
+      var g = sv("g", { "class": "hot", "data-tip": nd[3] });
+      g.appendChild(sv("rect", { x: p[0] - bw / 2, y: p[1] - bh / 2, width: bw, height: bh, rx: 12, "class": "d-box " + (nd[2] ? "chip-rsi" : ""), "stroke-width": nd[2] ? 2 : 1.2 }));
+      g.appendChild(sv("text", { x: p[0], y: p[1] - 4, "text-anchor": "middle", "class": "d-t" }, nd[0]));
+      g.appendChild(sv("text", { x: p[0], y: p[1] + 16, "text-anchor": "middle", "class": "d-xs" }, nd[1]));
+      s.appendChild(g); bindTip(g);
+    });
+    s.appendChild(sv("text", { x: cx, y: cy - 8, "text-anchor": "middle", "class": "d-t", style: "font-size:20px" }, "RSI"));
+    s.appendChild(sv("text", { x: cx, y: cy + 16, "text-anchor": "middle", "class": "d-s" }, "人在回路中的自我改进"));
+    s.appendChild(sv("text", { x: cx, y: cy + 36, "text-anchor": "middle", "class": "d-xs" }, "粉色描边 = 必须人工确认"));
+  })();
+
+  document.querySelectorAll("#arch .hot").forEach(bindTip);
+
+  /* charts */
+  function lineChart(box, data, color) {
+    if (!data || !data.length) { box.appendChild(el("p", { "class": "muted" }, "暂无数据")); return; }
+    var W = 560, H = 260, L = 40, R = 16, T = 22, B = 34;
+    var s = sv("svg", { viewBox: "0 0 " + W + " " + H, role: "img" });
+    var iw = W - L - R, ih = H - T - B;
+    [0, 25, 50, 75, 100].forEach(function (v) {
+      var y = T + ih - v / 100 * ih;
+      s.appendChild(sv("line", { x1: L, x2: W - R, y1: y, y2: y, "class": "grid" }));
+      s.appendChild(sv("text", { x: L - 8, y: y + 4, "text-anchor": "end" }, v + "%"));
+    });
+    var step = data.length > 1 ? iw / (data.length - 1) : 0;
+    var pts = data.map(function (d, i) { return [L + i * step, T + ih - d.rate / 100 * ih]; });
+    var area = "M" + pts[0][0] + " " + (T + ih) + pts.map(function (p) { return "L" + p[0] + " " + p[1]; }).join("") + "L" + pts[pts.length - 1][0] + " " + (T + ih) + "Z";
+    s.appendChild(sv("path", { d: area, fill: color, "fill-opacity": .1 }));
+    s.appendChild(sv("path", { d: "M" + pts.map(function (p) { return p[0] + " " + p[1]; }).join("L"), fill: "none", stroke: color, "stroke-width": 2.5, "stroke-linejoin": "round" }));
+    data.forEach(function (d, i) {
+      var p = pts[i], last = i === data.length - 1;
+      var g = sv("g", { "class": "pt" });
+      g.appendChild(sv("title", null, d.label + "：" + d.rate + "%（" + d.n + " 例）"));
+      g.appendChild(sv("circle", { cx: p[0], cy: p[1], r: last ? 6 : 4.5, fill: last ? color : "var(--bg2)", stroke: color, "stroke-width": 2 }));
+      g.appendChild(sv("text", { x: p[0], y: p[1] - 11, "text-anchor": "middle", "class": "val" }, d.rate + "%"));
+      g.appendChild(sv("text", { x: p[0], y: H - 12, "text-anchor": "middle", "class": "lab" }, d.x));
+      s.appendChild(g);
+    });
+    box.appendChild(s);
+  }
+  function barChart(box, data, color, nKey, nSuffix) {
+    if (!data || !data.length) { box.appendChild(el("p", { "class": "muted" }, "暂无数据")); return; }
+    var W = 560, row = 34, LW = 168, RW = 78, H = data.length * row + 10;
+    var s = sv("svg", { viewBox: "0 0 " + W + " " + H, role: "img" });
+    var bw = W - LW - RW;
+    [0, 50, 100].forEach(function (v) { var x = LW + v / 100 * bw; s.appendChild(sv("line", { x1: x, x2: x, y1: 0, y2: H - 6, "class": "grid" })); });
+    data.forEach(function (d, i) {
+      var y = i * row + 6;
+      var c = typeof color === "function" ? color(d) : color;
+      s.appendChild(sv("text", { x: LW - 10, y: y + 17, "text-anchor": "end", "class": "lab" }, d.name));
+      s.appendChild(sv("rect", { x: LW, y: y + 4, width: bw, height: 18, rx: 5, fill: "var(--bg3)" }));
+      var g = sv("g");
+      g.appendChild(sv("title", null, d.name + "：" + d.rate + "%（" + d[nKey] + nSuffix + "）"));
+      g.appendChild(sv("rect", { x: LW, y: y + 4, width: Math.max(2, d.rate / 100 * bw), height: 18, rx: 5, fill: c }));
+      s.appendChild(g);
+      s.appendChild(sv("text", { x: LW + Math.max(2, d.rate / 100 * bw) + 6, y: y + 17, "class": "val" }, d.rate + "%"));
+      s.appendChild(sv("text", { x: W - 4, y: y + 17, "text-anchor": "end" }, fmt(d[nKey]) + nSuffix));
+    });
+    box.appendChild(s);
+  }
+  function cv(name) { return "var(" + name + ")"; }
+  lineChart(document.getElementById("chH2"), D.h2, cv("--hea"));
+  lineChart(document.getElementById("chMedia"), D.media, cv("--brand"));
+  barChart(document.getElementById("chScale"), D.scale, function (d) { return d.rate >= 60 ? cv("--ok") : d.rate >= 30 ? cv("--warn") : cv("--brand"); }, "n", " 例");
+  barChart(document.getElementById("chDomain"), D.domains, function (d) { return d.name.indexOf("金融") === 0 ? cv("--fin") : d.name.indexOf("健康") === 0 ? cv("--hea") : cv("--rsi"); }, "total", " 例");
+
+  var f = D.final_h2 || {};
+  var h2s = D.h2 || [];
+  var k = [
+    [(f.rate != null ? f.rate + "%" : "—"), "H2 final 通过率（" + fmt(f.pass) + " / " + fmt(f.total) + "）", true],
+    [(h2s.length ? "+" + Math.round(h2s[h2s.length - 1].rate - h2s[0].rate) + " pt" : "—"), "H2 从 v0 到 final 的提升", true],
+    [(f.p50_s != null ? f.p50_s + " s" : "—"), "H2 final 单轮耗时中位数", false],
+    [fmt(h.runs), "次评测运行（含 Optimizer 回归）", false]
+  ];
+  var kb = document.getElementById("kpis");
+  k.forEach(function (x) { var d = el("div", { "class": "kpi" + (x[2] ? " good" : "") }); d.appendChild(el("b", null, x[0])); d.appendChild(el("span", null, x[1])); kb.appendChild(d); });
+
+  var cav = document.getElementById("caveat");
+  cav.appendChild(el("b", null, "怎么读这些数字　"));
+  cav.appendChild(document.createTextNode("数据快照 " + (D.snapshot || "—") + "，来自测试台训练集运行。通过率是裁判模型按多维度严格判分的结果（任一硬性检查不过即判失败），不等于线上用户满意度。单项能力经过几轮 RSI 迭代可以从 0% 提升到 90% 以上，但端到端全量训练集目前仍偏低——这正是 RSI 闭环接下来要逐个能力解决的问题。"));
+  document.getElementById("snap").textContent = "评测数据快照：" + (D.snapshot || "—");
+
+  /* active menu */
+  var links = Array.prototype.slice.call(document.querySelectorAll("#menu a"));
+  if ("IntersectionObserver" in window) {
+    var io = new IntersectionObserver(function (es) {
+      es.forEach(function (e) {
+        if (e.isIntersecting) links.forEach(function (a) { a.classList.toggle("on", a.getAttribute("href") === "#" + e.target.id); });
+      });
+    }, { rootMargin: "-45% 0px -50% 0px" });
+    links.forEach(function (a) { var t = document.querySelector(a.getAttribute("href")); if (t) io.observe(t); });
+  }
+})();
+</script>
+</body>
+</html>
