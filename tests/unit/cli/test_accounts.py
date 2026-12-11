@@ -145,3 +145,25 @@ def test_session_hashes_expiry_and_revocation(tmp_path, monkeypatch):
     assert store.session(other_token) == account
     now[0] += 1
     assert store.session(other_token) is None
+
+
+def test_list_reset_password_and_remove(tmp_path):
+    store = Accounts(tmp_path / "accounts.sqlite3", session_scope="gateway")
+    boss = store.register("boss", _PASSWORD)
+    member = store.register("member", _PASSWORD)
+    store.set_admin("boss")
+    token = store.issue_session(member)
+
+    listed = store.list_accounts()
+    assert [(a.username, a.admin, live) for a, live in listed] == [("boss", True, 0), ("member", False, 1)]
+
+    assert store.set_password("MEMBER", "a brand new passphrase")
+    assert store.session(token) is None
+    assert store.authenticate("member", _PASSWORD) is None
+    assert store.authenticate("member", "a brand new passphrase") == member
+    assert not store.set_password("missing", "a brand new passphrase")
+    assert not store.set_password("member", "")
+
+    assert store.remove("member")
+    assert not store.remove("member")
+    assert [a.username for a, _ in store.list_accounts()] == [boss.username]

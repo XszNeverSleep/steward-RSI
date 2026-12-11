@@ -7,6 +7,7 @@ Run with ``uv run agent testbench [--port 8765]``.
 from __future__ import annotations
 
 import asyncio
+import os
 import re
 import shutil
 from pathlib import Path
@@ -88,7 +89,9 @@ class TestbenchExtension:
                                  options={"thinking_enabled": True, "media_mode": "simulated"})
 
     def _optimizer_backend(self):
-        command = shutil.which("tclaude")
+        # PA_OPTIMIZER_COMMAND 可指向不在 PATH 里的 tclaude（例如 ~/.local/bin/tclaude）。
+        configured = os.environ.get("PA_OPTIMIZER_COMMAND", "").strip()
+        command = shutil.which(os.path.expanduser(configured) if configured else "tclaude")
         return (lambda: TClaudeBackend(command=command)) if command else None
 
     # ------------------------------------------------------------------ server hooks

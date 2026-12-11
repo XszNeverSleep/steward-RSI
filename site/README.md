@@ -4,16 +4,17 @@
 
 ```text
 steward-RSI/site/
-├── index.html            # 页面（内联 CSS/JS，入口地址在脚本顶部 ENTRY 常量）
+├── index.html            # 页面骨架与内联 CSS（亮色主题：瓷白底 + 靛蓝 / 青瓷点缀）
 ├── build_data.py         # 从测试台运行记录生成评测数据快照
-├── serve.py              # 预览服务器（支持视频 Range 请求，可开放内网）
+├── serve.py              # 预览服务器（静态文件，可开放内网）
 ├── assets/
 │   ├── data.js           # build_data.py 的输出（只有聚合指标）
-│   ├── demo.mp4          # 演示视频（H.264 + AAC，约 61 MB）
+│   ├── page.js           # 页面脚本：图表、架构/Gate 图示、入口地址、视频章节、滚动入场
+│   ├── demo.mp4          # 演示视频（H.264/AAC，由 tour_media.py 生成）
 │   ├── poster.jpg        # 视频封面
-│   ├── chapters/*.jpg    # 视频章节缩略图
-│   └── shot-1..4.png     # 界面截图（1600px 宽）
-└── tools/frames.swift    # 抽帧工具（macOS AVFoundation，无需 ffmpeg）
+│   ├── chapters/dNN.jpg  # 章节缩略图，dNN 对应第 NN 章
+│   └── steps/NN.png      # 「页面导览」六段配图（已裁掉浏览器边框）
+└── ../scripts/tour_media.py        # 换录屏时重跑：转码 + 封面 + 缩略图 + 导览配图
 ```
 
 ## 预览与内网访问
@@ -24,15 +25,58 @@ python3 serve.py               # 默认 0.0.0.0:8080，内网可访问
 python3 serve.py 8080 127.0.0.1   # 只在本机预览
 ```
 
-当前内网地址：**http://10.2.39.114:8080/**（IP 由 DHCP 分配，会变；换地址后把 `index.html` 的 `ENTRY` 一起改掉）。
+当前统一入口：**https://steward-rsi.devcloud.woa.com/**（Console 在 `/console/`，Testbench 在 `/testbench/`）。平台分配给本环境的 `https://finhe-any1.devcloud.woa.com/` 仍可作为备用。
 
-- 服务默认监听所有网卡，但只放行 `127.0.0.0/8`、`10.0.0.0/8`、`172.16.0.0/12`、`192.168.0.0/16` 来源，非私有网段一律 403。
+- 想让同事直接用新域名，需在平台 DNS 加一条 `steward-rsi.devcloud.woa.com CNAME finhe-any1.devcloud.woa.com`（或 A 记录指向 `21.130.164.160`）；容器里无法自行创建 DNS 记录。本机已在 `/etc/hosts` 加入 `steward-RSI` 短名，可直接用 `https://steward-RSI/`。
+- `scripts/devcloud_gateway.py` 在 80/443 提供唯一对外入口，按路径转发到回环上的三个源站；公司内网或远程接入的客户端均可访问，不暴露 IP 和端口。
+- 443 使用本机自签证书（SAN 覆盖新旧域名与短名）；若由 devcloud/IOA 网关终止 TLS，会直接回源到 80 端口，无证书告警。也可用 `http://` 访问。
+- 介绍页绑 `0.0.0.0:8080`（内网可直接访问，见下方 `PA_BIND`）；控制台 `8766`、测试台引擎 `8765` 只绑 `127.0.0.1`，经网关对外。
 - 目录列表已关闭，只服务本目录内的静态文件。
 - 支持 HTTP Range，视频能拖动和按章节跳转。不要用 `python3 -m http.server`：它不支持 Range，Chrome 里视频跳不了。
 - 需要确认 macOS 防火墙允许 Python 接收传入连接（当前「系统设置 → 网络 → 防火墙」为关闭状态）。
 - 服务跑在笔记本上，合盖 / 离开公司 / IP 变化时同事就访问不了；要长期稳定请看下面「无 IP、无端口」。
 
 也可以直接双击 `index.html` 本地看。
+
+### 允许访问的网段
+
+`serve.py` 默认只服务内网来源：`127/8`、`10/8`、`172.16/12`、`192.168/16`、`100.64/10`，以及
+DevCloud 常用的 `9/8`、`11/8`、`21/8`、`30/8`。其他来源返回 403。调整方式：
+
+```bash
+PA_SITE_ALLOW="10.0.0.0/8 36.0.0.0/8" python3 serve.py 8080 0.0.0.0
+PA_BIND=127.0.0.1 scripts/start_services.sh     # 只留网关一条对外路径
+```
+
+## 演示视频
+
+`#tour` 区块左侧是播放器，右侧是章节轨道：顶部显示已播时间 / 总时长和进度条，下面按
+时间列出每一章（缩略图 + `mm:ss` + 标题 + 一句说明），点任意章节跳到对应时间点，播放
+到哪一章该行就高亮并自动滚进视野。页面读取 `index.html` 里内联的
+`<script type="application/json" id="tour-data">`（页面 CSP 禁止 fetch，所以数据只能内联）。
+
+换一段录屏（重新转码、重新抽图）：
+
+```bash
+PA_FFMPEG=/tmp/ffmpeg-7.0.2-amd64-static/ffmpeg \
+  python3 scripts/tour_media.py 微信视频2026-12-11_014134_962.mp4
+```
+
+脚本做三件事，产物全部落在 `site/assets/`：
+
+- 转成浏览器能解的 H.264（`yuv420p`、`profile high`、`+faststart`），**保持源分辨率**、
+  `CRF 18`、`preset slow`，音轨直接拷贝，输出 `demo.mp4`。源片常见 HEVC，Chromium 无法解码，
+  必须转。录屏以文字为主，别再缩分辨率或调高 CRF，否则字边发糊；体积要压可设
+  `PA_TOUR_CRF=20`。另外对亮度做一次 `unsharp`（`PA_TOUR_SHARPEN`，默认 `1.2`，
+  填 `0` 关闭），补回微信压缩与网页缩放损失的字边锐度，色度不处理以免彩边。缩略图和导览配图直接从源片抽帧，不经过二次压缩。
+- 按 `tour-data` 里的章节表给每章切一张 320×180 缩略图 `chapters/dNN.jpg`；
+  `THUMB_AT` 按内容指定取帧秒数（章节起点常落在转场里，直接取 `start` 会糊）。
+- 按 `STEPS` 给「页面导览」六段各切一张 1400px 配图 `steps/NN.png`，并用
+  `CROP=(11, 88, 1426, 928)` 裁掉录屏里的标签页和地址栏。
+
+章节时间点要跟着新片改：编辑 `index.html` 里的 `tour-data`（`start` 单位是秒，
+`thumb` 相对 `site/`，`total` 是显示用的总长），再重跑上面的命令刷缩略图。章节数量
+会自己填进页面上的「章节 · NN 段」。
 
 ## 刷新评测数据
 
@@ -46,12 +90,13 @@ python3 build_data.py --tests 1398
 
 ## 修改入口地址
 
-打开 `index.html`，搜索 `var ENTRY`，修改两个地址即可：
+打开 `index.html`，搜索 `var ENTRY`。入口与当前页面同源，按路径区分，无需填写 IP 或端口：
 
 ```js
+var BASE = window.location.origin;
 var ENTRY = {
-  console: "https://10.2.39.114:8898/",
-  testbench: "https://10.2.39.114:8898/testbench/"
+  console: BASE + "/console/",
+  testbench: BASE + "/testbench/"
 };
 ```
 
@@ -63,3 +108,48 @@ var ENTRY = {
 4. 页面上的「进入控制台 / 测试台」仍指向 `ENTRY` 中的地址。控制台和测试台本身也接入 IAS 后，把 `ENTRY` 改成新域名即可。
 
 注意：演示视频包含个人健康数据（身高、体重、步数）、记忆面板中的收支信息和内网 IP，请只在内网范围发布。
+
+## 启动 / 重启
+
+```bash
+scripts/start_services.sh          # 停掉旧进程并全部重启（介绍页 8080 · Console 8766 · Testbench 8765 · 网关 80/443）
+scripts/start_services.sh status   # 只看端口与健康检查
+scripts/start_services.sh stop     # 全部停止
+```
+
+换 DevCloud 环境（改名、新建实例、迁移机器）后直接跑一次即可，网关会按当前环境的
+IP 与域名自动重签自签证书。可选环境变量：
+
+- `PA_PUBLIC_DOMAIN`：对外主域名，默认 `steward-rsi.devcloud.woa.com`
+- `PA_EXTRA_DOMAINS`：证书里额外域名，逗号分隔，默认保留旧环境名 `finhe-any1.devcloud.woa.com`
+- `PA_OPTIMIZER_COMMAND`：tclaude 不在 `PATH` 里时指向它的绝对路径
+- `PA_BIND`：介绍页监听地址，默认 `0.0.0.0`（内网可直连）；填 `127.0.0.1` 则只经网关访问
+- `PA_SITE_ALLOW`：允许访问介绍页的来源网段，空格分隔，默认见上文
+- `PA_AUTH_REGISTER`：`1`（默认）登录页开放自助注册；`0` 只能由管理员开通
+- `PA_TESTBENCH_ROLE`：`admin`（默认）Testbench 仅管理员；`any` 所有登录账号
+
+脚本最后会打印当前**能解析**的域名——优先 `PA_PUBLIC_DOMAIN`，失败则退到 `PA_EXTRA_DOMAINS`
+里第一个有 DNS 的名字。本环境只有 `finhe-any1.devcloud.woa.com` 有解析，所以对外地址以它为准。
+
+## 登录与账号管理
+
+介绍页公开；`/console/` 与 `/testbench/` 由网关（`scripts/gateway_auth.py`）统一要求登录，
+未登录的页面请求跳到 `/login`，接口请求返回 `401`。
+
+- 账号库：`artifacts/personal-console/accounts.sqlite3`（权限 0600，scrypt 加盐哈希，
+  会话 12 小时，库里只存会话 token 的哈希），与原 LAN 版 Console / Testbench 共用，老账号可直接登录。
+- 权限：所有登录账号可用 Console；Testbench 与 `/admin/` 仅管理员。
+- 登录后页面右下角有账号按钮（当前账号、角色、账号管理入口、退出登录）。
+- 安全：cookie `steward_gw` 为 `HttpOnly; SameSite=Lax`，HTTPS 下加 `Secure`；登录 / 注册校验同源，
+  退出与管理操作另带 CSRF token；登录按 IP 和账号限流；转发给后端时剥掉会话 cookie，
+  只带 `X-Steward-User`（URL 编码的用户名）。
+
+管理员在 **`/admin/`** 新建账号、重置密码（该账号所有会话立即失效）、设 / 取消管理员、删除账号。
+也可以用命令行：
+
+```bash
+.venv/bin/python scripts/gateway_auth.py list
+.venv/bin/python scripts/gateway_auth.py add 名字 [--admin]   # 交互输入密码
+.venv/bin/python scripts/gateway_auth.py passwd 名字
+.venv/bin/python scripts/gateway_auth.py admin|unadmin|remove 名字
+```
