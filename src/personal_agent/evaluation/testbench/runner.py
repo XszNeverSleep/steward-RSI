@@ -957,6 +957,13 @@ class RunManager:
                 if rid == run_id
             ]
             summary = summarize(rows, manifest.get("planned", len(rows)))
+            # 逐例明细 results.jsonl 缺失（例如体积过大未随仓库提交）时，退回到运行结束时写进
+            # manifest 的汇总，否则看板会显示 0/N、空图表，与左侧列表的“已完成”自相矛盾。
+            archived = manifest.get("summary") or {}
+            if not rows and archived.get("done"):
+                summary = archived
+                rows_missing = not (directory / "results.jsonl").is_file()
+                manifest = {**manifest, "rows_missing": rows_missing}
         manifest.setdefault("source", source_of(manifest.get("config") or {}))
         return {"manifest": manifest, "summary": summary, "rows": rows, "running": running}
 

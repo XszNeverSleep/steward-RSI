@@ -65,6 +65,14 @@ class ConversationLog(EncryptedJsonStore):
     def session(self, owner: str, session_id: str) -> dict | None:
         return self.read(owner, SESSION, session_id)[0]
 
+    def delete_session(self, owner: str, session_id: str) -> bool:
+        """Remove one sidebar conversation of ``owner``; the reviewed question units are kept."""
+        with self._connection() as db:
+            cursor = db.execute(
+                "DELETE FROM records WHERE owner = ? AND kind = ? AND id = ?", (owner, SESSION, session_id)
+            )
+            return cursor.rowcount > 0
+
     def sessions(self, owner: str) -> list[dict]:
         out = []
         for found_owner, session_id in self.list_ids(SESSION):

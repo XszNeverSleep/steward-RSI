@@ -315,6 +315,14 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/api/reset":
             self.app.runtime.reset(session_id)
             return self._send_json(HTTPStatus.OK, {"ok": True})
+        if path == "/api/sessions/delete":
+            if len(session_id) > 128:
+                return self._send_json(HTTPStatus.BAD_REQUEST, {"error": "session_id 不合法"})
+            try:
+                removed = self.app.runtime.delete_session(session_id)
+            except RuntimeError as exc:
+                return self._send_json(HTTPStatus.CONFLICT, {"error": str(exc)})
+            return self._send_json(HTTPStatus.OK, {"ok": True, "removed": removed})
         thinking_enabled = payload.get("thinking_enabled", False)
         if type(thinking_enabled) is not bool:
             return self._send_json(HTTPStatus.BAD_REQUEST, {"error": "thinking_enabled 必须为布尔值"})

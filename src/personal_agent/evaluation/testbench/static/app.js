@@ -330,7 +330,7 @@ function renderRun() {
       LAN_SHARED ? null : el("button", { class: "btn", onclick: () => openCompare(manifest.run_id) }, "作为候选对比"),
       PUBLIC_VIEWER ? null : el("button", { class: "btn", onclick: () => window.RSI?.openSummary(manifest.run_id) },
         manifest.state === "running" ? "预览 Verifier 总结" : "Verifier 总结"),
-      !LAN_SHARED && summary.supplementable ? el("button", { class: "btn", onclick: () => { state.filters.verdict = "need_info"; renderRun(); } }, `可补充 ${summary.supplementable}`) : null,
+      !LAN_SHARED && summary.supplementable && !manifest.rows_missing ? el("button", { class: "btn", onclick: () => { state.filters.verdict = "need_info"; renderRun(); } }, `可补充 ${summary.supplementable}`) : null,
       LAN_SHARED ? null : el("button", {
         class: "btn primary", onclick: makeBrief,
         disabled: manifest.state === "running" || cfg.split !== "train",
@@ -378,7 +378,12 @@ function renderRun() {
     main.replaceChildren(head, progress, cards);
     return;
   }
-  const overview = el("div", {}, head, progress, cards, el("div", { class: "panels" }, abilityPanel, typePanel, attrPanel));
+  const archivedNote = manifest.rows_missing
+    ? el("div", { class: "panel", style: "margin-top:12px;font-size:13px;color:var(--muted, #64748b)" },
+      `逐例明细文件 results.jsonl 不在当前环境（体积过大未随仓库同步），上方指标与图表来自运行结束时归档的汇总；`
+      + `逐例表格不可用。归因与问题簇可在「Verifier 总结」中查看。`)
+    : null;
+  const overview = el("div", {}, head, progress, cards, el("div", { class: "panels" }, abilityPanel, typePanel, attrPanel), archivedNote);
   const table = renderTable(rows, running);
   if (table.parentNode === main) main.firstElementChild.replaceWith(overview);
   else main.replaceChildren(overview, table);

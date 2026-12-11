@@ -192,6 +192,20 @@ class ConsoleRuntime:
         with self._lock:
             self.sessions.pop(session_id, None)
 
+    def delete_session(self, session_id: str) -> bool:
+        """Drop a conversation from the sidebar (memory and the encrypted log); refuses a busy one."""
+        with self._lock:
+            live = self.sessions.get(session_id)
+            if live is not None and live.busy:
+                raise RuntimeError("这个会话正在处理消息，稍后再删除")
+            removed = self.sessions.pop(session_id, None) is not None
+        if self.transcript is not None:
+            try:
+                removed = self.transcript.delete_session(self.owner, session_id) or removed
+            except (StoreError, OSError, ValueError, sqlite3.Error) as exc:
+                raise RuntimeError(f"删除失败：{type(exc).__name__}") from exc
+        return removed
+
     async def run_turn(self, turn: Turn, emit) -> dict[str, Any]:
         session = self.session(turn.session_id)
         if turn.ui_action is None and not turn.text.strip() and not turn.ask_id and not turn.images:

@@ -85,7 +85,7 @@ window.STEWARD_DATA = {
   ],
   "scale": [
     {
-      "name": "Steward 端到端全量",
+      "name": "steward-agent 端到端全量",
       "n": 1443,
       "rate": 18.7
     },

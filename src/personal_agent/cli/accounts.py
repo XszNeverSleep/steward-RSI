@@ -219,3 +219,42 @@ class Accounts:
         if digest is not None:
             with self._connect() as db:
                 db.execute("DELETE FROM sessions WHERE token_hash = ?", (digest,))
+
+    def list_accounts(self) -> list[tuple[Account, int]]:
+        """All accounts with their count of unexpired sessions, admins first."""
+        with self._connect() as db:
+            rows = db.execute(
+                "SELECT a.id, a.username, a.reviewer, a.admin, "
+                "(SELECT COUNT(*) FROM sessions s WHERE s.account_id = a.id AND s.expires_at > ?) AS live "
+                "FROM accounts a ORDER BY a.admin DESC, a.username",
+                (time.time(),),
+            ).fetchall()
+        return [
+            (Account(r["id"], r["username"], bool(r["reviewer"]), bool(r["admin"])), int(r["live"]))
+            for r in rows
+        ]
+
+    def set_password(self, username: str, password: str) -> bool:
+        """Replace the password and sign the account out everywhere."""
+        encoded = _password_bytes(password)
+        if not _valid_username(username) or encoded is None:
+            return False
+        salt = secrets.token_bytes(_SALT_BYTES)
+        password_hash = _password_hash(encoded, salt)
+        with self._connect() as db:
+            row = db.execute("SELECT id FROM accounts WHERE username = ?", (username,)).fetchone()
+            if row is None:
+                return False
+            db.execute(
+                "UPDATE accounts SET salt = ?, password_hash = ? WHERE id = ?",
+                (salt, password_hash, row["id"]),
+            )
+            db.execute("DELETE FROM sessions WHERE account_id = ?", (row["id"],))
+        return True
+
+    def remove(self, username: str) -> bool:
+        if not _valid_username(username):
+            return False
+        with self._connect() as db:
+            cursor = db.execute("DELETE FROM accounts WHERE username = ?", (username,))
+            return cursor.rowcount > 0

@@ -36,7 +36,7 @@ MEDIA_SERIES = [
     ("media-train-v6", "v6"),
 ]
 SCALE_RUNS = [
-    ("Steward 端到端 · 全量训练集 · 开启裁判", "Steward 端到端全量"),
+    ("Steward 端到端 · 全量训练集 · 开启裁判", "steward-agent 端到端全量"),
     ("health-train-full-main-675d7cf", "健康 Agent 全量"),
     ("final-h2", "H2 身体指标 final"),
     ("final-sim", "多模态（模拟识图）final"),

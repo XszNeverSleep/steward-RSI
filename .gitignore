@@ -40,3 +40,15 @@ site/assets/demo.mp4
 site/assets/poster.jpg
 site/assets/chapters/
 site/assets/shot-*.png
+site/assets/steps/
+
+# Source recordings, screenshots and generated banner output (media stays out of git)
+/*.mp4
+/*.mov
+/*.png
+/*.jpg
+banner/*.png
+banner/fonts/
+
+# IDE assistant data
+.codebuddy/
