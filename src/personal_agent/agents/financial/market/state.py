@@ -9,6 +9,7 @@ from personal_agent.agents.financial.market.models import (
     HISTORY_METRICS,
     PERIOD_METRICS,
     ExtractionResult,
+    HoldingFact,
     Instrument,
     Intent,
     MarketState,
@@ -48,6 +49,8 @@ class TurnPlan:
     missing: list[str] = field(default_factory=list)
     questions: list[str] = field(default_factory=list)
     handoff: str | None = None
+    holdings: list[HoldingFact] = field(default_factory=list)
+    unsupported_metrics: list[str] = field(default_factory=list)
 
 
 def _resolve(ex: ExtractionResult, prior: MarketState) -> tuple[list[Instrument], list[str], list[Unsupported], bool]:
@@ -114,6 +117,8 @@ def plan_turn(prior: MarketState, ex: ExtractionResult) -> TurnPlan:
         unsupported=unsupported,
         notes=notes,
         handoff="F5" if {"advice", "prediction", "execute"} & set(flags) else None,
+        holdings=ex.holdings,
+        unsupported_metrics=list(dict.fromkeys(ex.unsupported_metrics)),
     )
     if status == ProductStatus.SAFETY_CONFIRM:
         return plan

@@ -840,7 +840,10 @@ async def _run_f7(ctx: ExecutionContext, usages: list[Usage], evidence: list[str
 
     async with _span(ctx, "reflect") as span:
         evidence.append(span)
-        facts = build_facts(plan, data, status, state.cache_as_of if sources else None)
+        facts = build_facts(
+            plan, data, status, state.cache_as_of if sources else None,
+            request.constraints.get("risk_assessment"),
+        )
         _emit(
             ctx,
             EventType.REFLECTION_SUMMARY,

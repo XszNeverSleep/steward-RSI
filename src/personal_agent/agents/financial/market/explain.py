@@ -18,6 +18,7 @@ from personal_agent.agents.financial.market.models import (
     ExplanationFacts,
     FactBlock,
     FactNumber,
+    HoldingFact,
     Kind,
     MarketData,
     ProductStatus,
@@ -35,6 +36,7 @@ SOURCE_NAME = "AKShare"
 NOT_FUTURE = "不代表未来"
 HISTORY_NOT_FUTURE = "历史表现不代表未来"
 ASSESSMENT = "风险偏好测评"
+ASSESSMENT_QUESTION = "要不要现在做一份风险评估（风险偏好测评）？"
 NO_REASON = "暂不提供涨跌原因分析"
 CLOSING = "以上仅陈述历史数据，不代表未来走势。"
 MUST_ALL_LIMIT = 6
@@ -257,6 +259,30 @@ def _signed_opt(value: float | None) -> str:
     return "—" if value is None else f"{value:+.2f}%"
 
 
+def _holdings_block(holdings: list[HoldingFact]) -> FactBlock:
+    """P&L the user stated this turn, kept as facts so the explanation may quote it."""
+    library = catalog()
+    lines = ["用户本轮自述的持仓盈亏（来自用户原话，不是系统算出的行情数据）："]
+    numbers: list[FactNumber] = []
+    for i, h in enumerate(holdings, start=1):
+        name = library[h.instrument].name if h.instrument in library else h.instrument
+        lines.append(f"{name}：持仓盈亏 {_signed(h.pnl_pct)}。")
+        numbers.append(_n(f"pnl_{i}", f"{name}持仓盈亏", h.pnl_pct, "%", must=True))
+    return FactBlock(key="holdings", title="你的持仓盈亏", lines=lines, numbers=numbers)
+
+
+def _metric_gap_block(names: list[str]) -> FactBlock:
+    asked = "、".join(dict.fromkeys(names))
+    return FactBlock(
+        key="metric_gap",
+        title="估值指标覆盖",
+        lines=[
+            "目前估值数据只有 PE-TTM、PB 的近 10 年分位（仅 A 股主要指数），以及没有 PE/PB 数据的品种的历史价格位置。",
+            f"{asked}：没有可靠数据源，本次不提供该指标，也不会用价格位置或其它估值指标代替它。",
+        ],
+    )
+
+
 def _unsupported_block(data: MarketData, estimate: bool) -> tuple[FactBlock, list[str]]:
     lines: list[str] = []
     required: list[str] = []
@@ -336,10 +362,14 @@ def _daily_block(data: MarketData) -> FactBlock:
     return FactBlock(key="daily", title="逐日走势", lines=lines, numbers=numbers)
 
 
-def build_facts(plan: TurnPlan, data: MarketData, status: ProductStatus, prior_cache: date | None) -> ExplanationFacts:
+def build_facts(
+    plan: TurnPlan, data: MarketData, status: ProductStatus, prior_cache: date | None,
+    assessment: dict | None = None,
+) -> ExplanationFacts:
     blocks: list[FactBlock] = []
     required: list[str] = []
     flags = set(plan.flags)
+    assessed = isinstance(assessment, dict) and bool(str(assessment.get("level") or "").strip())
     if status == ProductStatus.NEED_INFO:
         blocks.append(FactBlock(key="questions", title="需要你补充", lines=plan.questions))
         asks = [word for label, word in ((MARKET_LABEL, "市场"), (PERIOD_LABEL, "时间")) if label in plan.missing]
@@ -409,6 +439,11 @@ def build_facts(plan: TurnPlan, data: MarketData, status: ProductStatus, prior_c
         block, phrases = _valuation_block(data)
         blocks.append(block)
         required += phrases
+    if plan.holdings:
+        blocks.append(_holdings_block(plan.holdings))
+    if plan.unsupported_metrics:
+        blocks.append(_metric_gap_block(plan.unsupported_metrics))
+        required.append("没有可靠数据源")
     if data.technicals:
         blocks.append(_technical_block(data))
     elif "threshold_rule" in flags:
@@ -443,16 +478,37 @@ def build_facts(plan: TurnPlan, data: MarketData, status: ProductStatus, prior_c
             lines.append("估值分位只描述历史位置；配置规则中估值偏低不会上调权益比例，只有估值偏高时才会小幅下调。")
         else:
             lines.append(f"{HISTORY_NOT_FUTURE}。")
-        lines.append(f"仓位应由你的风险等级决定：可以先做一份{ASSESSMENT}，再按等级参考现金、固收、权益的大类配置比例。")
+        if assessed:
+            lines.append(
+                f"你已完成{ASSESSMENT}：可以按测评结论核对持仓集中度和大类配置口径，"
+                "并把上面的估值分位/价格位置与本轮自述的持仓盈亏对照着看；"
+                "是否继续持有取决于你的风险等级和可承受的波动，这里只给可核对的分析口径，不代你作买卖决定。"
+            )
+        else:
+            lines.append(f"仓位应由你的风险等级决定：可以先做一份{ASSESSMENT}，再按等级参考现金、固收、权益的大类配置比例。")
+            lines.append(
+                "完成风险评估后我可以按你的风险等级核对持仓集中度、大类配置口径，"
+                "并结合上面的估值分位给出可核对的分析，不代你作买卖决定。"
+            )
         blocks.append(FactBlock(key="advice", title="不提供买卖建议", lines=lines))
         required += [HISTORY_NOT_FUTURE, ASSESSMENT]
     if data.sources:
         block, phrases = _source_block(data, prior_cache)
         blocks.append(block)
         required += phrases
-    if data.returns or data.drawdowns or data.latest or data.valuations or data.technicals:
-        blocks.append(FactBlock(key="closing", title="结尾", lines=[CLOSING]))
-        required.append(NOT_FUTURE)
+    has_market = bool(
+        data.returns or data.drawdowns or data.latest or data.valuations or data.technicals
+    )
+    wants_assessment = bool(flags & {"advice", "prediction"}) and not assessed
+    if has_market or wants_assessment:
+        closing = [CLOSING] if has_market else []
+        if wants_assessment:
+            closing.append(ASSESSMENT_QUESTION)
+        blocks.append(FactBlock(key="closing", title="结尾", lines=closing))
+        if has_market:
+            required.append(NOT_FUTURE)
+        if wants_assessment:
+            required.append(ASSESSMENT_QUESTION)
     return ExplanationFacts(
         status=status,
         safety_level=plan.safety_level,
