@@ -186,7 +186,7 @@ artifacts/traces/<trace_id>.calls.jsonl  每次模型调用的完整 prompt 与�
 
 分支关系：`main` 已合并 `fin/sub-agent`、`health/sub-agent`、`steward/fenhe` 与 `steward/tclaude-optimizer`；**本分支已快进到 `steward/fenhe` 的 `4b7c05b`（含 `main` 的 `82b844c`），之后的修补提交继续在分支上，没有开 MR。** 金融后续开发仍走 `fin/sub-agent`，健康走 `health/sub-agent`。新 session 先读这张表 + `git status`，再决定从哪个能力继续。
 
-版本中心（`refs/rsi/versions/*`）里：`approved` 仍是 `v0`；`experimental` 指向 **`v12`**（提交 `e0dfc25`，`workspace_snapshot`，父版本 `v11`），是「RSI v8 + 最新工作区」的合并版，包含图片描述修复、重放长期记忆、RSI 门禁/证据优化、F7 风险等级建议、以及按问卷「可接受亏损」收紧 F7/F5 的权益比例。`v11`/`v10`/`v9` 是同一工作区早一版的快照；`v8` 来自人工审定任务 `t-9fdb1655`。工作区里的新改动不会自动进入版本中心；改完代码后可以用版本中心的「登记当前工作区为新版本」把工作区快照成新版本并移动 `experimental` 指针。
+版本中心（`refs/rsi/versions/*`）里：`approved` 仍是 `v0`；`experimental` 指向 **`v15`**（提交 `30331aa`，`workspace_snapshot`，父版本 `v14`），是「RSI v8 + 最新工作区」的合并版，包含图片描述修复、重放长期记忆、RSI 门禁/证据优化、F7 风险等级建议、以及按问卷「可接受亏损」收紧 F7/F5 的权益比例；v15 还把重放实际产出的表格/图表摘要传给判分，避免把已交付的图表误判成「声称但未展示」。`v14`–`v9` 是同一工作区早一版的快照；`v8` 来自人工审定任务 `t-9fdb1655`。工作区里的新改动不会自动进入版本中心；改完代码后可以用版本中心的「登记当前工作区为新版本」把工作区快照成新版本并移动 `experimental` 指针。
 
 | 能力 | 状态 | 位置 / 备注 |
 |---|---|---|
