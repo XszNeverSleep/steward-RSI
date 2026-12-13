@@ -65,7 +65,7 @@ MAX_REDO = 2
 ROUTER_EVENTS = 20  # remembered events the router sees (with ids it may reference)
 STEP_DOMAIN_EVENTS = 8  # same-domain events every step receives even without router refs
 MEMORY_DOMAIN_CN = {"health": "健康", "financial": "财务", "life": "生活", "other": "其他"}
-MEMORY_KIND_CN = {"fact": "事实", "event": "事件", "preference": "偏好", "goal": "目标", "concern": "关注"}
+MEMORY_KIND_CN = {"fact": "事实", "event": "事件", "preference": "偏好", "goal": "目标", "concern": "关注", "commitment": "固定支出"}
 # A health free-form re-ask has no resume token and restarts the task, so it must not loop.
 MAX_HEALTH_FREEFORM_ASKS = 2
 ROUTE_ATTEMPTS = 2  # one retry with the validation problem fed back
