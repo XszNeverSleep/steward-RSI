@@ -48,6 +48,12 @@ class AskQuestion(BaseModel):
     options: list[QuestionOption] = Field(default_factory=list)
     unit: str | None = None
     required: bool = True
+    # Allowed range for number questions, enforced by the card before submitting.
+    min: float | None = None
+    max: float | None = None
+    min_exclusive: bool = False
+    max_exclusive: bool = False
+    integer: bool = False
 
 
 class AskSource(BaseModel):
@@ -79,6 +85,7 @@ class PendingAsk(BaseModel):
     question_labels: dict[str, str] = Field(default_factory=dict)  # question id -> label
     question_units: dict[str, str | None] = Field(default_factory=dict)  # question id -> unit
     original_goal: str = ""
+    memory_refs: list[str] = Field(default_factory=list)  # re-attached when the task resumes
     autofill_used: bool = False
 
 
@@ -92,6 +99,15 @@ class PlanStep(BaseModel):
     id: str
     domain: Literal["financial", "health"]
     goal: str = Field(min_length=1)
+    # Verbatim slice of the user's message that belongs to this step. Health screens the user's
+    # own words, but a mixed request must not make it judge the financial clause as out of scope.
+    user_text: str = ""
+    # Only the step that needs to inspect the attached image receives it; otherwise a course
+    # poster would be treated as a medical image by the health agent.
+    media: bool = False
+    # Ids of remembered events this step needs; the Steward hands over the stored text itself
+    # so the router never has to copy (or rephrase) memory into the goal.
+    memory_refs: list[str] = Field(default_factory=list)
     after: list[str] = Field(default_factory=list)
     pass_from: list[PassValue] = Field(default_factory=list)
 
@@ -118,6 +134,7 @@ class RouteDecision(BaseModel):
     intent: Literal["task", "chitchat", "out_of_scope", "memory", "answer", "cancel"] = "task"
     memory_op: Literal["view", "forget", "set"] | None = None
     memory_key: str | None = None
+    memory_scope: Literal["all", "health"] = "all"  # summary only: whole memory or health only
     steps: list[PlanStep] = Field(default_factory=list)
     answers: dict[str, Any] = Field(default_factory=dict)  # question id -> value, when intent == answer
     mentioned_facts: list[MentionedFact] = Field(default_factory=list)
@@ -187,6 +204,8 @@ class SessionState(BaseModel):
     collected_answers: dict[str, dict[str, Any]] = Field(default_factory=dict)
     # Consecutive health free-form re-asks (no resume token). Reset when the user starts a new task.
     freeform_asks: int = 0
+    # Times each "agent:field" was put on a card in the current task; stops endless re-asks.
+    field_asks: dict[str, int] = Field(default_factory=dict)
 
     def remember(self, role: str, text: str, domain: str | None = None) -> None:
         self.messages.append({"role": role, "domain": domain, "text": text})
@@ -200,6 +219,7 @@ class StewardOutput(BaseModel):
     sub_function: str = "none"
     explanation: str = ""
     sections: list[dict[str, Any]] = Field(default_factory=list)
+    note: str = ""  # cross-domain conclusion when several sections answered
     charts: list[dict[str, Any]] = Field(default_factory=list)
     tables: list[dict[str, Any]] = Field(default_factory=list)
     steps: list[dict[str, Any]] = Field(default_factory=list)

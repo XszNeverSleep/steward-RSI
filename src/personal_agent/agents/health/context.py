@@ -216,7 +216,8 @@ class ClarificationVault:
                 or item.generation != ctx.generation()
             ):
                 raise HealthError("补全任务已失效或不属于当前用户/任务，请重新发起")
-            if not answers or not set(answers) <= set(item.fields):
+            # Empty is allowed: an answer that fit no field just leaves it missing for the tool.
+            if not set(answers) <= set(item.fields):
                 raise HealthError("只能补充当前问题列出的字段，不能改变工具、身份或授权")
             action = deepcopy(item.action)
             for path, value in answers.items():
@@ -255,6 +256,7 @@ class HealthContext:
     conversation_history: str = ""
     user_goal: str = ""
     skip_auto_sync: bool = False  # contextual review: answer from known data, never re-sync
+    readonly: bool = False  # read-only memory summary: never write or delete the profile
     prior_usage: Usage = field(default_factory=Usage)
     accepted_confirmations: frozenset[str] = frozenset()
     model: ModelClient | None = None
@@ -273,6 +275,7 @@ class HealthContext:
     media_parser: MediaParser | None = None
     media: dict[str, MediaRef] = field(default_factory=dict)
     media_scope: frozenset[str] = frozenset()
+    media_kinds: dict[str, str] = field(default_factory=dict)  # report / food / device / other
     tool_scope: frozenset[str] | None = None
     safety_events: list[dict[str, str]] = field(default_factory=list)
     max_steps: int = 12

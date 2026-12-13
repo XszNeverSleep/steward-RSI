@@ -9,7 +9,8 @@ import re
 import uuid
 from collections.abc import Callable
 from dataclasses import dataclass
-from datetime import date
+from dataclasses import field as dataclass_field
+from datetime import date, timedelta
 from pathlib import Path
 from typing import Any
 
@@ -61,8 +62,14 @@ SESSION_KEY = "steward_session"
 OWNER_KEY = "owner"
 CHILD_BUDGET = Budget(max_steps=12, timeout_s=240)
 MAX_REDO = 2
+ROUTER_EVENTS = 20  # remembered events the router sees (with ids it may reference)
+STEP_DOMAIN_EVENTS = 8  # same-domain events every step receives even without router refs
+MEMORY_DOMAIN_CN = {"health": "健康", "financial": "财务", "life": "生活", "other": "其他"}
+MEMORY_KIND_CN = {"fact": "事实", "event": "事件", "preference": "偏好", "goal": "目标", "concern": "关注"}
 # A health free-form re-ask has no resume token and restarts the task, so it must not loop.
 MAX_HEALTH_FREEFORM_ASKS = 2
+ROUTE_ATTEMPTS = 2  # one retry with the validation problem fed back
+MAX_FIELD_ASKS = 2  # a field still unresolved after two cards is not asked again
 PROMPT_DIR = Path(__file__).parent / "prompts"
 # Route/coordinate are short structured decisions; reasoning only adds seconds of latency.
 NO_REASONING = {"reasoning_effort": "none"}
@@ -101,6 +108,7 @@ class StepOutcome:
     task_id: str
     text: str = ""
     safety_level: str = "L0"
+    used_memory: dict[str, dict[str, Any]] = dataclass_field(default_factory=dict)
 
 
 class StewardAgent:
@@ -159,21 +167,11 @@ class StewardAgent:
             return self._failure(ctx, session, "没有收到内容。")
 
         text = request.goal.strip() or goal.strip()
-        capture = adapters.profile_capture_answer(session.pending, text) if isinstance(message.content, str) else None
-        if capture:
-            pending, answers = capture
-            ctx.tracer.emit(EventType.INTENT_PARSED, {"intent": "answer", "steps": []}, agent_id=self.agent_id)
-            return await self._resume(ctx, session, [pending], answers, store, doc)
-
-        fields = adapters.profile_capture_fields(text) if isinstance(message.content, str) else []
         retry = _retry_decision(session, text) if isinstance(message.content, str) else None
         summary_usage = await self._summarize_if_needed(ctx, session)
         if retry is not None:
             ctx.tracer.emit("retry_last_failed", {"domain": retry.steps[0].domain}, agent_id=self.agent_id)
             decision, usage = retry, Usage()
-        elif fields:
-            decision = RouteDecision(intent="task", steps=[PlanStep(id="s1", domain=adapters.HEALTH, goal=text)])
-            usage = Usage()
         else:
             decision, usage = await self._route(ctx, goal, session, doc, message=message)
         usage = _merge_usage(summary_usage, usage)
@@ -192,7 +190,7 @@ class StewardAgent:
                     agent_id=self.agent_id,
                 )
         if decision.intent == "memory":
-            return self._memory_turn(ctx, session, store, doc, decision)
+            return await self._memory_turn(ctx, session, store, doc, decision)
         if decision.intent == "cancel":
             session.pending, session.pending_plan = [], None
             return self._reply(ctx, session, "好，上一条待确认的问题我先放下了。", store)
@@ -230,13 +228,14 @@ class StewardAgent:
         session.pending_plan = None
         session.collected_answers.clear()
         session.freeform_asks = 0
+        session.field_asks = {}
         session.last_failed = None  # consumed by the retry, or the user moved on
         facts, rejected = adapters.mentioned_facts(decision, _goal_text(ctx.request))
         stored = self._remember(ctx, store, facts)
         if rejected:
             ctx.tracer.emit("memory_rejected", {"keys": [r.key for r in rejected]}, agent_id=self.agent_id)
 
-        if adapters.cross_domain_health_pass(decision):
+        if adapters.cross_domain_health_pass(decision, doc.events):
             session.pending_plan = decision.model_dump(mode="json")
             ask = _consent_ask()
             session.pending = [
@@ -315,7 +314,10 @@ class StewardAgent:
         answers: dict[str, Any], doc: MemoryDoc,
     ) -> StepOutcome:
         suffix, clarification = adapters.answers_to_resume(pending, answers)
-        step = PlanStep(id=f"s-{pending.task_id[:6]}", domain=pending.agent_id, goal=pending.original_goal)
+        step = PlanStep(
+            id=f"s-{pending.task_id[:6]}", domain=pending.agent_id, goal=pending.original_goal,
+            memory_refs=pending.memory_refs,
+        )
         goal = pending.original_goal if not suffix else f"{pending.original_goal}\n补充：{suffix}"
         # Health resumes by token only inside the same task; a free-form re-ask is a new task.
         keep_task = not (pending.agent_id == adapters.HEALTH and pending.kind == "freeform")
@@ -377,6 +379,42 @@ class StewardAgent:
             return False
         return True
 
+    def _remember_health_profile(
+        self, ctx: ExecutionContext, store: MemoryStore, outcomes: list[StepOutcome],
+    ) -> bool:
+        """Mirror a saved health profile's stable body fields into long-term memory.
+
+        The health profile is the source of truth for height/weight/age/sex/activity/goal.
+        Without this, memory could keep an older value and the next health handoff would send
+        the model two different numbers.
+        """
+        fields: dict[str, Any] = {}
+        for outcome in outcomes:
+            data = (outcome.result.structured_output or {}).get("data") or {}
+            profile = data.get("profile")
+            if data.get("saved") is not True or not isinstance(profile, dict):
+                continue
+            fields.update({
+                key: value for key, value in profile.items()
+                if key in HEALTH_MEMORY_FIELDS and value is not None
+            })
+        if not fields:
+            return False
+        try:
+            existing = _health_facts(store.load())
+            store.set_domain_state(
+                "health",
+                {"fields": {**existing, **fields}, "updated_at": date.today().isoformat()},
+            )
+        except StoreError as exc:
+            ctx.tracer.emit(
+                "memory_write_failed",
+                {"what": "health_profile", "error": str(exc)[:200]},
+                agent_id=self.agent_id,
+            )
+            return False
+        return True
+
     def _remember_diagnosis(
         self, ctx: ExecutionContext, outcomes: list[StepOutcome], store: MemoryStore,
     ) -> bool:
@@ -426,7 +464,11 @@ class StewardAgent:
             pendings, payloads, _, more_used, _ = self._collect_asks(outcomes, doc)
             used = {**used, **more_used}
 
-        changed = self._remember_diagnosis(ctx, outcomes, store)
+        used = {**used, **{
+            key: card for outcome in outcomes for key, card in outcome.used_memory.items()
+        }}
+        changed = self._remember_health_profile(ctx, store, outcomes)
+        changed = self._remember_diagnosis(ctx, outcomes, store) or changed
         changed = self._remember_risk_assessment(ctx, outcomes, store) or changed
         if changed:
             doc = store.load()
@@ -436,6 +478,7 @@ class StewardAgent:
             session.pending = []
             return self._safety_result(ctx, session, outcomes, store, stored, used)
 
+        pendings, payloads, given_up = _drop_repeated_asks(session, pendings, payloads)
         if pendings:
             guard = self._freeform_loop_guard(session, pendings, outcomes, doc, stored, used)
             if guard is not None:
@@ -456,11 +499,16 @@ class StewardAgent:
         async with ctx.tracer.span("steward.synthesize", agent_id=self.agent_id, stage="steward.synthesize"):
             if len(sections) > 1:
                 coordination, coord_usage = await self._coordinate(ctx, sections)
-            body = review.compose(sections, coordination)
+        if given_up and sections:
+            labels = "、".join(f"「{label}」" for label in dict.fromkeys(given_up))
+            note = f"{labels}已经问过两次仍没能确认，先不再追问；需要的话可以直接告诉我。"
+            sections[-1]["text"] = f"{sections[-1]['text'].strip()}\n\n{note}".strip()
+        for section in sections:
+            if section["safety_level"] == "L2" and review.needs_risk_notice("L2", section["text"]):
+                section["text"] = review.append_risk_notice(section["text"])
+        body = review.compose(sections, coordination)
         if not body:
             body = OUT_OF_SCOPE_TEXT
-        if any(s["safety_level"] == "L2" for s in sections) and review.needs_risk_notice("L2", body):
-            body = review.append_risk_notice(body)
         status = "success" if any(o.result.status == AgentStatus.SUCCESS for o in outcomes) else "fail"
         failed = next((o for o in outcomes if o.result.status != AgentStatus.SUCCESS), None)
         session.last_failed = (
@@ -491,6 +539,8 @@ class StewardAgent:
             sub_function="+".join(o.step.domain for o in outcomes) or "none",
             explanation=body,
             sections=sections,
+            # Cross-domain note on its own, so a UI can lay the sections out side by side.
+            note=(coordination or "").strip() if len(sections) > 1 else "",
             charts=charts,
             tables=tables,
             steps=[self._step_summary(o) for o in outcomes],
@@ -506,7 +556,30 @@ class StewardAgent:
         doc: MemoryDoc, *, consent: bool,
     ) -> list[StepOutcome]:
         outcomes: dict[str, StepOutcome] = {}
-        for wave in adapters.ordered_waves(steps):
+        if ctx.request.inputs and not any(step.media for step in steps):
+            # Never drop an image the router did not assign: every step gets it and each
+            # sub-agent classifies it (health ignores unrelated "other" images).
+            if len(steps) > 1:
+                ctx.tracer.emit(
+                    "media_unassigned",
+                    {"domains": [step.domain for step in steps]},
+                    agent_id=self.agent_id,
+                )
+            for step in steps:
+                step.media = True
+        if len(steps) > 1:
+            # A mixed request must not leak another domain's clause to health when the router
+            # omitted user_text; the step goal is already health-only.
+            for step in steps:
+                if step.domain == adapters.HEALTH and not step.user_text.strip():
+                    step.user_text = step.goal
+        for index, wave in enumerate(adapters.ordered_waves(steps), start=1):
+            if len(wave) > 1:
+                ctx.tracer.emit(
+                    "steward_wave",
+                    {"wave": index, "domains": [step.domain for step in wave], "parallel": True},
+                    agent_id=self.agent_id,
+                )
             results = await asyncio.gather(
                 *[self._run_step(ctx, session, step, outcomes, doc, consent=consent) for step in wave]
             )
@@ -518,11 +591,14 @@ class StewardAgent:
         self, ctx: ExecutionContext, session: SessionState, step: PlanStep,
         prior: dict[str, StepOutcome], doc: MemoryDoc, *, consent: bool,
         task_id: str | None = None, goal: str | None = None, answers: dict[str, Any] | None = None,
+        extra_constraints: dict[str, Any] | None = None,
     ) -> StepOutcome:
         agent = self.registry.get(step.domain)
         constraints: dict[str, Any] = {}
         capability_id = None
         passed = self._passed_text(step, prior, consent)
+        events = _step_events(step, doc, consent)
+        remembered = [_remembered_line(event) for event in events]
         if step.domain == adapters.FINANCIAL:
             seed = dict(ctx.request.constraints or {})
             saved_assessment = _saved_risk_assessment(doc)
@@ -535,19 +611,19 @@ class StewardAgent:
                 today=date.today().isoformat(),
                 seed=seed,
             )
-            goal = goal or handoff.goal
+            goal = "\n".join([goal or handoff.goal, *remembered])
             constraints = handoff.constraints
             if passed:
                 goal = "\n".join([goal, *[f"[上文：{line}]" for line in passed]])
+        elif goal:
+            goal = "\n".join([goal, *remembered])
         else:
-            raw_text = ctx.request.goal.strip() or _goal_text(ctx.request).strip()
-            fields = adapters.profile_capture_fields(raw_text) if not answers and not ctx.request.media_scope else []
-            if fields and step.goal == raw_text:
-                capability_id = "health.manage_profile"
-                constraints["arguments"] = {"operation": "update", "requested_fields": fields}
-            goal = goal or adapters.health_goal(
-                step, session.messages, passed, _health_facts(doc), user_text=_goal_text(ctx.request)
+            user_text = _step_user_text(step, _goal_text(ctx.request))
+            goal = adapters.health_goal(
+                step, session.messages, passed, _health_facts(doc), user_text=user_text,
+                remembered=remembered,
             )
+        constraints.update(extra_constraints or {})
         task = task_id or uuid.uuid4().hex
         request = AgentRequest(
             task_id=task,
@@ -556,9 +632,9 @@ class StewardAgent:
             invocation_id=uuid.uuid4().hex,
             capability_id=capability_id,
             goal=goal,
-            inputs=ctx.request.inputs,
+            inputs=ctx.request.inputs if step.media else [],
             constraints=constraints,
-            media_scope=ctx.request.media_scope,
+            media_scope=list(ctx.request.media_scope) if step.media else [],
             budget=CHILD_BUDGET,
             clarification_answers=answers or {},
         )
@@ -588,6 +664,7 @@ class StewardAgent:
             task_id=task,
             text=(so.get("explanation") or result.summary or "").strip(),
             safety_level=str(so.get("safety_level") or "L0"),
+            used_memory=_used_memory(step, doc, result, events),
         )
 
     def _passed_text(self, step: PlanStep, prior: dict[str, StepOutcome], consent: bool) -> list[str]:
@@ -714,22 +791,76 @@ class StewardAgent:
 
     # -- replies ---------------------------------------------------------
 
-    def _memory_turn(
+    async def _memory_turn(
         self, ctx: ExecutionContext, session: SessionState, store: JsonMemoryStore,
         doc: MemoryDoc, decision: RouteDecision,
     ) -> AgentResult:
         if decision.memory_op == "forget" and decision.memory_key:
             removed = store.forget(decision.memory_key)
             text = "已删除这条记忆，本会话不会再问你这项。" if removed else "记忆里没有这一项，已标记为不再提醒。"
-        else:
-            text = "记忆在「记忆」面板里，可以直接查看和删除。"
+            output = StewardOutput(
+                status="success",
+                explanation=text,
+                memory={"view": store.view()},
+                session=session.model_dump(mode="json"),
+            )
+            return self._result(ctx, session, output, Usage(), output.memory)
+
+        text, usage = await self._memory_summary(ctx, session, doc, decision.memory_scope)
+        session.remember("user", _goal_text(ctx.request))
+        session.remember("steward", text)
         output = StewardOutput(
             status="success",
             explanation=text,
-            memory={"view": store.view(), "action": decision.memory_op or "view"},
+            memory={"view": store.view()},
             session=session.model_dump(mode="json"),
         )
-        return self._result(ctx, session, output, Usage(), output.memory)
+        return self._result(ctx, session, output, usage, output.memory)
+
+    async def _memory_summary(
+        self, ctx: ExecutionContext, session: SessionState, doc: MemoryDoc, scope: str,
+    ) -> tuple[str, Usage]:
+        """Read-only memory summary: memory text plus a health read, never a write."""
+        health_text = ""
+        if self.registry.has(adapters.HEALTH):
+            end = date.today()
+            start = end - timedelta(days=6)
+            goal = (
+                "[只读汇总] 汇总当前用户的健康记忆：档案基础字段、健康事件，以及最近 7 天"
+                f"（{start.isoformat()} 至 {end.isoformat()}）的手机健康数据和化验指标。"
+                "只读，不写入、不修改、不删除任何档案。"
+            )
+            outcome = await self._run_step(
+                ctx, session, PlanStep(id="memory_summary", domain=adapters.HEALTH, goal=goal),
+                {}, doc, consent=False, goal=goal, extra_constraints={"readonly": True},
+            )
+            health_text = _health_text_from_outcome(outcome)
+        memory_text = _memory_text(doc, include_insights=True) if scope == "all" else _health_memory_text(doc)
+        try:
+            prompt = _render("memory_summary.md")
+            response = await ctx.models.complete(
+                ModelRequest(
+                    role="steward",
+                    messages=[
+                        Message(role="system", content=prompt),
+                        Message(role="user", content=json.dumps(
+                            {"scope": scope, "memory": memory_text, "health_read": health_text},
+                            ensure_ascii=False,
+                        )),
+                    ],
+                    params=dict(NO_REASONING),
+                )
+            )
+            text = (response.content or "").strip()
+            if text:
+                return text, response.usage
+        except Exception as exc:  # noqa: BLE001 - a failed summary must still answer from records
+            ctx.tracer.emit(
+                "memory_summary_fallback",
+                {"error": f"{type(exc).__name__}: {exc}"[:200]},
+                agent_id=self.agent_id,
+            )
+        return _memory_summary_fallback(memory_text, health_text, scope), Usage()
 
     def _ui_memory(self, ctx: ExecutionContext, store: MemoryStore, ui: dict[str, Any], session: SessionState) -> AgentResult:
         if ui.get("action") == "forget" and ui.get("key"):
@@ -850,28 +981,45 @@ class StewardAgent:
             "route.md",
             today=date.today().isoformat(),
             catalog=_catalog_text(self.registry),
-            memory=_memory_text(doc),
+            memory=_memory_text(doc, with_ids=True),
             pending=_pending_text(session),
             history=_history_text(session),
             last_failed=_last_failed_text(session),
             goal=goal,
         )
-        async with ctx.tracer.span("steward.parse_intent", agent_id=self.agent_id, stage="steward.parse_intent"):
-            response = await ctx.models.complete(
-                ModelRequest(
-                    role="steward",
-                    messages=[Message(role="system", content=prompt), message],
-                    response_format={"type": "json_object"},
-                    params=dict(NO_REASONING),
+        messages = [Message(role="system", content=prompt), message]
+        usage = Usage()
+        decision: RouteDecision | None = None
+        for attempt in range(ROUTE_ATTEMPTS):
+            async with ctx.tracer.span("steward.parse_intent", agent_id=self.agent_id, stage="steward.parse_intent"):
+                response = await ctx.models.complete(
+                    ModelRequest(
+                        role="steward",
+                        messages=messages,
+                        response_format={"type": "json_object"},
+                        params=dict(NO_REASONING),
+                    )
                 )
-            )
-        try:
-            decision = RouteDecision.model_validate(json.loads(_strip_fence(response.content or "")))
-        except (ValueError, ValidationError, TypeError):
-            ctx.tracer.emit("route_fallback", {}, agent_id=self.agent_id)
-            decision = (RouteDecision(intent="chitchat") if not isinstance(message.content, str) else
-                        RouteDecision(intent="task", steps=[PlanStep(id="s1", domain=adapters.FINANCIAL, goal=goal)]))
-        return decision, response.usage
+            usage = _merge_usage(usage, response.usage)
+            try:
+                decision = RouteDecision.model_validate(json.loads(_strip_fence(response.content or "")))
+                problem = _route_problem(decision, goal)
+            except (ValueError, ValidationError, TypeError) as exc:
+                problem = f"输出不是符合格式的 JSON：{str(exc)[:300]}"
+            if not problem:
+                return decision, usage
+            ctx.tracer.emit("route_retry", {"attempt": attempt + 1, "problem": problem[:200]}, agent_id=self.agent_id)
+            messages = [
+                *messages,
+                Message(role="assistant", content=response.content or ""),
+                Message(role="user", content=f"上面的输出有问题：{problem}\n请修正后重新输出完整 JSON。"),
+            ]
+        if decision is not None:
+            return decision, usage  # parseable but imperfect: the per-step fallbacks handle it
+        ctx.tracer.emit("route_fallback", {}, agent_id=self.agent_id)
+        decision = (RouteDecision(intent="chitchat") if not isinstance(message.content, str) else
+                    RouteDecision(intent="task", steps=[PlanStep(id="s1", domain=adapters.FINANCIAL, goal=goal)]))
+        return decision, usage
 
     async def _summarize_if_needed(self, ctx: ExecutionContext, session: SessionState) -> Usage:
         """Compress the oldest MAX_CONVERSATION messages into the rolling summary, once."""
@@ -952,10 +1100,16 @@ class StewardAgent:
             ModelRequest(
                 role="steward",
                 messages=[Message(role="system", content=prompt)],
+                response_format={"type": "json_object"},
                 params=dict(NO_REASONING),
             )
         )
-        text = (response.content or "").strip()
+        try:
+            parsed = json.loads(_strip_fence(response.content or ""))
+        except (ValueError, TypeError):
+            parsed = None
+        # Structured so "nothing to add" is an empty field, never a sentence explaining it.
+        text = str(parsed.get("note") or "").strip() if isinstance(parsed, dict) else ""
         if not text or _invented_numbers(text, listing):
             return None, response.usage
         return text, response.usage
@@ -963,6 +1117,7 @@ class StewardAgent:
     def _section(self, outcome: StepOutcome) -> dict[str, Any]:
         return {
             "domain": outcome.step.domain,
+            "title": review.TITLES.get(outcome.step.domain, outcome.step.domain).strip("【】"),
             "text": outcome.text,
             "status": (outcome.result.structured_output or {}).get("status"),
             "safety_level": outcome.safety_level,
@@ -1005,6 +1160,128 @@ def _load_session(request: AgentRequest) -> SessionState:
 def _goal_text(request: AgentRequest) -> str:
     parts = [part.text for part in request.inputs if getattr(part, "kind", None) == "text"]
     return "\n".join([request.goal, *parts]) if parts else request.goal
+
+
+def _step_user_text(step: PlanStep, full_text: str) -> str:
+    """Health screens the user's own words for this step, never another domain's clause."""
+    quote = (step.user_text or "").strip()
+    if quote and quote in full_text:
+        return quote
+    if quote:
+        return step.goal
+    return full_text
+
+
+def _route_problem(decision: RouteDecision, text: str) -> str:
+    """What the router must fix before its plan is used; empty when the plan is usable."""
+    if len(decision.steps) > 1:
+        for step in decision.steps:
+            quote = step.user_text.strip()
+            if quote and quote not in text:  # empty falls back to the step goal in _dispatch
+                return (
+                    f"步骤 {step.id} 的 user_text 必须是用户这一轮原话里逐字出现的片段"
+                    "（含标点），只放属于这一步的内容。"
+                )
+    return ""
+
+
+def _drop_repeated_asks(
+    session: SessionState, pendings: list[PendingAsk], payloads: list[AskPayload],
+) -> tuple[list[PendingAsk], list[AskPayload], list[str]]:
+    """Cards whose every field was already asked MAX_FIELD_ASKS times are dropped."""
+    kept, kept_payloads, given_up = [], [], []
+    for pending, payload in zip(pendings, payloads, strict=True):
+        keys = [f"{pending.agent_id}:{name}" for name in pending.fields]
+        if keys and all(session.field_asks.get(key, 0) >= MAX_FIELD_ASKS for key in keys):
+            given_up.extend(pending.question_labels.values())
+            continue
+        for key in keys:
+            session.field_asks[key] = session.field_asks.get(key, 0) + 1
+        kept.append(pending)
+        kept_payloads.append(payload)
+    return kept, kept_payloads, given_up
+
+
+def _step_events(step: PlanStep, doc: MemoryDoc, consent: bool) -> list[MemoryEvent]:
+    """Remembered events handed to one step: the domain's recent events plus router refs.
+
+    The domain baseline keeps "按我之前的计划 / 最近的健康状态" working even when the router
+    picks no refs; refs add cross-domain or older events. Unknown ids are ignored, and health
+    events never reach another domain without the user's consent."""
+    picked = [event for event in doc.events if event.domain == step.domain][-STEP_DOMAIN_EVENTS:]
+    by_id = {event.id: event for event in doc.events}
+    for ref in step.memory_refs:
+        event = by_id.get(str(ref).strip().lstrip("#"))
+        if event is not None and event not in picked:
+            picked.append(event)
+    if step.domain != adapters.HEALTH and not consent:
+        picked = [event for event in picked if event.domain != adapters.HEALTH]
+    order = {event.id: index for index, event in enumerate(doc.events)}
+    return sorted(picked, key=lambda event: order[event.id])
+
+
+def _remembered_line(event: MemoryEvent) -> str:
+    return (
+        f"[已记住：{event.at[:10]} {MEMORY_DOMAIN_CN.get(event.domain, event.domain)}"
+        f"{MEMORY_KIND_CN.get(event.kind, event.kind)}：{event.text}{_event_detail(event)}]"
+    )
+
+
+def _event_detail(event: MemoryEvent) -> str:
+    if not event.fields:
+        return ""
+    pairs = "、".join(
+        f"{MEMORY_FIELD_LABELS.get(str(k), str(k))}："
+        f"{'、'.join(map(str, v)) if isinstance(v, list) else v}"
+        for k, v in event.fields.items()
+    )
+    return f"（{pairs}）"
+
+
+def _used_memory(
+    step: PlanStep, doc: MemoryDoc, result: AgentResult, events: list[MemoryEvent] | None = None,
+) -> dict[str, dict[str, Any]]:
+    """Memory handed to this step's sub-agent; failures used nothing worth showing."""
+    if result.status not in (AgentStatus.SUCCESS, AgentStatus.NEEDS_INPUT):
+        return {}
+    cards: dict[str, dict[str, Any]] = {
+        event.id: {
+            "key": event.id,
+            "label": f"{MEMORY_DOMAIN_CN.get(event.domain, event.domain)}"
+                     f"{MEMORY_KIND_CN.get(event.kind, event.kind)}",
+            "value": event.text,
+            "unit": "",
+        }
+        for event in events or []
+    }
+    if step.domain == adapters.FINANCIAL:
+        for key, fact in doc.facts.items():
+            cards[key] = {
+                "key": key,
+                "label": STORED_FIELDS.get(key, (key, None))[0],
+                "value": fact.value,
+                "unit": fact.unit,
+            }
+        risk = _saved_risk_assessment(doc)
+        if risk:
+            level = risk.get("level_cn") or RISK_LEVEL_CN.get(
+                str(risk.get("level")), str(risk.get("level"))
+            )
+            cards["risk_assessment"] = {
+                "key": "risk_assessment", "label": "风险测评", "value": level, "unit": "",
+            }
+        return cards
+    for key, value in _health_facts(doc).items():
+        if key not in HEALTH_MEMORY_FIELDS:
+            continue
+        label, unit = HEALTH_MEMORY_FIELDS[key]
+        cards[key] = {
+            "key": key,
+            "label": label,
+            "value": adapters.HEALTH_VALUE_LABELS.get(str(value), _display_value(value)),
+            "unit": unit or "",
+        }
+    return cards
 
 
 def _profile(doc: MemoryDoc) -> dict[str, float]:
@@ -1059,7 +1336,7 @@ def _max_safety(levels: list[str]) -> str:
 
 
 def _memory_view(
-    stored: list[MemoryFact], used: dict[str, MemoryFact], doc: MemoryDoc | None = None,
+    stored: list[MemoryFact], used: dict[str, Any], doc: MemoryDoc | None = None,
 ) -> dict[str, Any]:
     def card(fact: MemoryFact) -> dict[str, Any]:
         return {
@@ -1069,9 +1346,12 @@ def _memory_view(
             "unit": fact.unit,
         }
 
+    def used_card(item: Any) -> dict[str, Any]:
+        return card(item) if isinstance(item, MemoryFact) else dict(item)
+
     view: dict[str, Any] = {
         "saved": [card(fact) for fact in stored],
-        "used": [card(fact) for fact in used.values()],
+        "used": [used_card(item) for item in used.values()],
     }
     summary = _last_diagnosis(doc)
     if summary:
@@ -1080,9 +1360,26 @@ def _memory_view(
 
 
 def _health_facts(doc: MemoryDoc) -> dict[str, Any]:
+    """Stable body fields from form answers plus the newest event-memory values.
+
+    Form answers (``domain_state.health``) only carry a date, events carry a timestamp, so an
+    event stated on or after the form update wins. This keeps the health handoff and the
+    "remember my height/weight" shortcut aligned with what the user last told us, instead of
+    asking again for values already stored in long-term memory.
+    """
     health = doc.domain_state.get("health") or {}
     fields = health.get("fields") if isinstance(health, dict) else None
-    return fields if isinstance(fields, dict) else {}
+    merged = dict(fields) if isinstance(fields, dict) else {}
+    updated = str(health.get("updated_at") or "") if isinstance(health, dict) else ""
+    for event in doc.events:
+        if event.domain != "health":
+            continue
+        if updated and event.at[:10] < updated:
+            continue
+        for key, value in event.fields.items():
+            if key in HEALTH_MEMORY_FIELDS and value is not None:
+                merged[key] = value
+    return merged
 
 
 def _last_diagnosis(doc: MemoryDoc | None) -> dict[str, Any] | None:
@@ -1093,11 +1390,22 @@ def _last_diagnosis(doc: MemoryDoc | None) -> dict[str, Any] | None:
     return summary if isinstance(summary, dict) and summary else None
 
 
-def _memory_text(doc: MemoryDoc, *, include_insights: bool = False) -> str:
+def _memory_text(doc: MemoryDoc, *, include_insights: bool = False, with_ids: bool = False) -> str:
     lines = [
         f"- {STORED_FIELDS.get(key, (key, None))[0]}：{_display_value(fact.value)}{fact.unit or ''}（{fact.saved_at}）"
         for key, fact in doc.facts.items()
     ]
+    health = doc.domain_state.get("health") or {}
+    fields = health.get("fields") if isinstance(health, dict) else None
+    if isinstance(fields, dict) and fields:
+        pairs = "、".join(
+            f"{HEALTH_MEMORY_FIELDS[key][0]}："
+            f"{adapters.HEALTH_VALUE_LABELS.get(str(value), _display_value(value))}"
+            f"{HEALTH_MEMORY_FIELDS[key][1] or ''}"
+            for key, value in fields.items() if key in HEALTH_MEMORY_FIELDS
+        )
+        if pairs:
+            lines.append(f"- 健康档案基础信息：{pairs}")
     if include_insights:
         insight = _diagnosis_line(doc)
         if insight:
@@ -1108,25 +1416,106 @@ def _memory_text(doc: MemoryDoc, *, include_insights: bool = False) -> str:
             until = f"，有效期至 {risk['expires_on']}" if risk.get("expires_on") else ""
             lines.append(f"- 风险测评：{level}（{risk.get('assessed_at', '')}{until}）")
     if doc.events:
-        domain_cn = {"health": "健康", "financial": "财务", "life": "生活", "other": "其他"}
-        kind_cn = {"fact": "事实", "event": "事件", "preference": "偏好", "goal": "目标", "concern": "关注"}
         lines.append("- 记住的事件：")
-        for event in doc.events[-20:]:
-            detail = ""
-            if event.fields:
-                pairs = "、".join(
-                    f"{MEMORY_FIELD_LABELS.get(str(k), str(k))}："
-                    f"{'、'.join(map(str, v)) if isinstance(v, list) else v}"
-                    for k, v in event.fields.items()
-                )
-                detail = f"（{pairs}）"
+        for event in doc.events[-ROUTER_EVENTS:]:
+            ref = f"#{event.id} " if with_ids else ""
             lines.append(
-                f"  - {event.at[:10]} · {domain_cn.get(event.domain, event.domain)} · "
-                f"{kind_cn.get(event.kind, event.kind)}：{event.text}{detail}"
+                f"  - {ref}{event.at[:10]} · {MEMORY_DOMAIN_CN.get(event.domain, event.domain)} · "
+                f"{MEMORY_KIND_CN.get(event.kind, event.kind)}：{event.text}{_event_detail(event)}"
             )
     if not lines:
         return "我还没有记住任何信息。你可以告诉我收入、支出、存款，或其他值得长期记住的事。"
     return "我记住了这些：\n" + "\n".join(lines)
+
+
+def _health_memory_text(doc: MemoryDoc) -> str:
+    """Health-only memory view for a health-scoped summary."""
+    lines = []
+    health = doc.domain_state.get("health") or {}
+    fields = health.get("fields") if isinstance(health, dict) else None
+    if isinstance(fields, dict) and fields:
+        pairs = "、".join(
+            f"{HEALTH_MEMORY_FIELDS[key][0]}："
+            f"{adapters.HEALTH_VALUE_LABELS.get(str(value), _display_value(value))}"
+            f"{HEALTH_MEMORY_FIELDS[key][1] or ''}"
+            for key, value in fields.items() if key in HEALTH_MEMORY_FIELDS
+        )
+        if pairs:
+            lines.append(f"- 健康档案基础信息：{pairs}")
+    domain_cn = {"health": "健康", "financial": "财务", "life": "生活", "other": "其他"}
+    kind_cn = {"fact": "事实", "event": "事件", "preference": "偏好", "goal": "目标", "concern": "关注"}
+    for event in doc.events[-20:]:
+        if event.domain != "health":
+            continue
+        lines.append(
+            f"- {event.at[:10]} · {domain_cn.get(event.domain, event.domain)} · "
+            f"{kind_cn.get(event.kind, event.kind)}：{event.text}"
+        )
+    return "\n".join(lines) or "长期记忆里还没有健康记录。"
+
+
+def _health_text_from_outcome(outcome: StepOutcome) -> str:
+    """Prefer the health reply; fall back to the read profile when the reply writer fails."""
+    text = (outcome.text or "").strip()
+    if text and "仅返回当前用户的档案" not in text and "尚无已保存的健康档案" not in text:
+        return text
+    data = (outcome.result.structured_output or {}).get("data")
+    profile = _find_profile(data)
+    return _profile_text(profile) or text
+
+
+def _find_profile(value: Any, depth: int = 0) -> dict[str, Any] | None:
+    if depth > 3:
+        return None
+    if isinstance(value, dict):
+        if any(key in value for key in ("height_cm", "weight_kg", "age", "observations")):
+            return value
+        for child in value.values():
+            found = _find_profile(child, depth + 1)
+            if found:
+                return found
+    elif isinstance(value, list):
+        for child in value:
+            found = _find_profile(child, depth + 1)
+            if found:
+                return found
+    return None
+
+
+def _profile_text(profile: dict[str, Any]) -> str:
+    parts = []
+    for key, value in profile.items():
+        if key in HEALTH_MEMORY_FIELDS and value is not None:
+            label, unit = HEALTH_MEMORY_FIELDS[key]
+            shown = adapters.HEALTH_VALUE_LABELS.get(str(value), _display_value(value))
+            parts.append(f"{label} {shown}{unit or ''}")
+    lines = [f"档案基础信息：{'、'.join(parts)}"] if parts else []
+    observations = profile.get("observations")
+    if isinstance(observations, list) and observations:
+        names = "、".join(
+            str(item.get("name")) for item in observations[:12] if isinstance(item, dict)
+        )
+        lines.append(f"化验指标 {len(observations)} 项：{names}{'等' if len(observations) > 12 else ''}")
+        abnormal = [
+            f"{item.get('name')}{item.get('report_flag')}"
+            for item in observations
+            if isinstance(item, dict) and item.get("report_flag") in {"↑", "↓"}
+        ]
+        if abnormal:
+            lines.append("异常项：" + "、".join(abnormal))
+    return "\n".join(lines)
+
+
+def _memory_summary_fallback(memory_text: str, health_text: str, scope: str) -> str:
+    parts = []
+    if scope == "all" and memory_text.strip():
+        parts.append(memory_text)
+    elif scope == "health" and memory_text.strip():
+        parts.append("健康记忆：\n" + memory_text)
+    if health_text.strip():
+        parts.append("健康记录：\n" + health_text)
+    parts.append("更完整的历史和结构化信息可以在「记忆」面板查看。")
+    return "\n\n".join(parts)
 
 
 RATING_CN = {"healthy": "健康", "watch": "关注", "risk": "风险", "na": "N/A"}

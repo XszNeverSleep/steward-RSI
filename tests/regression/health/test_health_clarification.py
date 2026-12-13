@@ -606,3 +606,156 @@ async def test_resume_lets_the_model_interpret_a_no_answer(setup):
     assert done.status == AgentStatus.SUCCESS
     assert len(done.structured_output["data"]["sessions"]) == 3
     assert any(item["answers"] == {"venue": "home", "limitations": "no"} for item in model.answer_inputs)
+
+
+async def test_h6_asks_enum_fields_as_chinese_choices(setup):
+    agent, runtime, _ = setup
+    runtime.request.capability_id = "H6"
+    runtime.request.constraints = {"arguments": {"goal": "fat_loss", "limitations": []}}
+    first = await agent.run(runtime)
+    specs = first.structured_output["data"]["field_specs"]
+    assert specs["venue"]["kind"] == "single_choice"
+    assert {o["value"] for o in specs["venue"]["options"]} == {"home", "gym", "outdoor"}
+    assert all(o["label"] != o["value"] for o in specs["venue"]["options"])
+    assert specs["sessions_per_week"]["kind"] == "number"
+    assert "venue" not in first.structured_output["explanation"]
+
+
+async def test_answer_parser_sees_allowed_options(setup):
+    agent, runtime, _ = setup
+    agent.allow_model_data = True
+    model = AnswerPlanner()
+    runtime.models = model
+    runtime.request.capability_id = "H6"
+    runtime.request.constraints = {
+        "arguments": {"goal": "fat_loss", "sessions_per_week": 3, "minutes_per_session": 40, "limitations": []}
+    }
+    first = await agent.run(runtime)
+    await answer(agent, runtime, first, {"venue": "健身房"})
+    sent = model.answer_inputs[-1]["fields"]["venue"]
+    assert {o["value"] for o in sent["options"]} == {"home", "gym", "outdoor"}
+
+
+def test_every_askable_field_and_enum_value_has_chinese_name():
+    import typing
+
+    from pydantic import BaseModel
+
+    from personal_agent.agents.health.service import (
+        ABILITIES,
+        CLARIFY_LABELS,
+        COMBINATIONS,
+        INTERNAL_FIELDS,
+        field_spec,
+    )
+
+    def models(annotation):
+        args = typing.get_args(annotation) or (annotation,)
+        return [a for a in args if isinstance(a, type) and issubclass(a, BaseModel)]
+
+    def walk(schema, model, prefix, depth=0):
+        for name, info in model.model_fields.items():
+            if name in INTERNAL_FIELDS:
+                continue
+            nested = models(info.annotation)
+            if nested and typing.get_origin(info.annotation) in (list, dict):
+                yield schema, f"{prefix}{name}"  # asked as a whole (food list, report rows)
+            elif nested and depth == 0:
+                for sub in nested:
+                    yield from walk(schema, sub, f"{prefix}{name}.", depth + 1)
+            elif not nested:
+                yield schema, f"{prefix}{name}"
+
+    schemas = [ability.request for ability in ABILITIES.values()] + list(COMBINATIONS.values())
+    paths = [item for schema in schemas for item in walk(schema, schema, "")]
+    assert paths
+    for schema, path in paths:
+        key = path.rsplit(".", 1)[-1]
+        assert key in CLARIFY_LABELS, f"{path} has no Chinese label"
+        for option in field_spec(schema, path).get("options", []):
+            assert option["label"] != option["value"], f"{path}={option['value']} has no Chinese label"
+
+
+async def test_unfit_card_answer_is_missing_never_invalid(setup):
+    agent, runtime, _ = setup
+    runtime.request.capability_id = "H6"
+    runtime.request.constraints = {
+        "arguments": {"goal": "fat_loss", "sessions_per_week": 3, "minutes_per_session": 40, "limitations": []}
+    }
+    first = await agent.run(runtime)
+    again = await answer(agent, runtime, first, {"venue": "你不用管"})
+    assert again.status == AgentStatus.NEEDS_INPUT
+    assert again.clarification.missing_fields == ["venue"]
+    assert "invalid_fields" not in again.structured_output["data"]
+
+
+def test_number_spec_carries_the_allowed_range():
+    from personal_agent.agents.health.schemas import ExercisePlanRequest
+    from personal_agent.agents.health.service import field_spec, fit_answers
+
+    spec = field_spec(ExercisePlanRequest, "sessions_per_week")
+    assert spec["min"] == 1 and spec["max"] == 7 and spec["integer"] is True
+    fitted = fit_answers(ExercisePlanRequest, {"sessions_per_week": "3", "minutes_per_session": 999,
+                                               "limitations": "膝伤", "venue": "健身房"})
+    assert fitted == {"sessions_per_week": 3, "limitations": ["膝伤"]}
+
+
+async def test_multi_action_need_info_still_carries_card_specs(setup):
+    agent, runtime, _ = setup
+    agent.allow_model_data = True
+
+    class MultiPlanner(Planner):
+        async def complete_inner(self, request):
+            self.calls += 1
+            return ModelResponse(
+                content=json.dumps({"actions": [
+                    {"tool": "health.calculate_body_metrics",
+                     "arguments": {"metrics": ["bmi"], "height_cm": 168, "weight_kg": 60}},
+                    {"tool": "health.generate_exercise_plan",
+                     "arguments": {"goal": "fat_loss", "limitations": []}},
+                ]}),
+                model="synthetic-model",
+                usage=Usage(input_tokens=10, output_tokens=10),
+            )
+
+    runtime.models = MultiPlanner()
+    result = await agent.run(runtime)
+    assert result.status == AgentStatus.NEEDS_INPUT
+    specs = result.structured_output["data"]["field_specs"]
+    assert specs and set(specs) == set(result.clarification.missing_fields)
+    assert all(spec["label"] != field for field, spec in specs.items())
+
+
+async def test_goal_suitability_is_answered_by_the_reply_stage(tmp_path):
+    store = SQLiteHealthStore(tmp_path / "suit.db", os.urandom(32))
+    agent = HealthAgent(owner="synthetic-owner", store=store, allow_model_data=True)
+    prompts = []
+
+    class Writer:
+        async def complete(self, request):
+            prompts.append(str(request.messages[0].content))
+            return ModelResponse(
+                content="**半年减 5 公斤节奏安全，建议先买一个月试课。**",
+                model="synthetic-model",
+                usage=Usage(model_calls=1, input_tokens=20, output_tokens=20),
+            )
+
+    runtime = ExecutionContext(
+        request=AgentRequest(
+            task_id="task", trace_id="trace", invocation_id="inv",
+            goal="半年减 5 公斤，私教课每月 2 节，适不适合先买一个月",
+            capability_id="H2",
+            constraints={"arguments": {
+                "metrics": ["bmi"], "height_cm": 168, "weight_kg": 60, "no_energy": True,
+                "goal_weight_loss_kg": 5, "goal_weeks": 26,
+            }},
+        ),
+        models=Writer(), tools=None, tracer=Tracer(),
+        budget=SimpleNamespace(charge=lambda usage: None),
+        media=None, profiles=None, policy=None,
+    )
+    done = await agent.run(runtime)
+    assert done.status == AgentStatus.SUCCESS
+    assert done.structured_output["data"]["suitability_question"] is True
+    assert done.summary.startswith("**半年减 5 公斤")
+    assert prompts and "评估题" in prompts[0]

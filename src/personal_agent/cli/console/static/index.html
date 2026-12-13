@@ -93,6 +93,7 @@
   .quick button:hover { color: var(--text); }
 
   .msg { display: flex; gap: 10px; max-width: 860px; }
+  .msg.wide { max-width: 1180px; width: 100%; }
   .msg .avatar {
     flex: 0 0 30px; width: 30px; height: 30px; border-radius: 10px; display: grid; place-items: center;
     font-size: 12px; font-weight: 700; color: var(--accent); background: #e9eefc; margin-top: 2px;
@@ -254,6 +255,9 @@
   .t-row .ev { color: var(--dim); flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .t-row .ms { color: var(--faint); }
   .t-row.hea .name { color: var(--hea); } .t-row.fin .name { color: var(--fin); } .t-row.ste .name { color: var(--ste); }
+  .t-row.wave { margin: 6px 0 2px; padding: 4px 6px; background: var(--panel-2);
+    border: 1px solid var(--line-soft); border-radius: 6px; }
+  .t-row.wave .name { color: var(--text); font-weight: 600; }
   .t-empty { color: var(--faint); font-size: 12px; }
 
   .steps { display: flex; flex-direction: column; gap: 8px; }
@@ -293,6 +297,19 @@
   .case .what { color: var(--faint); font-size: 12px; display: block; margin-top: 2px; }
 
   .visuals { display: flex; flex-direction: column; gap: 12px; margin-top: 12px; }
+  /* One column per domain: health and finance answers read side by side, not stacked. */
+  .msg .bubble.wide { max-width: none; }
+  .msg .bubble { max-width: 100%; }
+  .domains { display: grid; grid-template-columns: repeat(var(--cols, 2), minmax(0, 1fr)); gap: 12px; align-items: start; }
+  .domains.single { grid-template-columns: minmax(0, 1fr); }
+  .domains .col { min-width: 0; border: 1px solid var(--line); border-radius: 10px; padding: 10px 12px;
+    background: var(--panel-2); }
+  .domains .col.head-fin { border-top: 3px solid var(--fin); }
+  .domains .col.head-hea { border-top: 3px solid var(--hea); }
+  .domains .col-title { font-size: 13px; font-weight: 700; color: var(--text); margin-bottom: 8px;
+    display: flex; align-items: center; gap: 6px; }
+  .domains .col .md-p:last-child, .domains .col .md-li:last-child, .domains .col .md-title:last-child { margin-bottom: 0; }
+  @media (max-width: 760px) { .domains { grid-template-columns: minmax(0, 1fr); } }
   .table-wrap { max-height: 280px; overflow: auto; border: 1px solid var(--line); border-radius: 10px; }
   .table-title, .chart-title { font-size: 12px; color: var(--dim); margin-bottom: 6px; }
   table.data { width: 100%; border-collapse: collapse; font-size: 12.5px; }
@@ -551,6 +568,11 @@ function addMessage(role, text, opts = {}) {
   }
   if (opts.extra) bubble.appendChild(opts.extra);
   wrap.append(avatar, bubble);
+  if (opts.sections?.length > 1) {
+    // Columns are an enhancement: if drawing them fails, the stacked text is still shown.
+    try { renderDomains(wrap, bubble, body, opts.sections, opts.note); }
+    catch (err) { body.hidden = false; console.error(err); }
+  }
   $("messages").appendChild(wrap);
   $("messages").scrollTop = $("messages").scrollHeight;
   return bubble;
@@ -622,13 +644,9 @@ function renderResult(payload) {
   if (domain) metaParts.push(domain);
 
   const mem = payload.memory || {};
-  if (mem.action === "view") {
-    openMemory();
-    addMeta("已打开记忆面板");
-    renderReceipt(payload);
-    return;
-  }
-  const bubble = addMessage("steward", payload.text || "（没有返回内容）", { meta: metaParts.join("") });
+  const bubble = addMessage("steward", payload.text || "（没有返回内容）", {
+    meta: metaParts.join(""), sections: payload.sections, note: payload.note,
+  });
   const visuals = renderVisuals(payload);
   if (visuals.childElementCount) bubble.appendChild(visuals);
   renderReceipt(payload);
@@ -755,7 +773,12 @@ function renderAsk(ask) {
       row.className = "input-row";
       const input = document.createElement("input");
       input.type = q.kind === "number" ? "number" : "text";
-      input.placeholder = q.kind === "number" ? "输入数字" : "输入内容";
+      input.placeholder = q.kind === "number" ? (rangeText(q) || "输入数字") : "输入内容";
+      if (q.kind === "number") {
+        if (q.min != null) input.min = q.min;
+        if (q.max != null) input.max = q.max;
+        input.step = q.integer ? "1" : "any";
+      }
       input.oninput = () => {
         const v = input.value.trim();
         if (v === "") delete answerState[q.id];
@@ -797,6 +820,21 @@ function updateProgress() {
   if (el) el.textContent = `${done} / ${required.length}`;
 }
 
+function rangeText(q) {
+  if (q.min == null && q.max == null) return "";
+  const lo = q.min == null ? "" : `${q.min_exclusive ? "大于 " : ""}${q.min}`;
+  const hi = q.max == null ? "" : `${q.max_exclusive ? "小于 " : ""}${q.max}`;
+  return lo && hi ? `${lo}–${hi}` : (lo ? `至少 ${lo}` : `最多 ${hi}`);
+}
+
+// The card only submits values the agent accepts, so an answer never bounces back as invalid.
+function outOfRange(q, v) {
+  if (q.kind !== "number" || v === undefined || v === "") return false;
+  if (!Number.isFinite(v) || (q.integer && !Number.isInteger(v))) return true;
+  if (q.min != null && (q.min_exclusive ? v <= q.min : v < q.min)) return true;
+  return q.max != null && (q.max_exclusive ? v >= q.max : v > q.max);
+}
+
 function submitAsk() {
   if (!currentAsk || (accountMode && !canSendAccountTurn())) return;
   const required = (currentAsk.questions || []).filter((q) => q.required !== false);
@@ -805,9 +843,18 @@ function submitAsk() {
     addMeta(`还有 ${missing.length} 项没有填写`);
     return;
   }
+  const bad = (currentAsk.questions || []).find((q) => outOfRange(q, answerState[q.id]));
+  if (bad) {
+    addMeta(`「${bad.label}」请填 ${rangeText(bad) || "有效数字"}${bad.integer ? " 的整数" : ""}`);
+    return;
+  }
   const answers = { ...answerState };
   const labels = Object.fromEntries((currentAsk.questions || []).map((q) => [q.id, q.label]));
-  addMessage("user", "已提交：" + Object.entries(answers).map(([k, v]) => `${labels[k] || k} = ${v}`).join("；"));
+  const optionLabels = Object.fromEntries((currentAsk.questions || []).map((q) => [
+    q.id, Object.fromEntries((q.options || []).map((o) => [String(o.value), o.label])),
+  ]));
+  addMessage("user", "已提交：" + Object.entries(answers)
+    .map(([k, v]) => `${labels[k] || k} = ${(optionLabels[k] || {})[String(v)] || v}`).join("；"));
   const askId = currentAsk.ask_id;
   renderAsk(null);
   post("/api/answer", { ask_id: askId, answers });
@@ -899,6 +946,7 @@ function traceSpan(item) {
 }
 
 function traceEvent(item) {
+  if (item.event_type === "steward_wave") return traceWave(item);
   const row = document.createElement("div");
   row.className = "t-row";
   let brief = "";
@@ -911,8 +959,51 @@ function traceEvent(item) {
   $("trace").scrollTop = $("trace").scrollHeight;
 }
 
+function traceWave(item) {
+  const payload = item.payload || {};
+  const names = { financial: "金融", health: "健康" };
+  const domains = (payload.domains || []).map((d) => names[d] || d);
+  const row = document.createElement("div");
+  row.className = "t-row wave";
+  row.innerHTML = `<span class="name">${payload.parallel ? "并行执行" : "依次执行"} · ${esc(domains.join(" + "))}</span>`;
+  $("trace").appendChild(row);
+  $("trace").scrollTop = $("trace").scrollHeight;
+}
+
 /* ---------- tables & charts ---------- */
 const SERIES_COLORS = ["var(--chart-1)", "var(--chart-2)", "var(--chart-3)", "var(--chart-4)", "var(--chart-5)"];
+
+const DOMAIN_NAMES = { financial: "金融", health: "健康" };
+
+/* Several domains answered this turn: one column each, the note under them. */
+function renderDomains(wrap, bubble, body, sections, note) {
+  const cols = sections.filter((s) => (s.text || "").trim());
+  if (cols.length < 2) return;
+  wrap.classList.add("wide");
+  bubble.classList.add("wide");
+  const grid = document.createElement("div");
+  grid.className = "domains";
+  grid.style.setProperty("--cols", String(cols.length));
+  for (const section of cols) {
+    const col = document.createElement("div");
+    col.className = "col head-" + (section.domain === "financial" ? "fin" : "hea");
+    const title = document.createElement("div");
+    title.className = "col-title";
+    title.textContent = section.title || DOMAIN_NAMES[section.domain] || section.domain;
+    const content = document.createElement("div");
+    content.innerHTML = formatText(section.text);
+    col.append(title, content);
+    grid.appendChild(col);
+  }
+  bubble.insertBefore(grid, body);
+  body.hidden = true;  // the stacked text stays as the fallback; columns replace it on screen
+  if (note) {
+    const foot = document.createElement("div");
+    foot.className = "md-note domain-note";
+    foot.innerHTML = formatText(note);
+    bubble.appendChild(foot);
+  }
+}
 
 function renderVisuals(payload) {
   const wrap = document.createElement("div");
@@ -1455,7 +1546,7 @@ async function restoreSession() {
   if (!messages.length) renderWelcome();
   messages.forEach((m) => {
     if (!m.text) return;
-    const bubble = addMessage(m.role === "user" ? "user" : "steward", m.text);
+    const bubble = addMessage(m.role === "user" ? "user" : "steward", m.text, { sections: m.sections, note: m.note });
     if (!m.visuals) return;
     const visuals = renderVisuals(m.visuals);
     if (visuals.childElementCount) bubble.appendChild(visuals);

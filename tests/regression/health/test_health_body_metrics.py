@@ -40,6 +40,18 @@ async def test_goal_expands_metrics_and_explains(context):
     assert "能量" in result.explanation and "心率" not in result.explanation
 
 
+async def test_no_energy_keeps_bmi_only(context):
+    result = await calculate_body_metrics(
+        context,
+        BodyMetricsRequest(
+            metrics=["bmi"], height_cm=168, weight_kg=60, goal="fat_loss", no_energy=True
+        ),
+    )
+    assert result.status == "success"
+    assert result.data["bmi"] == 21.3
+    assert "bmr_kcal" not in result.data and "tdee_kcal" not in result.data
+
+
 async def test_intake_floor_is_applied_with_l1(context):
     result = await calculate_body_metrics(
         context,

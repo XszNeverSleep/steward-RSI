@@ -23,6 +23,13 @@ class RouteModel:
         self.routes = list(routes)
 
     async def complete(self, request):
+        system = request.messages[0].content
+        if "长期记忆用简体中文总结" in system:
+            return ModelResponse(
+                content="你记住的内容如下。更多历史可在记忆面板查看。",
+                model="fake",
+                usage=Usage(model_calls=1),
+            )
         return ModelResponse(
             content=json.dumps(self.routes.pop(0), ensure_ascii=False),
             model="fake",

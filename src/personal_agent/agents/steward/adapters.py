@@ -7,10 +7,8 @@ the two handoff conventions documented in each agent's README.
 from __future__ import annotations
 
 import copy
-import re
 from dataclasses import dataclass, field
 from typing import Any
-from unicodedata import normalize
 
 from personal_agent.agents.steward.models import (
     HEALTH_MEMORY_FIELDS,
@@ -82,9 +80,30 @@ HEALTH_FIELD_OPTIONS = {
 HEALTH_OPTIONAL_FIELDS = {"allergies"}
 
 
-def _health_question(qid: str, field: str) -> AskQuestion:
+def _health_question(qid: str, field: str, spec: dict[str, Any] | None = None) -> AskQuestion:
     key = str(field).rsplit(".", 1)[-1]
     required = key not in HEALTH_OPTIONAL_FIELDS
+    if spec:
+        # Health derives label/kind/options from its own schema; the tables below are a fallback.
+        options = [
+            QuestionOption(value=str(o.get("value")), label=str(o.get("label") or o.get("value")))
+            for o in spec.get("options") or [] if isinstance(o, dict)
+        ]
+        kind = spec.get("kind") if spec.get("kind") in ("single_choice", "number", "text") else "text"
+        return AskQuestion(
+            id=qid,
+            label=str(spec.get("label") or _health_label(field)),
+            kind="single_choice" if options else ("text" if kind == "single_choice" else kind),
+            field=str(field),
+            options=options,
+            unit=spec.get("unit") or HEALTH_FIELD_UNITS.get(key),
+            required=required,
+            min=spec.get("min"),
+            max=spec.get("max"),
+            min_exclusive=bool(spec.get("min_exclusive")),
+            max_exclusive=bool(spec.get("max_exclusive")),
+            integer=bool(spec.get("integer")),
+        )
     if key in HEALTH_FIELD_OPTIONS:
         return AskQuestion(
             id=qid,
@@ -123,59 +142,18 @@ def _coerce_number(value: Any) -> Any:
         return value
 
 
+def _numeric(pending: PendingAsk, qid: str, key: str) -> bool:
+    return key in HEALTH_NUMERIC_FIELDS or pending.question_kinds.get(qid) == "number"
+
+
 def normalize_answers(pending: PendingAsk, answers: dict[str, Any]) -> dict[str, Any]:
     """Coerce numeric health slots before they reach the sub-agent or session history."""
     normalized: dict[str, Any] = {}
     for qid, value in answers.items():
         field_name = pending.question_fields.get(qid, "")
         key = str(field_name).rsplit(".", 1)[-1]
-        normalized[qid] = _coerce_number(value) if key in HEALTH_NUMERIC_FIELDS else value
+        normalized[qid] = _coerce_number(value) if _numeric(pending, qid, key) else value
     return normalized
-
-
-_PROFILE_FIELDS = {"身高": "height_cm", "体重": "weight_kg"}
-_PROFILE_REQUEST = re.compile(
-    r"(?:请\s*)?(?:帮我\s*)?(?:记住|记下|记录|保存|更新)\s*(?:一下\s*)?(?:我(?:的)?\s*)?"
-    r"(身高|体重)(?:\s*(?:[、,，]|和|与|及|以及)?\s*(身高|体重))?[\s。.!！]*"
-)
-_BODY_VALUE = r"(?:\d{1,3}(?:\.\d+)?)"
-_BODY_ENTRY = re.compile(
-    rf"(?:(身高)\s*(?:为|是|[:：])?\s*({_BODY_VALUE})\s*(厘米|cm|米|m)?"
-    rf"|(体重)\s*(?:为|是|[:：])?\s*({_BODY_VALUE})\s*(公斤|千克|kg|斤)?)",
-    re.IGNORECASE,
-)
-_BODY_SEPARATOR = re.compile(r"[\s,，、;；。.!！]*(?:(?:和|与|以及)\s*)?")
-
-
-def profile_capture_fields(text: str) -> list[str]:
-    match = _PROFILE_REQUEST.fullmatch(text.strip())
-    return list(dict.fromkeys(_PROFILE_FIELDS[label] for label in match.groups() if label)) if match else []
-
-
-def profile_capture_answer(pendings: list[PendingAsk], text: str) -> tuple[PendingAsk, dict[str, Any]] | None:
-    drafts = [p for p in pendings if p.agent_id == HEALTH and p.kind == "fields" and p.token
-              and any(f in {"patch.height_cm", "patch.weight_kg"} for f in p.question_fields.values())]
-    if len(drafts) != 1:
-        return None
-    pending = drafts[0]
-    fields = {field: qid for qid, field in pending.question_fields.items()}
-    text = normalize("NFKC", text).strip()
-    values: dict[str, float] = {}
-    cursor = 0
-    for match in _BODY_ENTRY.finditer(text):
-        if not _BODY_SEPARATOR.fullmatch(text[cursor:match.start()]):
-            return None
-        label, number, unit = match.groups()[:3] if match[1] else match.groups()[3:]
-        field = f"patch.{_PROFILE_FIELDS[label]}"
-        if field in values:
-            return None
-        scale = 100 if unit and unit.lower() in {"m", "米"} else 0.5 if unit == "斤" else 1
-        values[field] = float(number) * scale
-        cursor = match.end()
-    if not re.fullmatch(r"[\s。.!！]*", text[cursor:]):
-        return None
-    answers = {fields[field]: value for field, value in values.items() if field in fields}
-    return (pending, answers) if answers else None
 
 
 def _show(value: Any) -> str:
@@ -242,6 +220,7 @@ def health_goal(
     passed: list[str],
     facts: dict[str, Any] | None = None,
     user_text: str = "",
+    remembered: list[str] | None = None,
 ) -> str:
     """Health reads profile only through this marker; the Steward never copies its store.
 
@@ -257,6 +236,7 @@ def health_goal(
             for key, value in facts.items()
             if key in HEALTH_MEMORY_FIELDS
         ) + "]")
+    parts.extend(remembered or [])
     lines = [f"{m.get('role')}: {str(m.get('text') or '')[:300]}" for m in history if m.get("domain") == HEALTH][-20:]
     if lines:
         parts.append("[上文：" + "\n".join(lines) + "]")
@@ -315,6 +295,7 @@ def _financial_ask(step: PlanStep, task_id: str, clarification: Any, questions: 
         question_labels={q.id: q.label for q in ask_questions},
         question_units={q.id: q.unit for q in ask_questions},
         original_goal=step.goal,
+        memory_refs=list(step.memory_refs),
     )
     payload = AskPayload(
         ask_id=pending.ask_id,
@@ -339,8 +320,9 @@ def _health_ask(step: PlanStep, task_id: str, clarification: Any, so: dict) -> t
         ]
         kind = "consent"
     elif clarification.missing_fields and clarification.resume_token:
+        specs = data.get("field_specs") if isinstance(data.get("field_specs"), dict) else {}
         questions = [
-            _health_question(f"h{i}", name)
+            _health_question(f"h{i}", name, specs.get(name))
             for i, name in enumerate(clarification.missing_fields, start=1)
         ]
         kind = "fields"
@@ -360,6 +342,7 @@ def _health_ask(step: PlanStep, task_id: str, clarification: Any, so: dict) -> t
         question_labels={q.id: q.label for q in questions},
         question_units={q.id: q.unit for q in questions},
         original_goal=step.goal,
+        memory_refs=list(step.memory_refs),
     )
     payload = AskPayload(
         ask_id=pending.ask_id,
@@ -397,7 +380,7 @@ def answers_to_resume(pending: PendingAsk, answers: dict[str, Any]) -> tuple[str
                 field_name = pending.question_fields.get(qid)
                 if field_name:
                     key = str(field_name).rsplit(".", 1)[-1]
-                    clar[field_name] = _coerce_number(value) if key in HEALTH_NUMERIC_FIELDS else value
+                    clar[field_name] = _coerce_number(value) if _numeric(pending, qid, key) else value
             # An optional allergy question left blank means "asked, none declared" -> [].
             for field_name in pending.fields:
                 if str(field_name).rsplit(".", 1)[-1] == "allergies" and field_name not in clar:
@@ -472,13 +455,17 @@ def memory_events(decision: RouteDecision, user_text: str) -> list[MemoryEvent]:
     return accepted
 
 
-def cross_domain_health_pass(decision: RouteDecision) -> bool:
-    """Passing health output into another domain needs the user's consent first."""
+def cross_domain_health_pass(decision: RouteDecision, events: list[MemoryEvent] | None = None) -> bool:
+    """Passing health output or remembered health events into another domain needs consent."""
     domains = {step.id: step.domain for step in decision.steps}
+    health_events = {event.id for event in events or [] if event.domain == HEALTH}
     return any(
-        domains.get(p.from_step) == HEALTH and step.domain != HEALTH
+        step.domain != HEALTH
+        and (
+            any(domains.get(p.from_step) == HEALTH for p in step.pass_from)
+            or any(ref in health_events for ref in step.memory_refs)
+        )
         for step in decision.steps
-        for p in step.pass_from
     )
 
 

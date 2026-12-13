@@ -57,6 +57,7 @@
    - “攒到 / 降到 / 改成 / 现在是” → `set_values` 绝对值。
    - “多出 / 增加 / 加上 / 还没算” → `add_values` 增量。
    - “每月多出 8000 房贷，算进支出” → `add_values.monthly_expense = 8000` 且 `set_values.monthly_debt_payment = 8000`。
+   - “如果 / 若每月增加 600 元课程 / 订阅 / 房租，帮我判断买不买得起” → `add_values.monthly_expense = 600`；即使是假设场景、没明说“算进支出”，只要本轮要求按增加后的支出做诊断就填。同一字段不要同时写进 `set_values` 和 `add_values`，增量只写 `add_values`。
    - 用户说“到手是 16800”（已有年薪）→ `set_values.monthly_income = 16800`。
 9. 如果金额或字段含糊，宁可不填，并在 `notes` 里说明，不要猜。
 10. 不要把“总资产”当成“存款”，不要把“房贷还剩”当成“月供”。
@@ -178,6 +179,15 @@
 输出：
 ```json
 {"intent": "followup_calc", "set_values": {"monthly_debt_payment": 6000}, "add_values": {"monthly_expense": 6000}, "clear_values": [], "income_range": null, "no_debt": null, "notes": []}
+```
+
+输入：
+```json
+{"prior_state": {"monthly_income": 20000, "monthly_expense": 12000}, "user_input": "若每月增加 600 元私教课，帮我诊断财务健康，判断能不能覆盖每月存 8000 元的目标"}
+```
+输出：
+```json
+{"intent": "diagnose", "set_values": {"monthly_income": 20000, "liquid_savings": 100000}, "add_values": {"monthly_expense": 600}, "clear_values": [], "income_range": null, "no_debt": null, "notes": []}
 ```
 
 输入：

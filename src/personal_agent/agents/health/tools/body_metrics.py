@@ -100,7 +100,7 @@ async def calculate_body_metrics(
         updates["pregnant"] = True
     request = request.model_copy(update=updates)
     wanted = set(request.metrics)
-    if request.goal != "maintain" and "heart_rate" not in wanted:
+    if request.goal != "maintain" and "heart_rate" not in wanted and not request.no_energy:
         wanted |= {"bmi"} | ENERGY_METRICS
     data = {"formula_version": "mifflin-st-jeor-v1", "units": {"energy": "kcal/day"}}
     missing = set()
@@ -254,6 +254,9 @@ async def calculate_body_metrics(
     if request.goal_weight_loss_kg is not None and request.goal_weeks is not None:
         weekly = request.goal_weight_loss_kg / request.goal_weeks
         data["required_weekly_loss_kg"] = round(weekly, 1)
+        # A goal-pace question ("半年减 5 公斤是否合理 / 适不适合上这个课") is answered by the
+        # reply stage from BMI + pace + remembered health events, not by this status line.
+        data["suitability_question"] = True
         if weekly > SAFE_WEEKLY_LOSS_KG:
             data["weight_loss_rate_unsafe"] = True
             notes.append(

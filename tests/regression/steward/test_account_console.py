@@ -20,6 +20,8 @@ from personal_agent.cli.accounts import Accounts
 from personal_agent.cli.console.account_server import account_handler
 from personal_agent.cli.console.session import ConsoleRuntime
 from personal_agent.cli.lan_security import LanTransport, tls_context
+from personal_agent.contracts.agent import Usage
+from personal_agent.runtime.models.client import ModelResponse
 
 
 @contextmanager
@@ -279,39 +281,70 @@ def test_account_image_reaches_vision_model(tmp_path, monkeypatch, question):
         assert seen == [True, False]
 
 
-@pytest.mark.parametrize("use_saved, confirmed", [(True, True), (True, False), (False, True)])
-async def test_account_profile_request_keeps_intent_across_plain_text_followup(tmp_path, use_saved, confirmed):
+@pytest.mark.parametrize("use_saved", [True, False])
+async def test_account_profile_request_keeps_intent_across_plain_text_followup(tmp_path, use_saved):
     from personal_agent.cli.console.account_runtime import AccountRuntime
     from personal_agent.cli.console.session import Turn
 
-    class UnexpectedModel:
+    class ProfileModel:
+        """Route the record request and the typed answers; the health planner asks for the fields."""
+
+        def __init__(self):
+            self.routes = [{
+                "intent": "task",
+                "steps": [{"id": "s1", "domain": "health", "goal": "记录用户的身高体重"}],
+                "answers": {}, "mentioned_facts": [], "memories": [],
+            }]
+
         async def complete(self, request):
-            pytest.fail("A plain profile request and its matching data must not need model routing")
+            system = request.messages[0].content
+            if "路由器" in system:
+                content = json.dumps(self.routes.pop(0), ensure_ascii=False)
+            elif system.startswith("你是一个健康助手的请求审核器"):
+                content = json.dumps({
+                    "emergency": False, "emergency_code": "", "medication_question": False,
+                    "boundary": "", "symptom_present": False, "symptoms": "", "ask_drug": False,
+                    "triage_urgency": "择期门诊", "triage_departments": ["全科医学科"],
+                    "within_24h": False,
+                }, ensure_ascii=False)
+            elif system.startswith("你是健康顾问的规划器"):
+                content = json.dumps({
+                    "tool": "health.manage_profile",
+                    "arguments": {"operation": "auto", "requested_fields": ["height_cm", "weight_kg"]},
+                }, ensure_ascii=False)
+            else:
+                raise AssertionError(f"unexpected model call: {system[:60]}")
+            return ModelResponse(
+                content=content, model="fake",
+                usage=Usage(model_calls=1, input_tokens=10, output_tokens=5),
+            )
 
     store = SQLiteHealthStore(tmp_path / "profile.sqlite3", b"x" * 32)
-    runtime = AccountRuntime(owner="fixture", models=UnexpectedModel(), database=store, use_saved=use_saved)
+    model = ProfileModel()
+    runtime = AccountRuntime(owner="fixture", models=model, database=store, use_saved=use_saved)
     first = await runtime.run_turn(Turn("account", text="记住我的身高体重"), lambda _: None)
     assert first["status"] == "needs_input"
     assert [q["field"] for q in first["ask"]["questions"]] == ["patch.height_cm", "patch.weight_kg"]
-    if not confirmed:
-        partial = await runtime.run_turn(Turn("account", text="身高1.72米"), lambda _: None)
-        assert [q["field"] for q in partial["ask"]["questions"]] == ["patch.weight_kg"]
-        answer = "体重120斤"
-    else:
-        answer = "身高172cm，体重60公斤"
-    draft = await runtime.run_turn(Turn("account", text=answer), lambda _: None)
-    assert draft["status"] == "needs_input" and draft["ask"]["source"]["kind"] == "consent"
-    assert "172 cm" in draft["text"] and "60 kg" in draft["text"] and "BMI" not in draft["text"]
-    assert store.read_profile("fixture") == ({}, 0)
 
-    turn = Turn("account", ask_id=draft["ask"]["ask_id"], answers={"confirm": "确认" if confirmed else "拒绝"})
-    done = await runtime.run_turn(turn, lambda _: None)
+    height_qid = first["ask"]["questions"][0]["id"]
+    model.routes.append({
+        "intent": "answer", "steps": [], "answers": {height_qid: 172},
+        "mentioned_facts": [], "memories": [],
+    })
+    partial = await runtime.run_turn(Turn("account", text="身高1.72米"), lambda _: None)
+    assert [q["field"] for q in partial["ask"]["questions"]] == ["patch.weight_kg"]
+
+    weight_qid = partial["ask"]["questions"][0]["id"]
+    model.routes.append({
+        "intent": "answer", "steps": [], "answers": {weight_qid: 60},
+        "mentioned_facts": [], "memories": [],
+    })
+    done = await runtime.run_turn(Turn("account", text="体重120斤"), lambda _: None)
     assert done["status"] == "success"
-    if use_saved and confirmed:
+    if use_saved:
         assert store.read_profile("fixture") == ({"height_cm": 172, "weight_kg": 60}, 1)
     else:
         assert store.read_profile("fixture") == ({}, 0)
-    if confirmed and not use_saved:
         assert "仅在本会话" in done["text"] and "可跨会话" not in done["text"]
         assert runtime.store.read_profile("fixture")[0] == {"height_cm": 172, "weight_kg": 60}
 

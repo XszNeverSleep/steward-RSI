@@ -295,6 +295,10 @@ class ConsoleRuntime:
             session.state = output.get("session") or session.state
             session.messages.append({"role": "user", "text": turn.text or _answers_text(turn)})
             reply = {"role": "steward", "text": output.get("explanation") or result.summary}
+            # Several domains are drawn side by side; keep the columns so a reload redraws them.
+            if len(output.get("sections") or []) > 1:
+                reply["sections"] = output["sections"]
+                reply["note"] = output.get("note") or ""
             # Keep the visuals with the message so a reload can redraw them.
             visuals = {"charts": output.get("charts") or [], "tables": output.get("tables") or []}
             if visuals["charts"] or visuals["tables"]:
@@ -308,6 +312,7 @@ class ConsoleRuntime:
             "ask": output.get("ask"),
             "memory": output.get("memory"),
             "sections": output.get("sections"),
+            "note": output.get("note") or "",
             "charts": output.get("charts"),
             "tables": output.get("tables"),
             "steps": output.get("steps"),

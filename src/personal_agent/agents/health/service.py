@@ -3,12 +3,15 @@ import contextlib
 import json
 import re
 import time
+import types
+import typing
 from copy import deepcopy
 from dataclasses import dataclass
 from datetime import date, datetime
 from pathlib import Path
 
-from pydantic import BaseModel, ValidationError
+from pydantic import BaseModel, TypeAdapter, ValidationError
+from pydantic.fields import FieldInfo
 
 from personal_agent.agents.health.context import (
     HealthContext,
@@ -217,15 +220,176 @@ CLARIFY_LABELS = {
     "medications": "用药",
     "exercise_limits": "运动限制",
     "observations": "指标记录",
+    "daily_records": "每日记录",
+    "sessions_per_week": "每周运动次数",
+    "minutes_per_session": "每次运动时长",
+    "venue": "运动场地",
+    "limitations": "身体限制 / 伤病",
+    "postoperative_days": "术后天数",
     "symptoms": "哪里不舒服",
     "duration": "持续多久",
     "severity": "严重程度",
     "accompanying": "其他伴随症状",
+    "target_kcal": "每日目标热量",
+    "consumed_kcal": "已摄入热量",
+    "requested_intake_kcal": "计划每日摄入热量",
+    "goal_weight_loss_kg": "计划减重",
+    "goal_weeks": "计划周数",
+    "budget_yuan": "饮食预算",
+    "vegetarian": "是否素食",
+    "excluded_foods": "忌口",
+    "items": "食物",
+    "readings": "设备读数",
+    "device_type": "设备类型",
+    "indicators": "化验指标",
+    "text": "报告文字",
+    "report": "报告内容",
+    "verified_report": "核对后的报告",
+    "profile_fields": "档案字段",
+    "start": "开始日期",
+    "end": "结束日期",
+    "days": "天数",
+}
+# Chinese names for enum values the user may be asked to pick.
+VALUE_LABELS = {
+    "male": "男",
+    "female": "女",
+    "sedentary": "久坐",
+    "light": "轻度活动",
+    "moderate": "中等活动",
+    "active": "高强度活动",
+    "very_active": "很高强度活动",
+    "fat_loss": "减脂",
+    "muscle_gain": "增肌",
+    "maintain": "维持体重",
+    "home": "居家",
+    "gym": "健身房",
+    "outdoor": "户外",
+    "body_scale": "体脂秤",
+    "blood_pressure": "血压计",
+    "wearable": "手环 / 手表",
+    "other": "其他",
+}
+FIELD_UNITS = {
+    "height_cm": "cm",
+    "weight_kg": "kg",
+    "age": "岁",
+    "sessions_per_week": "次/周",
+    "minutes_per_session": "分钟",
+    "postoperative_days": "天",
+    "target_kcal": "kcal",
+    "consumed_kcal": "kcal",
+    "requested_intake_kcal": "kcal",
+    "goal_weight_loss_kg": "kg",
+    "goal_weeks": "周",
+    "budget_yuan": "元",
+    "days": "天",
+}
+# Protocol plumbing the model fills; never turned into a question for the user.
+INTERNAL_FIELDS = {
+    "confirmation_id", "operation", "expected_version", "replace_lists", "remove_fields",
+    "requested_fields", "mode", "media_ids", "no_energy", "metrics", "has_image", "sync_mode",
+    "limit", "max_age_minutes", "refresh_if_stale",
 }
 
 
 def clarify_label(field: str) -> str:
     return CLARIFY_LABELS.get(str(field).rsplit(".", 1)[-1], str(field))
+
+
+def _field_info(schema: type[BaseModel] | None, path: str) -> FieldInfo | None:
+    model, info = schema, None
+    for part in str(path).split("."):
+        info = model.model_fields.get(part) if model is not None else None
+        if info is None:
+            return None
+        model = next((arg for arg in _union_args(info.annotation) if _is_model(arg)), None)
+    return info
+
+
+def _union_args(annotation) -> list:
+    """Members of an Optional/Union annotation; any other annotation is its own single member."""
+    if typing.get_origin(annotation) in (typing.Union, types.UnionType):
+        return [arg for arg in typing.get_args(annotation) if arg is not type(None)]
+    return [annotation]
+
+
+def _is_model(arg) -> bool:
+    return isinstance(arg, type) and issubclass(arg, BaseModel)
+
+
+def _request_schema(tool: str) -> type[BaseModel] | None:
+    ability = ABILITIES.get(tool)
+    return ability.request if ability else (COMBINATIONS.get(tool) or CONTROL.get(tool))
+
+
+def field_spec(schema: type[BaseModel] | None, path: str) -> dict:
+    """How a missing field should be asked: Chinese label, input kind, enum options, unit, range.
+
+    Derived from the ability's own schema so the card can only produce values the protocol
+    accepts: enums become taps, numbers carry their allowed range."""
+    key = str(path).rsplit(".", 1)[-1]
+    spec: dict = {"label": clarify_label(path), "kind": "text"}
+    info = _field_info(schema, path)
+    args = _union_args(info.annotation) if info is not None else []
+    literal = next((arg for arg in args if typing.get_origin(arg) is typing.Literal), None)
+    if literal is not None:
+        spec["kind"] = "single_choice"
+        spec["options"] = [
+            {"value": value, "label": VALUE_LABELS.get(value, value)} for value in typing.get_args(literal)
+        ]
+    elif bool in args:
+        spec["kind"] = "single_choice"
+        spec["options"] = [{"value": "true", "label": "是"}, {"value": "false", "label": "否"}]
+    elif any(arg in (int, float) for arg in args):
+        spec["kind"] = "number"
+        for item in info.metadata:
+            for name, bound, exclusive in (("ge", "min", False), ("gt", "min", True),
+                                           ("le", "max", False), ("lt", "max", True)):
+                if getattr(item, name, None) is not None:
+                    spec[bound] = getattr(item, name)
+                    spec[f"{bound}_exclusive"] = exclusive
+        if int in args and float not in args:
+            spec["integer"] = True
+    if key in FIELD_UNITS:
+        spec["unit"] = FIELD_UNITS[key]
+    return spec
+
+
+def clarification_specs(ctx: HealthContext, token: str) -> dict:
+    """Card specs for a pending clarification, from the tool and fields it actually waits on."""
+    try:
+        item = ctx.clarifications.peek(token)
+    except HealthError:
+        return {}
+    schema = _request_schema(item.action["tool"])
+    return {field: field_spec(schema, field) for field in item.fields}
+
+
+def fit_answers(schema: type[BaseModel] | None, answers: dict) -> dict:
+    """Coerce card answers to each field's type; drop values that still do not fit.
+
+    A card answer never turns into an "invalid value" round trip: a dropped value is simply
+    missing, and the card for it is a choice/ranged number the user cannot get wrong."""
+    if schema is None:
+        return answers
+    fitted = {}
+    for path, value in answers.items():
+        info = _field_info(schema, path)
+        if info is None:
+            fitted[path] = value
+            continue
+        args = _union_args(info.annotation)
+        if isinstance(value, str) and any(typing.get_origin(arg) is list for arg in args):
+            value = [value.strip()] if value.strip() else []
+        try:
+            annotation = typing.Annotated[info.annotation, *info.metadata] if info.metadata else info.annotation
+            fitted[path] = TypeAdapter(annotation).validate_python(value)
+        except ValidationError:
+            continue
+    return fitted
+
+
 MEDIA_TOOLS = {
     "health.analyze_report",
     "health.k1",
@@ -480,10 +644,7 @@ class HealthService:
 
     async def _structure_answers(self, ctx: HealthContext, item, answers: dict) -> dict:
         """Python only validates; free text that breaks the protocol is interpreted by the model."""
-        ability = ABILITIES.get(item.action["tool"])
-        schema = ability.request if ability else (
-            COMBINATIONS.get(item.action["tool"]) or CONTROL.get(item.action["tool"])
-        )
+        schema = _request_schema(item.action["tool"])
         if schema is None:
             return answers
         try:
@@ -499,7 +660,11 @@ class HealthService:
                         messages=[
                             Message(role="system", content=health_prompt("answers.md")),
                             Message(role="user", content=json.dumps(
-                                {"fields": list(item.fields), "answers": answers}, ensure_ascii=False
+                                {
+                                    "fields": {field: field_spec(schema, field) for field in item.fields},
+                                    "answers": answers,
+                                },
+                                ensure_ascii=False,
                             )),
                         ],
                         params={"temperature": 0, "max_tokens": 2000},
@@ -508,11 +673,11 @@ class HealthService:
                 )
             parsed = json.loads(strip_json_fence(response.content or "{}"))
         except (HealthError, ValueError, TypeError, OSError, TimeoutError):
-            return answers
+            return fit_answers(schema, answers)
         if not isinstance(parsed, dict):
-            return answers
-        keep = {k: v for k, v in parsed.items() if k in item.fields}
-        return keep or answers
+            return fit_answers(schema, answers)
+        # Fields the parser left out were unreadable ("你不用管"); they stay missing, not invalid.
+        return fit_answers(schema, {k: v for k, v in parsed.items() if k in item.fields})
 
     async def resume(
         self, ctx: HealthContext, token: str, answers: dict, *, goal: str = ""
@@ -568,7 +733,7 @@ class HealthService:
                 root = path.split(".")[0]
                 if (
                     root in schema.model_fields
-                    and root not in {"confirmation_id", "operation"}
+                    and root not in INTERNAL_FIELDS
                     and path not in fields
                 ):
                     fields.append(path)
@@ -984,6 +1149,7 @@ class HealthService:
         )
         media_kinds = await ctx.classify_media() if ctx.media_scope else {}
         if media_kinds:
+            ctx.media_kinds = media_kinds
             self._emit({"type": "media_classified", "kinds": media_kinds})
         async with asyncio.timeout(30):
             response = await ctx.complete_model(
@@ -1026,10 +1192,23 @@ class HealthService:
         if not isinstance(raw_actions, list) or not 1 <= len(raw_actions) <= 3:
             raise HealthError("一次最多处理三个独立健康任务")
         actions = [HealthAction.model_validate(item) for item in raw_actions]
+        if len(actions) > 1:
+            # A stray out-of-scope/clarify action about another domain must not fail the real
+            # health tasks alongside it. Keep controls only when they are the whole plan.
+            data_actions = [action for action in actions if action.tool not in CONTROL]
+            if data_actions:
+                actions = data_actions
+        if getattr(ctx, "readonly", False):
+            # A summary is read-only and must still show the profile when phone data is absent.
+            kept = [
+                action for action in actions
+                if action.tool not in {PHONE_UNAVAILABLE_TOOL, "health.sync_phone_data", "health.manage_profile"}
+            ][:2]
+            actions = kept + [HealthAction(tool="health.manage_profile", arguments={"operation": "read"})]
         for index, action in enumerate(actions):
-            if "confirmation_id" in action.arguments:
+            if action.arguments.get("confirmation_id"):
                 raise HealthError("模型不能生成或提交用户确认")
-            if len(actions) > 1 and action.tool not in ABILITIES:
+            if len(actions) > 1 and action.tool not in ABILITIES and action.tool not in COMBINATIONS:
                 raise HealthError("组合任务请单独发起")
             if len(actions) > 1 and action.tool == "health.sync_phone_data":
                 raise HealthError("手机同步请单独发起")
@@ -1045,7 +1224,18 @@ class HealthService:
             steps.append(result)
             if (result.status != "success" or result.safety_level == "L3"
                     or result.data.get("confirmation_id") or result.data.get("resume_token")):
+                if getattr(ctx, "readonly", False) and action.tool != "health.manage_profile":
+                    # Phone data may be missing; the profile read after it still produces a summary.
+                    steps.pop()
+                    continue
                 break
+        if not steps:
+            return HealthAbilityResult(
+                status="success",
+                sub_function="H1",
+                safety_level="L1",
+                explanation="当前没有可汇总的健康档案或手机数据。",
+            )
         if len(actions) == 1:
             return steps[0]
         combined = combine(steps, "MULTI")
@@ -1055,6 +1245,13 @@ class HealthService:
         return combined
 
     async def _execute_planned_action(self, ctx: HealthContext, action: HealthAction) -> HealthAbilityResult:
+        if getattr(ctx, "readonly", False) and action.tool == "health.manage_profile":
+            # A summary never writes: keep the profile read so the reply can still list it.
+            action.arguments = {"operation": "read"}
+        if getattr(ctx, "readonly", False) and action.tool == "health.query_phone_data":
+            # Summaries only read the local cache; they never trigger a phone sync.
+            action.arguments["sync_mode"] = "cache_only"
+            action.arguments["refresh_if_stale"] = False
         if action.tool == "health.query_phone_data" and getattr(ctx.health_data, "cache_only", False):
             action.arguments.update(sync_mode="cache_only", refresh_if_stale=False, max_age_minutes=10)
         if action.tool == "health.query_phone_data" and ctx.skip_auto_sync:
@@ -1093,6 +1290,10 @@ class HealthService:
                     }
                 )
         if ctx.media_scope:
+            # Only an image known to carry health data (report/food/device) must go through M0
+            # confirmation; an unclassified or unrelated image (a course poster) is simply not
+            # used and must not block a text/profile calculation.
+            unrelated = not set(ctx.media_kinds.values()) & {"report", "food", "device"}
             if action.tool in MEDIA_TOOLS:
                 if (
                     not action.arguments.get("media_ids")
@@ -1107,7 +1308,7 @@ class HealthService:
                 "health.k4",
                 "health.query_phone_data",
                 "health.sync_phone_data",
-            }:
+            } and not unrelated:
                 raise HealthError("图片不能作为身体计算或其他医疗判断的直接依据")
         return await self.execute(ctx, action)
 
@@ -1194,6 +1395,17 @@ class HealthService:
                 # The tool's explanation is an internal status line ("仅返回当前用户的档案。"),
                 # not something the user should see; the reply writer answers from data.profile.
                 view["explanation"] = ""
+            if getattr(ctx, "readonly", False):
+                view["explanation"] = (
+                    str(view.get("explanation") or "")
+                    .replace("仅返回当前用户的档案。", "")
+                    .replace("尚无已保存的健康档案。", "")
+                    .strip()
+                )
+                data = view.get("data") if isinstance(view.get("data"), dict) else {}
+                for step in data.get("steps") or []:
+                    if isinstance(step, dict):
+                        step["explanation"] = ""
             payload = json.dumps(
                 {
                     "user_request": goal[:4000],

@@ -47,6 +47,7 @@ class BudgetTaskInputs(BaseModel):
     fixed_total: float | None = Field(default=None, ge=0, allow_inf_nan=False)
     savings_amount: float | None = Field(default=None, ge=0, allow_inf_nan=False)
     savings_percent: float | None = Field(default=None, ge=0, le=100, allow_inf_nan=False)
+    savings_tolerance_percent: float | None = Field(default=None, ge=0, le=100, allow_inf_nan=False)
 
 
 class TodoDraft(BaseModel):
