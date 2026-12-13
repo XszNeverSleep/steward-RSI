@@ -610,12 +610,44 @@ const RSI = (() => {
               humanBaseline ? el("span", { class: "muted" }, "人工 ") : el("span", { class: "muted" }, "判分 "),
               mark(base[id], humanBaseline || base[id]?.verdict),
               el("span", { class: "muted" }, " → "), mark(cand[id])),
-            el("span", { class: "small muted" }, (row.explanation || "").slice(0, 90))),
+            el("span", { class: "small muted" }, (row.explanation || "").slice(0, 90),
+              el("button", { class: "btn mini", style: "margin-left:8px",
+                onclick: () => openReplayCase(id, base[id], cand[id], replay) }, "对比全文"))),
           (row.cause || failed.length) ? el("div", { class: "replay-reason" },
             row.cause ? el("div", { class: "small" }, `判分原因：${row.cause}`) : null,
             ...failed.map((c) => el("div", { class: "small muted" }, `· ${c.item}：${c.detail}`))) : null,
         ];
       }).flat());
+  }
+
+  function replayVerdict(row, human) {
+    const verdict = human ? (row?.human_verdict || row?.verdict) : row?.verdict;
+    const [label, kind] = { pass: ["通过", "pass"], fail: ["未通过", "fail"], inconclusive: ["待定", "warn"] }[verdict]
+      || ["未比较", "muted"];
+    return chip(label, kind);
+  }
+
+  function replayTable(table) {
+    const columns = table.columns || [];
+    return el("div", { class: "small" },
+      table.title ? el("div", { class: "sub-label" }, table.title) : null,
+      el("div", { class: "table-scroll" }, el("table", {},
+        el("thead", {}, el("tr", {}, ...columns.map((c) => el("th", {}, c.label || c.key)))),
+        el("tbody", {}, ...(table.rows || []).map((row) => el("tr", {},
+          ...columns.map((c) => el("td", {}, String(row[c.key] ?? "")))))))));
+  }
+
+  function openReplayCase(id, base, cand, replay) {
+    const panel = (title, row, human) => el("div", { class: "replay-panel" },
+      el("div", { class: "kvs" }, chip(title, "muted"), replayVerdict(row, human)),
+      el("pre", { class: "summary-text replay-answer" }, (row?.explanation || "（没有回答）")),
+      ...(row?.tables || []).map(replayTable));
+    openModal(`重放对比 · ${id}`,
+      el("div", { class: "small" }, base?.question || cand?.question || ""),
+      el("div", { class: "replay-compare" },
+        panel(`父版本 ${replay.parent_version || "?"}`, base, true),
+        panel(`候选 ${replay.candidate_version || "?"}`, cand, false)),
+      cand?.cause ? el("div", { class: "small muted" }, `判分原因：${cand.cause}`) : null);
   }
 
   async function openDecision(candidateId) {
@@ -675,6 +707,7 @@ const RSI = (() => {
       el("span", { class: "small" }, x.summary || ""),
       el("span", {},
         x.parent ? el("button", { class: "btn mini", onclick: () => showVersionDiff(x.version_id) }, "diff") : null,
+        x.parent ? el("button", { class: "btn mini", onclick: () => applyVersion(x) }, "应用并重启") : null,
         !x.current.includes("approved") && ["approved", "experimental"].includes(x.kind) || x.version_id === "v0" && !x.current.includes("approved")
           ? el("button", { class: "btn mini", onclick: () => openRollback(x.version_id, v.pointers.approved) }, "回滚到此") : null)));
     openModal("版本中心",
@@ -682,6 +715,31 @@ const RSI = (() => {
       el("div", { class: "section-title" }, "迭代树"), ...rows,
       el("div", { class: "section-title" }, "审计"),
       ...v.audit.map((a) => el("div", { class: "small mono" }, `${a.at} ${a.action} ${a.from_version || ""}→${a.to_version || a.version_id || a.candidate_id || ""} ${a.reason || ""}`)));
+  }
+
+  function applyVersion(x) {
+    const go = el("button", { class: "btn danger", onclick: async () => {
+      go.disabled = true;
+      go.textContent = "正在应用…";
+      try {
+        await api(`/api/versions/${encodeURIComponent(x.version_id)}/apply`, { confirm: true });
+        const restart = await api("/api/restart", { confirm: true });
+        closeModal();
+        await waitForRestart(restart.console);
+      } catch (e) {
+        go.disabled = false;
+        go.textContent = "确认应用并重启";
+        toast(e.message, true);
+      }
+    } }, "确认应用并重启");
+    openModal(`应用 ${x.version_id} 到工作区`,
+      el("div", { class: "warn-box" },
+        `会把 ${x.version_id} 相对 ${x.parent} 的代码 diff 应用到当前工作区，然后重启测试台（8765）和控制台（8766）。`
+        + "工作区里未提交的改动如果和它冲突，会拒绝应用、不改任何文件。"),
+      x.summary ? el("div", { class: "small muted" }, x.summary) : null,
+      el("div", { class: "form-actions" },
+        el("button", { class: "btn", onclick: () => showVersionDiff(x.version_id) }, "先看 diff"),
+        el("button", { class: "btn", onclick: openVersions }, "取消"), go));
   }
 
   async function showVersionDiff(versionId) {

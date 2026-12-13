@@ -72,6 +72,7 @@ from personal_agent.agents.financial.market.stocks import (
 )
 from personal_agent.agents.financial.market.technicals import (
     MIN_SAMPLES,
+    technical_notes,
     technical_row,
     technical_table,
 )
@@ -439,17 +440,21 @@ async def _run_stocks(
 
     Every named stock is loaded and explained; a short name that means several stocks is put to
     the user as a choice; a name that is not an A-share/HK stock is reported as out of scope.
-    Asking whether to buy or sell keeps the index flow's L2 rule and never gives a recommendation.
+    Asking whether to buy or sell keeps the index flow's L2 rule and never gives a recommendation;
+    advice and prediction requests get the technical-analysis atom on top of the quote.
     """
     asked = [name for name in dict.fromkeys(extraction.stocks) if name]
     flags = set(extraction.flags)
     safety = SafetyLevel.L2 if {"advice", "prediction"} & flags else SafetyLevel.L0
+    # A request for investment advice wants more than a quote: run the deterministic technical
+    # indicators on the already loaded history even if the extractor only asked for "return".
+    wants_technical = Metric.TECHNICAL in extraction.metrics or safety == SafetyLevel.L2
     notes: list[str] = []
     if "execute" in flags:
         return _stock_safety_confirm(ctx)
     advice_note = ""
     if safety == SafetyLevel.L2:
-        advice_note = "不提供买卖建议或后市预测，以下只陈述历史行情和估值数据。"
+        advice_note = "不提供买卖建议或后市预测，以上只陈述历史行情、估值和已算出的技术指标。"
         notes.append(advice_note)
 
     matches: dict[str, list[Stock]] = {}
@@ -517,7 +522,7 @@ async def _run_stocks(
         stock_charts, stock_tables = _stock_visuals(stock, window, series)
         charts.extend(stock_charts)
         tables.extend(stock_tables)
-        if Metric.TECHNICAL in extraction.metrics:
+        if wants_technical:
             unit = "港元" if stock.market == HK else "元"
             bars = [
                 Bar(date.fromisoformat(r["date"]), float(r["close"]), None, None)
@@ -678,21 +683,39 @@ def _stock_technical_text(row: TechnicalRow, unit: str) -> str:
         return "—" if value is None else f"{value:+.2f}%"
 
     cross = {"golden": "，近 5 个交易日出现金叉", "death": "，近 5 个交易日出现死叉"}.get(row.macd_cross or "", "")
-    return "\n".join([
+    lines = [
         f"【技术面（截至 {row.date}，最近 {row.samples} 个交易日）】",
         (
             f"- 均线：{row.trend.cn}；MA5 {fixed(row.ma5)}、MA10 {fixed(row.ma10)}、"
-            f"MA20 {fixed(row.ma20)}、MA60 {fixed(row.ma60)} {unit}。"
+            f"MA20 {fixed(row.ma20)}、MA60 {fixed(row.ma60)}、MA120 {fixed(row.ma120)} {unit}。"
         ),
-        f"- 乖离率：MA5 {signed(row.bias5)}、MA10 {signed(row.bias10)}、MA20 {signed(row.bias20)}。",
+        (
+            f"- 乖离率：MA5 {signed(row.bias5)}、MA10 {signed(row.bias10)}、MA20 {signed(row.bias20)}、"
+            f"MA60 {signed(row.bias60)}。"
+        ),
         f"- MACD：DIF {fixed(row.macd_dif)}、DEA {fixed(row.macd_dea)}、柱 {fixed(row.macd_hist)}{cross}。",
         (
             f"- RSI：RSI6 {fixed(row.rsi6)}、RSI12 {fixed(row.rsi12)}、RSI24 {fixed(row.rsi24)}；"
             "高于 70 偏热，低于 30 偏冷。"
         ),
+        (
+            f"- KDJ：K {fixed(row.kdj_k)}、D {fixed(row.kdj_d)}、J {fixed(row.kdj_j)}"
+            f"{'（用收盘价近似）' if row.kdj_from_close else '（用日线高低价）'}。"
+        ),
+        (
+            f"- BOLL：中轨 {fixed(row.boll_mid)}、上轨 {fixed(row.boll_upper)}、下轨 {fixed(row.boll_lower)}；"
+            f"%B {fixed(row.boll_pct_b)}，带宽 {fixed(row.boll_bandwidth)}%。"
+        ),
+        (
+            f"- 动能：ROC10 {signed(row.roc10)}、ROC20 {signed(row.roc20)}；"
+            f"20 日年化波动率 {fixed(row.volatility20)}%、60 日 {fixed(row.volatility60)}%。"
+        ),
         f"- 近 60 个交易日收盘支撑 {fixed(row.support)} {unit}、压力 {fixed(row.resistance)} {unit}。",
+        "解读（这些指标分别在说什么）：",
+        *[f"  · {note}" for note in technical_notes(row, unit)],
         "以上仅为技术面分析，不构成投资建议。",
-    ])
+    ]
+    return "\n".join(lines)
 
 
 async def _run_f7(ctx: ExecutionContext, usages: list[Usage], evidence: list[str]) -> AgentResult:

@@ -54,3 +54,9 @@
 /* data audit (P0): controlled acceptance material is collapsed by default */
 details.controlled > summary { cursor: pointer; color: var(--muted); font-size: 12px; }
 details > summary { cursor: pointer; margin: 6px 0; }
+
+/* replay comparison: full answers side by side */
+.replay-compare { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; margin-top: 10px; }
+.replay-panel { border: 1px solid var(--line); border-radius: 8px; padding: 10px; background: #fff; min-width: 0; }
+.replay-answer { max-height: 55vh; overflow: auto; margin: 8px 0; }
+@media (max-width: 900px) { .replay-compare { grid-template-columns: 1fr; } }

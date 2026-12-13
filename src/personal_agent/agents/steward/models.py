@@ -8,7 +8,7 @@ from typing import Any, Literal
 from pydantic import BaseModel, Field, model_validator
 
 MAX_STEPS = 3
-MAX_CONVERSATION = 40
+MAX_CONVERSATION = 100  # verbatim window; the agent summarizes it with a model call
 HISTORY_DIGEST_LIMIT = 80
 
 # Long-term facts the Steward may keep. Health data never goes here — it stays in the
@@ -151,7 +151,8 @@ class SessionState(BaseModel):
     """Round-tripped via constraints["steward_session"] / structured_output.session."""
 
     messages: list[dict[str, Any]] = Field(default_factory=list)  # {role, domain, text}
-    history_digest: list[str] = Field(default_factory=list)  # folded older turns, newest last
+    history_summary: str = ""  # model-written rolling summary of messages older than the window
+    history_digest: list[str] = Field(default_factory=list)  # legacy deterministic digest
     pending: list[PendingAsk] = Field(default_factory=list)
     pending_plan: dict[str, Any] | None = None  # plan waiting for cross-domain consent
     financial_state: dict[str, Any] | None = None  # financial orchestrator state
@@ -167,15 +168,8 @@ class SessionState(BaseModel):
 
     def remember(self, role: str, text: str, domain: str | None = None) -> None:
         self.messages.append({"role": role, "domain": domain, "text": text})
-        overflow = len(self.messages) - MAX_CONVERSATION
-        if overflow > 0:
-            dropped = self.messages[:overflow]
-            del self.messages[:overflow]
-            # Earlier turns survive as short lines, so a long session keeps its thread.
-            self.history_digest = (self.history_digest + [
-                f"{m.get('role')}: {str(m.get('text') or '').replace(chr(10), ' ')[:80]}"
-                for m in dropped
-            ])[-HISTORY_DIGEST_LIMIT:]
+        # Keep the window intact: StewardAgent summarizes the oldest MAX_CONVERSATION messages
+        # with one model call at the start of a turn, then continues with a new window.
 
 
 class StewardOutput(BaseModel):

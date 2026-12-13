@@ -467,3 +467,17 @@ def test_human_failure_without_a_module_is_attributed_to_the_answering_domain(tm
     clusters = admin.target(review_id, {})["clusters"]
     assert clusters and clusters[0]["module_label"] == MODULE_LABELS["health"]
     assert clusters[0]["actionable"]  # no longer stuck at "unknown / 仅人工处理"
+
+
+def test_replay_tables_keep_the_answer_readable_without_bloating_the_task():
+    from personal_agent.evaluation.testbench.admin_review import _replay_tables
+
+    outcome = {"data": {"tables": [{
+        "title": "t",
+        "columns": [{"key": f"c{i}", "label": f"C{i}"} for i in range(20)],
+        "rows": [{"c0": "x" * 200} for _ in range(200)],
+    }]}}
+    [table] = _replay_tables(outcome)
+    assert len(table["columns"]) == 12
+    assert len(table["rows"]) == 120
+    assert len(table["rows"][0]["c0"]) == 120

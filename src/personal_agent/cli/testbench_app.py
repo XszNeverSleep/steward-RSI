@@ -215,6 +215,14 @@ class TestbenchExtension:
                 raise ValueError("回滚需要在弹窗中确认")
             return self.versions.rollback(str(body.get("target")), mode=str(body.get("mode") or "approved"),
                                           reason=str(body.get("reason") or ""))
+        if m := re.fullmatch(r"/api/versions/(v\d+)/apply", route):
+            if body.get("confirm") is not True:
+                raise ValueError("应用版本到工作区需要在弹窗中确认")
+            if self.manager.active:
+                raise ValueError(f"还有 {len(self.manager.active)} 个评测在运行，完成或取消后再应用")
+            if self.optimizer.running:
+                raise ValueError("Optimizer 任务正在执行，完成后再应用")
+            return self.versions.apply_to_workspace(m.group(1))
         if route == "/api/state/calibrate":
             return self.inspector.calibrate(body)
         if route == "/api/conversations":

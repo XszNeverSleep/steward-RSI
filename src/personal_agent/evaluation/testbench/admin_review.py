@@ -516,7 +516,9 @@ class AdminReview:
                 "human_note": str(human.get("note") or "")[:200],
                 "is_safety": (outcome.get("safety_level") or "") == "L3",
                 "dimensions": verification.get("dimensions") or {},
-                "explanation": (outcome.get("reply") or outcome.get("explanation") or "")[:400],
+                # Long enough that the reviewer can read the whole answer in the comparison view.
+                "explanation": (outcome.get("reply") or outcome.get("explanation") or "")[:8000],
+                "tables": _replay_tables(outcome),
                 # The reviewer needs the judge's own words, not only fail/pass.
                 "cause": str(verification.get("cause") or "")[:300],
                 "checks": [
@@ -591,6 +593,21 @@ def _unit_module(unit: dict) -> str | None:
     # ``ability:`` branch; a bare "K1" would otherwise look like an unknown tag.
     module = module_of(f"ability:{ability}") if ability else "unknown"
     return module if module != "unknown" else None
+
+
+def _replay_tables(outcome: dict) -> list[dict]:
+    """The tables the Agent actually returned, capped so one task file stays readable."""
+    tables = (outcome.get("data") or {}).get("tables") or []
+    trimmed = []
+    for table in tables[:4]:
+        columns = list(table.get("columns") or [])[:12]
+        keys = [str(column.get("key")) for column in columns]
+        rows = [
+            {key: str(row.get(key, ""))[:120] for key in keys}
+            for row in (table.get("rows") or [])[:120]
+        ]
+        trimmed.append({"title": str(table.get("title") or "")[:120], "columns": columns, "rows": rows})
+    return trimmed
 
 
 def _record(unit: dict, verification: dict) -> dict:

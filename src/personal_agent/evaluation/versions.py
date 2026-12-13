@@ -28,6 +28,7 @@ from pathlib import Path
 
 from personal_agent.evaluation.gitops import (
     GitError,
+    apply_code_diff,
     ensure_worktree,
     git,
     snapshot_workspace,
@@ -269,6 +270,27 @@ class VersionCenter:
                         reason=reason[:200])
             self._write(state)
             return {"pointers": state["pointers"]}
+
+    def apply_to_workspace(self, version_id: str) -> dict:
+        """Apply this version's code diff (against its parent) onto the current working tree."""
+        info = self.version(version_id)
+        parent = info.get("parent")
+        if not parent:
+            raise VersionError("v0 没有父版本，没有可应用的 diff")
+        parent_commit = self.version(parent)["commit"]
+        try:
+            files = apply_code_diff(self.repo, parent_commit, info["commit"])
+        except GitError as exc:
+            raise VersionError(str(exc)) from exc
+        if files:
+            self._audit_safe("apply_workspace", version_id=version_id, parent=parent, files=len(files))
+        return {"version_id": version_id, "parent": parent, "commit": info["commit"], "files": files}
+
+    def _audit_safe(self, action: str, **detail) -> None:
+        with self._locked():
+            state = self._read()
+            self._audit(state, action, **detail)
+            self._write(state)
 
     def diff(self, version_id: str) -> str:
         info = self.version(version_id)
