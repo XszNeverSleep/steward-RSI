@@ -1036,11 +1036,13 @@ def test_assessed_advice_uses_the_risk_level_and_gives_a_directional_view():
     assessment = {
         "level": "balanced", "level_cn": "平衡型", "score": 27,
         "assessed_at": "2026-12-13", "expires_on": "2027-12-13",
+        "answers": {"4": "B"},
     }
     facts = build_facts(plan, data, plan.status, None, assessment)
     text = render_fallback(facts)
 
     assert "平衡型" in text and "权益" in text and "估算回撤上限" in text
+    assert "可接受亏损" in text and "5%" in text
     assert "更倾向于" in text
     assert "不因为已经亏损就一次性加仓摊薄" in text
     assert "沪深300" in text and "适中" in text

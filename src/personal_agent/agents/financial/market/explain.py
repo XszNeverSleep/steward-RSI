@@ -7,8 +7,14 @@ import re
 from datetime import date
 from pathlib import Path
 
-from personal_agent.agents.financial.allocation.calculator import level_allocation
-from personal_agent.agents.financial.allocation.models import LEVEL_CN, Allocation, RiskLevel
+from personal_agent.agents.financial.allocation.calculator import build_allocation, level_allocation
+from personal_agent.agents.financial.allocation.models import (
+    LEVEL_CN,
+    Allocation,
+    AllocationInputs,
+    RiskLevel,
+)
+from personal_agent.agents.financial.allocation.questionnaire import max_loss_of_answers
 from personal_agent.agents.financial.market.calculator import (
     HIGH_THRESHOLD,
     LOW_THRESHOLD,
@@ -294,7 +300,11 @@ def _risk_profile(record: dict | None) -> tuple[FactBlock, RiskLevel, Allocation
         level = RiskLevel(str(record.get("level") or ""))
     except ValueError:
         return None
-    allocation = level_allocation(level)
+    cap = max_loss_of_answers(record.get("answers") or {})
+    if cap is not None:
+        allocation = build_allocation(level, AllocationInputs(max_loss=cap)).final
+    else:
+        allocation = level_allocation(level)
     level_cn = str(record.get("level_cn") or LEVEL_CN[level])
     score = _int_or_none(record.get("score"))
     assessed_at = str(record.get("assessed_at") or "")
@@ -307,17 +317,28 @@ def _risk_profile(record: dict | None) -> tuple[FactBlock, RiskLevel, Allocation
     lines = [
         head + "。",
         (
-            f"按这个等级，大类配置参考为 现金 {allocation.cash:.1f}% / 固收 {allocation.fixed_income:.1f}% / "
-            f"权益 {allocation.equity:.1f}%，估算回撤上限约 {allocation.drawdown:.2f}%。"
+            f"按你的等级和可接受亏损，大类配置参考为 现金 {allocation.cash:.1f}% / "
+            f"固收 {allocation.fixed_income:.1f}% / 权益 {allocation.equity:.1f}%，"
+            f"估算回撤上限约 {allocation.drawdown:.2f}%。"
+            if cap is not None else
+            f"按这个等级，大类配置参考为 现金 {allocation.cash:.1f}% / "
+            f"固收 {allocation.fixed_income:.1f}% / 权益 {allocation.equity:.1f}%，"
+            f"估算回撤上限约 {allocation.drawdown:.2f}%。"
         ),
         "这是风险等级对应的配置口径，不是对你现有持仓的直接评分，也不预测未来涨跌。",
     ]
+    if cap is not None:
+        lines.append(
+            f"你在测评里选的可接受亏损是 {cap * 100:.0f}%；上面的权益比例和回撤上限按这个更严的约束计算。"
+        )
     numbers = [
         _n("risk_cash", "参考现金", allocation.cash, "%"),
         _n("risk_fixed", "参考固收", allocation.fixed_income, "%"),
         _n("risk_equity", "参考权益", allocation.equity, "%", must=True),
         _n("risk_drawdown", "估算回撤上限", allocation.drawdown, "%", must=True),
     ]
+    if cap is not None:
+        numbers.append(_n("risk_max_loss", "可接受亏损", cap * 100, "%", must=True))
     if score is not None:
         numbers.append(_n("risk_score", "风险测评分数", float(score), "分", must=True))
     return FactBlock(key="risk_profile", title="你的风险测评", lines=lines, numbers=numbers), level, allocation

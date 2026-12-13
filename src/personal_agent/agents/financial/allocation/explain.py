@@ -6,7 +6,7 @@ import json
 import re
 from pathlib import Path
 
-from personal_agent.agents.financial.allocation.calculator import build_allocation, level_allocation
+from personal_agent.agents.financial.allocation.calculator import build_allocation
 from personal_agent.agents.financial.allocation.models import (
     AllocationInputs,
     AllocationResult,
@@ -21,6 +21,7 @@ from personal_agent.agents.financial.allocation.models import (
 )
 from personal_agent.agents.financial.allocation.questionnaire import (
     QUESTIONS,
+    max_loss_of_answers,
     remaining_numbers,
     render_questions,
 )
@@ -151,9 +152,9 @@ def _reference_block() -> FactBlock:
     return FactBlock(key="allocation_reference", title="大类资产比例", numbers=numbers, lines=lines)
 
 
-def _level_reference_block(level: RiskLevel, level_cn: str) -> FactBlock:
+def _level_reference_block(level: RiskLevel, level_cn: str, cap: float | None = None) -> FactBlock:
     """The user's own level, used when an assessment exists but no amount was given."""
-    final = level_allocation(level)
+    final = build_allocation(level, AllocationInputs(max_loss=cap)).final
     numbers = [
         _n("ref_cash", "参考现金", final.cash, "%", _pct(final.cash)),
         _n("ref_fixed_income", "参考固收", final.fixed_income, "%", _pct(final.fixed_income)),
@@ -166,8 +167,10 @@ def _level_reference_block(level: RiskLevel, level_cn: str) -> FactBlock:
             f"固收 {_pct(final.fixed_income)}% / 权益 {_pct(final.equity)}%，合计 100%。"
         ),
         f"按这个等级估算回撤约 {final.drawdown:.2f}%（压力假设：固收下跌 3%、权益下跌 42%）。",
-        "如果你提供可投资金额，我可以按这个比例算出具体金额；不需要再做一次风险测评。",
     ]
+    if cap is not None:
+        lines.append(f"你在测评里选的可接受亏损是 {cap * 100:.0f}%，上面的权益比例已按这个更严的上限计算。")
+    lines.append("如果你提供可投资金额，我可以按这个比例算出具体金额；不需要再做一次风险测评。")
     return FactBlock(key="allocation_reference", title="大类资产比例", numbers=numbers, lines=lines)
 
 
@@ -235,8 +238,11 @@ def build_facts(data: RiskData, status: ProductStatus, safety: SafetyLevel) -> E
     if safety == SafetyLevel.L2 and data.allocation is None:
         # A product question still gets a concrete answer: the large-class ratios themselves.
         # With a completed assessment use the user's own level, not a generic "balance" example.
-        if data.assessment is not None:
-            blocks.append(_level_reference_block(data.assessment.level, data.assessment.level_cn))
+        current = data.assessment or data.assessment_status
+        if current is not None and (data.assessment is not None or current.valid):
+            saved = data.state.assessment
+            cap = max_loss_of_answers(saved.answers if saved is not None else {})
+            blocks.append(_level_reference_block(current.level, current.level_cn, cap))
         else:
             blocks.append(_reference_block())
         required.extend([RISK_PHRASE, DRAWDOWN_PHRASE])
