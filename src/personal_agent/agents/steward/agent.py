@@ -1222,15 +1222,26 @@ def _drop_repeated_asks(
     return kept, kept_payloads, given_up
 
 
+# How many times a commitment recurs per month; the model names the period, Python does the math.
+COMMITMENT_PERIODS = {
+    "week": 52 / 12, "half_month": 2.0, "month": 1.0, "quarter": 1 / 3, "year": 1 / 12,
+}
+
+
 def _commitments(events: list[MemoryEvent]) -> list[dict[str, Any]]:
     """Recurring monthly commitments remembered as events with a structured amount."""
     items: list[dict[str, Any]] = []
     for event in events:
-        amount = event.fields.get("amount_monthly")
+        fields = event.fields
+        amount = fields.get("amount_monthly")
+        if not isinstance(amount, int | float) or amount <= 0:
+            raw = fields.get("amount")
+            period = COMMITMENT_PERIODS.get(str(fields.get("period") or "month"))
+            amount = raw * period if isinstance(raw, int | float) and period else None
         if not isinstance(amount, int | float) or amount <= 0:
             continue
-        label = str(event.fields.get("label") or event.text).strip()[:40]
-        items.append({"label": label or "既定支出", "amount": float(amount)})
+        label = str(fields.get("label") or event.text).strip()[:40]
+        items.append({"label": label or "既定支出", "amount": round(float(amount), 2)})
     return items
 
 

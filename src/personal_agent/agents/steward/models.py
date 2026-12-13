@@ -26,7 +26,7 @@ STORED_FIELDS = {
 # memory so follow-up health questions do not ask again. Conditions/medications/report
 # values are deliberately excluded; those belong in the health profile with its own consent.
 # Structured keys of remembered events that are part of the system contract (not user prose).
-MEMORY_SYSTEM_FIELDS = {"label", "amount_monthly"}
+MEMORY_SYSTEM_FIELDS = {"label", "amount", "period", "amount_monthly"}
 
 HEALTH_MEMORY_FIELDS = {
     "height_cm": ("身高", "cm"),

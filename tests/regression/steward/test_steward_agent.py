@@ -1709,3 +1709,16 @@ def test_commitment_memory_keeps_structured_amount(tmp_path):
     assert events[0].kind == "commitment"
     assert events[0].fields["amount_monthly"] == 2000
     assert events[0].fields["label"] == "纳指定投"
+
+
+def test_commitment_amount_is_monthized_in_code():
+    from personal_agent.agents.steward.agent import _commitments
+
+    half = MemoryEvent(domain="financial", kind="commitment", text="每半月定投 1000",
+                       fields={"label": "纳指定投", "amount": 1000, "period": "half_month"})
+    year = MemoryEvent(domain="financial", kind="commitment", text="年缴保费 12000",
+                       fields={"label": "重疾险", "amount": 12000, "period": "year"})
+    month = MemoryEvent(domain="financial", kind="commitment", text="房租 3000",
+                        fields={"label": "房租", "amount": 3000, "period": "month"})
+    items = {item["label"]: item["amount"] for item in _commitments([half, year, month])}
+    assert items == {"纳指定投": 2000.0, "重疾险": 1000.0, "房租": 3000.0}
