@@ -122,10 +122,15 @@
   }
 
   var fin = document.getElementById("finChips");
-  [["F1", "账本", "ledger"], ["F2", "诊断", "diagnosis"], ["F3", "预算", "budget"], ["F4", "规划", "planning"],
-   ["F5", "配置", "allocation"], ["F6", "反诈", "fraud"], ["F7", "行情", "market"]].forEach(function (f, i) {
+  [["账本", "记账/收支", "记账与收支统计|agents/financial/ledger/"],
+   ["诊断", "财务体检", "财务健康诊断：结余率、负债、应急金|agents/financial/diagnosis/"],
+   ["预算", "预算编排", "按收入与目标编排月度预算|agents/financial/budget/"],
+   ["规划", "储蓄/贷款", "储蓄、房贷、提前还款、教育金逐月测算|agents/financial/planning/"],
+   ["配置", "风险测评", "风险测评与资产配置比例|agents/financial/allocation/"],
+   ["反诈", "话术识别", "诈骗话术识别与风险拦截|agents/financial/fraud/"],
+   ["行情", "估值/技术面", "指数、黄金、汇率、个股的行情估值与技术面|agents/financial/market/"]].forEach(function (f, i) {
     var col = i % 4, row = Math.floor(i / 4);
-    chip(fin, 26 + col * 88, 378 + row * 52, 80, 44, "chip-fin", f[0], f[1], f[0] + " " + f[1] + "|agents/financial/" + f[2] + "/");
+    chip(fin, 26 + col * 88, 378 + row * 52, 80, 44, "chip-fin", f[0], f[1], f[2]);
   });
   chip(fin, 26 + 3 * 88, 430, 80, 44, "chip-run", "编排", "LangGraph", "Plan & Execute + ReAct 主干编排|agents/financial/orchestrator/");
 
@@ -137,7 +142,7 @@
    ["饮食", "记录/建议", "health.manage_diet|agents/health/capabilities/"],
    ["运动", "计划", "health.generate_exercise_plan|agents/health/capabilities/"],
    ["手机", "HealthKit", "health.query_phone_data：加密 HealthKit 缓存|agents/health/phone_data.py"],
-   ["K1–K4", "组合能力", "报告+档案、饮食+运动、打卡+预算、档案摘要|agents/health/capabilities/"]].forEach(function (f, i) {
+   ["组合能力", "", "报告+档案、饮食+运动、打卡+预算、档案摘要|agents/health/capabilities/"]].forEach(function (f, i) {
     var col = i % 4, row = Math.floor(i / 4);
     chip(hea, 426 + col * 88, 378 + row * 52, 80, 44, "chip-hea", f[0], f[1], f[2]);
   });
