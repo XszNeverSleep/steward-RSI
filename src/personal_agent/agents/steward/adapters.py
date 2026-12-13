@@ -438,6 +438,8 @@ def memory_events(decision: RouteDecision, user_text: str) -> list[MemoryEvent]:
         quote = item.quote.strip()
         if not text or (quote and quote not in user_text):
             continue
+        if not any("一" <= char <= "鿿" for char in text):
+            continue  # memory notes are user-facing Chinese; pure English summaries are not kept
         fields: dict[str, Any] = {}
         for key, value in list(item.fields.items())[:8]:
             name = str(key)[:40]

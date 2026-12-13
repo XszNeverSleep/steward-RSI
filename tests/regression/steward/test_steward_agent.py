@@ -682,6 +682,8 @@ async def test_router_memories_become_chinese_events(tmp_path):
                  "fields": {}, "quote": "我朋友也换工作了", "confidence": 0.9},
                 {"domain": "other", "kind": "fact", "text": "用户密码是 123456",
                  "fields": {}, "quote": "密码是 123456", "confidence": 1.0},
+                {"domain": "life", "kind": "event", "text": "User changed jobs",
+                 "fields": {}, "quote": "最近换工作了", "confidence": 0.9},
             ],
         }],
         chats=["换工作挺好的。"],

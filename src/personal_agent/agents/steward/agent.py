@@ -1115,7 +1115,9 @@ def _memory_text(doc: MemoryDoc, *, include_insights: bool = False) -> str:
             detail = ""
             if event.fields:
                 pairs = "、".join(
-                    f"{MEMORY_FIELD_LABELS.get(str(k), str(k))}：{v}" for k, v in event.fields.items()
+                    f"{MEMORY_FIELD_LABELS.get(str(k), str(k))}："
+                    f"{'、'.join(map(str, v)) if isinstance(v, list) else v}"
+                    for k, v in event.fields.items()
                 )
                 detail = f"（{pairs}）"
             lines.append(
