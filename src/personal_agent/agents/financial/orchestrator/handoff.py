@@ -13,6 +13,7 @@ ASSESSMENT_KEY = "risk_assessment"
 VALUATION_KEY = "valuation_label"
 TODAY_KEY = "today"
 PROFILE_KEY = "profile"
+COMMITTED_KEY = "committed_monthly"
 # Keys a caller may seed directly; capability states are added from ATOMIC.
 CONTEXT_KEYS = (
     TODAY_KEY,
@@ -33,6 +34,9 @@ def initial_context(constraints: dict[str, Any], prior: dict[str, Any]) -> dict[
             context[key] = constraints[key]
     # Profile numbers a caller (Steward) already knows about the user.
     merge_profile(context, constraints.get(PROFILE_KEY))
+    # Recurring commitments the caller keeps in long-term memory; the planner may also add its
+    # own, and merge_budget_inputs unions them by label.
+    merge_budget_inputs(context, {"committed_monthly": constraints.get(COMMITTED_KEY) or []})
     return context
 
 
@@ -50,6 +54,15 @@ def merge_budget_inputs(context: dict[str, Any], values: dict[str, Any]) -> None
     if not fields:
         return
     previous = dict(context.get("budget_user_inputs") or {})
+    if "committed_monthly" in fields:
+        merged = {item["label"]: item for item in previous.get("committed_monthly") or []}
+        for item in fields["committed_monthly"]:
+            merged[item["label"]] = item
+        fields["committed_monthly"] = list(merged.values())
+        if not fields["committed_monthly"]:
+            fields.pop("committed_monthly")
+    if not fields:
+        return
     if "savings_amount" in fields:
         previous.pop("savings_percent", None)
     elif "savings_percent" in fields:

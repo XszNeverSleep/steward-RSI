@@ -1378,8 +1378,31 @@ def test_savings_goal_note_subtracts_a_committed_investment():
     state = FinancialState(monthly_income=20000, monthly_expense=1200)
     note = _savings_goal_note(
         state,
-        {"savings_amount": 8000, "savings_tolerance_percent": 10, "committed_investment_monthly": 2000},
+        {"savings_amount": 8000, "savings_tolerance_percent": 10,
+         "committed_monthly": [{"label": "纳指定投", "amount": 2000}]},
     )
     assert "月支出 1200 元 = 结余 18800 元" in note
-    assert "再扣除每月既定投资 2000 元，可结余 16800 元" in note
+    assert "再扣除每月既定支出（纳指定投 2000 元），可结余 16800 元" in note
     assert "目标有余量" in note
+
+
+def test_savings_goal_note_sums_several_commitments():
+    from personal_agent.agents.financial.diagnosis.service import _savings_goal_note
+
+    note = _savings_goal_note(
+        FinancialState(monthly_income=20000, monthly_expense=12600),
+        {"savings_amount": 8000, "savings_tolerance_percent": 10, "committed_monthly": [
+            {"label": "纳指定投", "amount": 2000}, {"label": "重疾险", "amount": 500}]},
+    )
+    assert "纳指定投 2000 元、重疾险 500 元" in note
+    assert "可结余 4900 元" in note
+
+
+def test_legacy_single_commitment_value_is_still_honoured():
+    from personal_agent.agents.financial.diagnosis.service import _savings_goal_note
+
+    note = _savings_goal_note(
+        FinancialState(monthly_income=20000, monthly_expense=12600),
+        {"savings_amount": 8000, "committed_investment_monthly": 2000},
+    )
+    assert "既定投资 2000 元" in note and "可结余 5400 元" in note

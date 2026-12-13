@@ -346,7 +346,8 @@ artifacts/traces/<trace_id>.calls.jsonl  每次模型调用的完整 prompt 与�
 - 记忆交接走 id，不靠路由器抄文字：路由 prompt 里的事件带 `#ev-…` id，`PlanStep.memory_refs` 只填 id；`_step_events` 确定性地选出「同领域最近 8 条 + refs（不存在的 id 丢弃）」，健康事件未经同意不进金融步骤（`cross_domain_health_pass` 同时看 refs，会触发同意卡）。选中的事件由代码写成 `[已记住：日期 领域类型：原文]` 追加到 goal；`PendingAsk.memory_refs` 让续跑时重新带上。右侧「本轮用到的记忆」就是实际交出的这些事件 + 该领域的 facts/风险测评/身体字段。
 - 路由校验：JSON 不合法或多步时某步 `user_text` 不是原话逐字片段，把问题回喂给路由器重试一次（`ROUTE_ATTEMPTS=2`），仍不合格才走原有降级。
 - 答题卡不产生“非法值”：健康 need_info 带 `data.field_specs`（由能力 schema 推导：中文标签、枚举→中文单选、bool→是/否、数字带上下限/整数），Steward 按它出卡，控制台提交前校验范围；健康续跑先用 `fit_answers` 按字段类型转换，转不了的值视为没填，不再返回 `invalid_fields`。`test_every_askable_field_and_enum_value_has_chinese_name` 守住所有可追问字段和枚举值都有中文名。同一字段连续两张卡仍没拿到就不再弹（`MAX_FIELD_ASKS`），先给已有结果并说明。
-- 可负担性：F2 收到 `budget_user_inputs` 时按储蓄目标和容忍度做确定性对照，把“每月结余 X 元、是否在目标区间内”写进结果；“买不买得起某笔月度支出”走 F2 而不是 F1 记账或 F4 人生大事。健康问“某减重目标/课程是否适合”时用 BMI only（`no_energy=true`），不追问年龄、性别、活动量。
+- 可负担性：F2 收到 `budget_user_inputs` 时按储蓄目标和容忍度做确定性对照，把“月收入 − 月支出 = 结余；再扣除每月既定支出（逐项列名称和金额），可结余 Z 元、是否在目标区间内”写进结果；两步都写出来，读者才能复算（只写扣后的数会被当成算错）。“买不买得起某笔月度支出”走 F2 而不是 F1 记账或 F4 人生大事。
+- 固定月度承诺走结构化通道：记忆事件 `kind=commitment`，`fields={label, amount_monthly}`（`MEMORY_SYSTEM_FIELDS` 里登记，模型从原话换算月化金额，如每半月×2）；Steward 在金融 handoff 里以 `constraints["committed_monthly"]` 传给编排器，和编排器自己抽的 `budget_inputs.committed_monthly` 按 `label` 去重合并（`handoff.merge_budget_inputs`）。不再有只给“投资”用的单值字段（旧值 `committed_investment_monthly` 仍兼容）。健康问“某减重目标/课程是否适合”时用 BMI only（`no_energy=true`），不追问年龄、性别、活动量。
 - 多域展示：`StewardOutput.sections` 每项带 `title`，`note` 单独放跨域协调结论；`explanation` 仍是完整拼接文本（会话历史、对话日志、Verifier 都读它）。控制台在 sections ≥2 时把健康/金融并排成两栏、协调结论放在下方，会话快照保存 sections/note，刷新后仍是两栏。协调输出是 JSON `{"note": …}`，空串表示无需补充。
 - 适合性问题：健康 H2 收到减重总量+期限时标 `suitability_question`，走回复模型（`reply.md` 的评估题规则）直接回答适不适合、结合 `[已记住]` 健康事件和课程项目给建议；路由把海报里与身体相关的课程信息（频次、项目、强度）写进健康步骤 goal，价格只给金融。
 - 记忆展示：回答气泡不塞记忆；右侧「本轮用到的记忆」只列本轮传给对应子 Agent 的金融事实/风险测评或健康档案字段，未运行领域的记忆不出现；完整记忆仍只在「记忆」面板。

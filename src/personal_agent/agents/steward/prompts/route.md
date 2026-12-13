@@ -127,7 +127,8 @@
 - 健康：身高体重、症状、用药、运动/睡眠习惯、检查结果、身体变化；text 用中文摘要，不写成诊断结论。
 - 财务：换工作、涨薪、买房/结婚计划、大额支出、负债变化、投资习惯等；具体数字仍放 `mentioned_facts`，`memories` 记事件本身。
 - 生活：家庭变化、旅行、学习/工作安排、偏好、目标、担心的事等。
-- 每条字段：`domain` ∈ health / financial / life / other；`kind` ∈ fact / event / preference / goal / concern；`text` 不超过 300 字；`fields` 只在确有结构化字段时填，键用中文（系统已有字段如 height_cm、monthly_income 可以保留英文键）；`quote` 逐字摘自用户原话（系统会核对）；`confidence` 0–1。
+- 每条字段：`domain` ∈ health / financial / life / other；`kind` ∈ fact / event / preference / goal / concern / commitment；`text` 不超过 300 字；`fields` 只在确有结构化字段时填，键用中文（系统已有字段如 height_cm、monthly_income 可以保留英文键）；`quote` 逐字摘自用户原话（系统会核对）；`confidence` 0–1。
+- **固定月度支出承诺**用 `kind="commitment"`：定投、房租、保费、学费、赡养费等每月都要出的钱。`fields` 填 `label`（中文名称，如"纳指定投"）和 `amount_monthly`（月化金额，元）：每半月 ×2、每季度 ÷3、每年 ÷12，必须由用户原话的金额换算得出。只记**还没算进月支出**的承诺；用户说“已经包含在月支出里”的不要再记。
 - `text` 必须用简体中文，不要为了显得专业夹英文单词或缩写（单位、专有名词除外）；写成一句清楚的事实或事件，不要复制整段原话。
 - 不记：假设（“如果我月入 3 万”）、别人的信息、一次性计算/行情、模型自己算出的值、密码/验证码/证件/银行卡/密钥、用户说“别记这个”的内容。
 - 和“已记住的用户信息”或已记住的事件完全相同的，不必重复输出。
@@ -164,6 +165,7 @@
 - “帮我写一首关于存钱的小诗” → `{"understanding": "想要一首关于存钱的小诗", "intent": "chitchat", "steps": [], "answers": {}, "mentioned_facts": [], "memories": []}`
 - “帮我看看这份劳动合同有没有坑” → `{"understanding": "想审查劳动合同条款", "intent": "out_of_scope", "steps": [], "answers": {}, "mentioned_facts": [], "memories": []}`
 - “我最近换工作了，开始每天跑步” → `{"understanding": "在分享近况：换了工作、开始每天跑步", "intent": "chitchat", "steps": [], "answers": {}, "mentioned_facts": [], "memories": [{"domain": "life", "kind": "event", "text": "用户最近换了工作，并开始每天跑步", "fields": {}, "quote": "最近换工作了，开始每天跑步", "confidence": 0.9}]}`
+- “我每半月定投 1000 元到纳指，没算在月支出里” → `memories: [{"domain": "financial", "kind": "commitment", "text": "用户每半月定投 1000 元到纳指", "fields": {"label": "纳指定投", "amount_monthly": 2000}, "quote": "每半月定投 1000 元到纳指", "confidence": 0.95}]`
 
 ## 输出格式
 

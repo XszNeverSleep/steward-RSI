@@ -623,6 +623,11 @@ class StewardAgent:
             )
             goal = "\n".join([goal or handoff.goal, *remembered])
             constraints = handoff.constraints
+            commitments = _commitments(events)
+            if commitments:
+                # Long-term commitments travel as structured data, not as text the planner must
+                # re-extract from the goal; the orchestrator merges them with its own findings.
+                constraints["committed_monthly"] = commitments
             if passed:
                 goal = "\n".join([goal, *[f"[上文：{line}]" for line in passed]])
         elif goal:
@@ -1215,6 +1220,18 @@ def _drop_repeated_asks(
         kept.append(pending)
         kept_payloads.append(payload)
     return kept, kept_payloads, given_up
+
+
+def _commitments(events: list[MemoryEvent]) -> list[dict[str, Any]]:
+    """Recurring monthly commitments remembered as events with a structured amount."""
+    items: list[dict[str, Any]] = []
+    for event in events:
+        amount = event.fields.get("amount_monthly")
+        if not isinstance(amount, int | float) or amount <= 0:
+            continue
+        label = str(event.fields.get("label") or event.text).strip()[:40]
+        items.append({"label": label or "既定支出", "amount": float(amount)})
+    return items
 
 
 def _step_events(step: PlanStep, doc: MemoryDoc, consent: bool) -> list[MemoryEvent]:

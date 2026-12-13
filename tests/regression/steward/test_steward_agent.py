@@ -1676,3 +1676,36 @@ async def test_chitchat_still_stores_numbers_the_user_asks_to_remember(tmp_path)
     doc = JsonMemoryStore(tmp_path, owner="tester").load()
     assert doc.facts["monthly_income"].value == 20000
     assert [c["key"] for c in result.structured_output["memory"]["saved"]] == ["monthly_income"]
+
+
+async def test_remembered_commitment_reaches_the_financial_agent_as_data(tmp_path):
+    store = JsonMemoryStore(tmp_path, owner="tester")
+    store.remember_events([MemoryEvent(
+        domain="financial", kind="commitment", text="用户每半月定投 1000 元到纳指",
+        fields={"label": "纳指定投", "amount_monthly": 2000},
+        quote="每半月定投 1000 元到纳指", at="2026-12-14T09:00:00",
+    )])
+    model = FakeModel(routes=[plan(step("s1", "financial", "判断买不买得起"))])
+    financial = FakeAgent("financial", [product(explanation="可以负担。")])
+    _, steward = build(tmp_path, model, financial)
+
+    await turn(steward, make_ctx("买得起吗", model))
+    assert financial.requests[0].constraints["committed_monthly"] == [
+        {"label": "纳指定投", "amount": 2000}
+    ]
+
+
+def test_commitment_memory_keeps_structured_amount(tmp_path):
+    from personal_agent.agents.steward.adapters import memory_events
+    from personal_agent.agents.steward.models import RouteDecision
+
+    decision = RouteDecision.model_validate({
+        "intent": "chitchat", "steps": [], "answers": {}, "mentioned_facts": [],
+        "memories": [{"domain": "financial", "kind": "commitment", "text": "用户每半月定投 1000 元到纳指",
+                      "fields": {"label": "纳指定投", "amount_monthly": 2000},
+                      "quote": "每半月定投 1000 元到纳指", "confidence": 0.95}],
+    })
+    events = memory_events(decision, "我每半月定投 1000 元到纳指")
+    assert events[0].kind == "commitment"
+    assert events[0].fields["amount_monthly"] == 2000
+    assert events[0].fields["label"] == "纳指定投"

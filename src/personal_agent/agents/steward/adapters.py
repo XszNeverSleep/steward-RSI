@@ -12,6 +12,7 @@ from typing import Any
 
 from personal_agent.agents.steward.models import (
     HEALTH_MEMORY_FIELDS,
+    MEMORY_SYSTEM_FIELDS,
     STORED_FIELDS,
     AskPayload,
     AskQuestion,
@@ -432,7 +433,8 @@ def memory_events(decision: RouteDecision, user_text: str) -> list[MemoryEvent]:
             name = str(key)[:40]
             if any(hint in name.lower() for hint in secret_hints):
                 continue
-            if name.isascii() and name not in STORED_FIELDS and name not in HEALTH_MEMORY_FIELDS:
+            if (name.isascii() and name not in STORED_FIELDS and name not in HEALTH_MEMORY_FIELDS
+                    and name not in MEMORY_SYSTEM_FIELDS):
                 continue  # user-facing fields are Chinese; only known system keys may stay English
             if isinstance(value, str):
                 if any(hint in value.lower() for hint in secret_hints):

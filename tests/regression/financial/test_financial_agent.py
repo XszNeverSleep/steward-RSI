@@ -1445,3 +1445,16 @@ def test_question_fields_must_line_up_with_questions():
         PlanDecision.model_validate(
             {"mode": "clarify", "questions": ["a", "b"], "question_fields": ["monthly_income"]}
         )
+
+
+def test_caller_commitments_merge_with_planner_commitments_by_label():
+    context = handoff.initial_context(
+        {"committed_monthly": [{"label": "纳指定投", "amount": 2000}]}, {}
+    )
+    assert context["budget_user_inputs"]["committed_monthly"] == [
+        {"label": "纳指定投", "amount": 2000}
+    ]
+    handoff.merge_budget_inputs(context, {"committed_monthly": [
+        {"label": "纳指定投", "amount": 2500}, {"label": "重疾险", "amount": 500}]})
+    items = context["budget_user_inputs"]["committed_monthly"]
+    assert {item["label"]: item["amount"] for item in items} == {"纳指定投": 2500, "重疾险": 500}

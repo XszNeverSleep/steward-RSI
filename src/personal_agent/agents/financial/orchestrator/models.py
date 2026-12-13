@@ -43,14 +43,21 @@ class TodoStatus(StrEnum):
     SKIPPED = "skipped"
 
 
+class CommittedMonthly(BaseModel):
+    """A recurring monthly commitment not already inside monthly_expense."""
+
+    label: str = Field(min_length=1, max_length=40)
+    amount: float = Field(gt=0, allow_inf_nan=False)
+
+
 class BudgetTaskInputs(BaseModel):
     fixed_total: float | None = Field(default=None, ge=0, allow_inf_nan=False)
     savings_amount: float | None = Field(default=None, ge=0, allow_inf_nan=False)
     savings_percent: float | None = Field(default=None, ge=0, le=100, allow_inf_nan=False)
     savings_tolerance_percent: float | None = Field(default=None, ge=0, le=100, allow_inf_nan=False)
-    # A recurring commitment the user already made (e.g. a monthly index-fund plan); it is
-    # money that cannot go to the new expense, so affordability is judged after it.
-    committed_investment_monthly: float | None = Field(default=None, ge=0, allow_inf_nan=False)
+    # Money already committed every month (an index-fund plan, rent paid outside the ledger,
+    # a premium): it cannot go to the new expense, so affordability is judged after it.
+    committed_monthly: list[CommittedMonthly] = Field(default_factory=list)
 
 
 class TodoDraft(BaseModel):

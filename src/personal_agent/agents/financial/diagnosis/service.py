@@ -287,6 +287,24 @@ async def _explain(
     return render_fallback_explanation(facts), True
 
 
+def _monthly_commitments(budget_inputs: dict) -> list[tuple[str, float]]:
+    """Recurring monthly commitments supplied by the planner or by long-term memory."""
+    raw = budget_inputs.get("committed_monthly")
+    legacy = budget_inputs.get("committed_investment_monthly")
+    if not raw and isinstance(legacy, int | float) and legacy > 0:
+        raw = [{"label": "既定投资", "amount": float(legacy)}]
+    items: list[tuple[str, float]] = []
+    for entry in raw if isinstance(raw, list) else []:
+        if not isinstance(entry, dict):
+            continue
+        amount = entry.get("amount")
+        if not isinstance(amount, int | float) or amount <= 0:
+            continue
+        label = str(entry.get("label") or "既定支出").strip() or "既定支出"
+        items.append((label, float(amount)))
+    return items
+
+
 def _savings_goal_note(state: FinancialState, budget_inputs: Any) -> str | None:
     """Deterministic affordability check against a user-stated savings goal."""
     if not isinstance(budget_inputs, dict):
@@ -309,10 +327,10 @@ def _savings_goal_note(state: FinancialState, budget_inputs: Any) -> str | None:
     if goal is None:
         return None
     surplus = income - expense
-    committed = budget_inputs.get("committed_investment_monthly")
-    committed = float(committed) if isinstance(committed, int | float) and committed > 0 else 0.0
+    commitments = _monthly_commitments(budget_inputs)
+    committed = sum(amount for _, amount in commitments)
     if committed:
-        # Recurring commitments (an index-fund plan) are spent money, not savings capacity.
+        # Recurring commitments are spent money, not savings capacity.
         surplus = surplus - committed
     if tolerance:
         low, high = goal * (1 - tolerance / 100), goal * (1 + tolerance / 100)
@@ -332,12 +350,13 @@ def _savings_goal_note(state: FinancialState, budget_inputs: Any) -> str | None:
         else:
             verdict = "正好达到目标。"
     if committed:
-        # Two steps, both written out: the reader must see the surplus before the commitment
-        # (7400) and the amount left after it (5400), or the second number looks like bad math.
+        # Two steps, both written out: the reader must see the surplus before the commitments
+        # (7400) and the amount left after them (5400), or the second number looks like bad math.
         before = surplus + committed
+        listed = "、".join(f"{label} {amount:g} 元" for label, amount in commitments)
         note = (
             f"按{basis}{span}计算，月收入 {income:g} 元 − 月支出 {expense:g} 元 = 结余 {before:g} 元；"
-            f"再扣除每月既定投资 {committed:g} 元，可结余 {surplus:g} 元，{verdict}"
+            f"再扣除每月既定支出（{listed}），可结余 {surplus:g} 元，{verdict}"
         )
     else:
         note = f"按{basis}{span}计算，月收入 {income:g} 元 − 月支出 {expense:g} 元 = 结余 {surplus:g} 元，{verdict}"

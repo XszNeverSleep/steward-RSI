@@ -25,6 +25,9 @@ STORED_FIELDS = {
 # Stable body data the user typed into a Steward form may be kept in the shared encrypted
 # memory so follow-up health questions do not ask again. Conditions/medications/report
 # values are deliberately excluded; those belong in the health profile with its own consent.
+# Structured keys of remembered events that are part of the system contract (not user prose).
+MEMORY_SYSTEM_FIELDS = {"label", "amount_monthly"}
+
 HEALTH_MEMORY_FIELDS = {
     "height_cm": ("身高", "cm"),
     "weight_kg": ("体重", "kg"),
@@ -122,7 +125,7 @@ class MemoryCandidate(BaseModel):
     """A durable event/fact the router judges worth remembering, in the user's own context."""
 
     domain: Literal["health", "financial", "life", "other"] = "other"
-    kind: Literal["fact", "event", "preference", "goal", "concern"] = "event"
+    kind: Literal["fact", "event", "preference", "goal", "concern", "commitment"] = "event"
     text: str = Field(min_length=1, max_length=300)
     fields: dict[str, Any] = Field(default_factory=dict)
     quote: str = Field(default="", max_length=300)
