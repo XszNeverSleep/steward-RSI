@@ -1453,3 +1453,5 @@ async def test_new_expense_adds_on_top_of_the_derived_base(
     assert metrics["savings_rate"]["value"] == pytest.approx(47.0, abs=0.1)
     state = result.structured_output["data"]["state"]
     assert state["monthly_expense"] == 10600
+    assert any("基础月支出约 10000 元" in note and "新增支出 600 元" in note
+               for note in result.structured_output["data"]["notes"])
