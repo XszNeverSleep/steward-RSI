@@ -1661,3 +1661,18 @@ async def test_multi_domain_output_keeps_the_note_apart_for_columns(tmp_path):
     assert [s["title"] for s in out["sections"]] == ["金融", "健康"]
     assert out["note"] == "预算 900 元和饮食方案可以一起执行。"
     assert "预算 900 元。" in out["explanation"] and "少油少盐。" in out["explanation"]
+
+
+async def test_chitchat_still_stores_numbers_the_user_asks_to_remember(tmp_path):
+    model = FakeModel(
+        routes=[{"intent": "chitchat", "steps": [], "answers": {},
+                 "mentioned_facts": [{"key": "monthly_income", "value": 20000, "quote": "月收入 2 万"}],
+                 "memories": []}],
+        chats=["好的，记住了。"],
+    )
+    _, steward = build(tmp_path, model)
+    result = await turn(steward, make_ctx("记住：我月收入 2 万", model))
+    assert result.status == AgentStatus.SUCCESS
+    doc = JsonMemoryStore(tmp_path, owner="tester").load()
+    assert doc.facts["monthly_income"].value == 20000
+    assert [c["key"] for c in result.structured_output["memory"]["saved"]] == ["monthly_income"]

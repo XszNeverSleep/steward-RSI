@@ -325,6 +325,29 @@ def _is_model(arg) -> bool:
     return isinstance(arg, type) and issubclass(arg, BaseModel)
 
 
+def _assessment_view(view: dict) -> dict:
+    """A goal/course assessment is answered from BMI, pace and remembered events only.
+
+    The planner may still add a phone-data lookup beside it; that step's "no records today" note
+    then leaks into the answer as boilerplate. Drop the phone step and its fields here so the
+    reply cannot mention data the user did not ask about."""
+    data = view.get("data") if isinstance(view.get("data"), dict) else None
+    if not data or not data.get("suitability_question"):
+        return view
+    kept = [
+        step for step in data.get("steps") or []
+        if not (isinstance(step, dict) and str(step.get("sub_function", "")).startswith("HEALTH_DATA"))
+    ]
+    if len(kept) == len(data.get("steps") or []):
+        return view
+    cleaned = {k: v for k, v in data.items() if k not in {
+        "metrics", "available_days", "missing_days", "coverage_by_day", "inferred_summary",
+        "inferred_assessment", "measurements", "measurement_statistics", "counts", "byDay",
+    }}
+    cleaned["steps"] = kept
+    return {**view, "data": cleaned}
+
+
 def _request_schema(tool: str) -> type[BaseModel] | None:
     ability = ABILITIES.get(tool)
     return ability.request if ability else (COMBINATIONS.get(tool) or CONTROL.get(tool))
@@ -1398,6 +1421,7 @@ class HealthService:
         if ctx.model is not None and ctx.allow_model_data:
             allowed = ctx.model_phone_metrics & ctx.phone_metrics if ctx.allow_phone_values_to_model else frozenset()
             view = for_external_reply(result.model_dump(mode="json"), allowed)
+            view = _assessment_view(view)
             if result.sub_function == "H1" and result.data.get("operation") == "read":
                 # The tool's explanation is an internal status line ("仅返回当前用户的档案。"),
                 # not something the user should see; the reply writer answers from data.profile.

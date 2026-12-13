@@ -778,3 +778,21 @@ def test_combined_steps_lift_the_assessment_fields():
     merged = combine([bmi, phone], "MULTI")
     assert merged.data["suitability_question"] is True
     assert merged.data["bmi"] == 21.3 and merged.data["required_weekly_loss_kg"] == 0.2
+
+
+def test_assessment_view_drops_an_incidental_phone_step():
+    from personal_agent.agents.health.service import _assessment_view
+
+    view = {"data": {
+        "suitability_question": True, "bmi": 21.3,
+        "steps": [
+            {"sub_function": "H2", "data": {"bmi": 21.3}},
+            {"sub_function": "HEALTH_DATA", "data": {"available_days": []}},
+        ],
+        "available_days": [], "missing_days": ["2026-12-14"], "coverage_by_day": {},
+    }}
+    cleaned = _assessment_view(view)["data"]
+    assert [s["sub_function"] for s in cleaned["steps"]] == ["H2"]
+    assert "available_days" not in cleaned and "missing_days" not in cleaned
+    plain = {"data": {"steps": [{"sub_function": "H2"}]}}
+    assert _assessment_view(plain) is plain

@@ -206,8 +206,18 @@ class StewardAgent:
                 )
             return self._reply(ctx, session, "我没对上这是哪一道题的答案，可以再说一次吗？", store)
         if decision.intent == "chitchat":
+            # "记住我月收入 2 万" is chitchat with no task, but the numbers are still durable facts.
+            facts, rejected = adapters.mentioned_facts(decision, goal)
+            stored = self._remember(ctx, store, facts)
+            if rejected:
+                ctx.tracer.emit("memory_rejected", {"keys": [r.key for r in rejected]}, agent_id=self.agent_id)
+            if stored:
+                doc = store.load()
             text, chat_usage = await self._chat(ctx, message, session, doc=doc)
-            return self._reply(ctx, session, text, store, usage=_merge_usage(usage, chat_usage))
+            return self._reply(
+                ctx, session, text, store, usage=_merge_usage(usage, chat_usage),
+                stored=stored, doc=doc,
+            )
         if decision.intent == "out_of_scope":
             return self._reply(ctx, session, OUT_OF_SCOPE_TEXT, store, status="fail")
         if decision.intent == "task" and session.last_health_query and _is_review_followup(text):
@@ -889,11 +899,16 @@ class StewardAgent:
     def _reply(
         self, ctx: ExecutionContext, session: SessionState, text: str,
         store: MemoryStore, *, status: str = "success", usage: Usage | None = None,
+        stored: list[MemoryFact] | None = None, doc: MemoryDoc | None = None,
     ) -> AgentResult:
         session.last_failed = None  # a chat/memory/cancel turn ends the failed-task context
         session.remember("user", _goal_text(ctx.request))
         session.remember("steward", text)
-        output = StewardOutput(status=status, safety_level="L0", explanation=text, session=session.model_dump(mode="json"))
+        output = StewardOutput(
+            status=status, safety_level="L0", explanation=text,
+            memory=_memory_view(stored or [], {}, doc),
+            session=session.model_dump(mode="json"),
+        )
         return self._result(ctx, session, output, usage or Usage(), {"view": store.view()})
 
     def _safety_result(
