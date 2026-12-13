@@ -269,8 +269,10 @@ class StewardAdapter:
         outcome.data = json.loads(
             json.dumps(
                 {"steps": so.get("steps") or [], "sections": so.get("sections") or [],
-                 "ask": so.get("ask"), "memory": {"saved": (so.get("memory") or {}).get("saved"),
-                                                  "used": (so.get("memory") or {}).get("used")}},
+                 "ask": so.get("ask"),
+                 "charts": so.get("charts") or [], "tables": so.get("tables") or [],
+                 "memory": {"saved": (so.get("memory") or {}).get("saved"),
+                            "used": (so.get("memory") or {}).get("used")}},
                 default=str,
             )
         )

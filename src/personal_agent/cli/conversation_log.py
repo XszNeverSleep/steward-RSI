@@ -256,6 +256,7 @@ def outcome_of(output: dict[str, Any], status: str, chain: list[dict], trace_id:
         "reply": str(output.get("explanation") or "")[:REPLY_LIMIT],
         "domains": [s.get("domain") for s in output.get("sections") or [] if s.get("domain")],
         "tables": table_view(output),
+        "charts": output.get("charts") or [],
         "trace_id": trace_id,
         "call_chain": chain,
         # Full memory view after the turn, so an admin replay can start from the same long-term

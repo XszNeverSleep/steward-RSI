@@ -450,7 +450,16 @@ def test_replay_rows_keep_the_judge_reasons(tmp_path, monkeypatch):
     class Adapter:
         async def chat_turn(self, session_id, recorder, *, text="", answers=None, memory=None,
                             profile=None):
-            return AgentOutcome(status="success", explanation="已为你解读报告。", sub_function="K1")
+            return AgentOutcome(
+                status="success", explanation="已为你解读报告。", sub_function="K1",
+                data={
+                    "charts": [{"type": "line", "title": "走势", "unit": "index",
+                                "series": [{"id": "csi300", "label": "沪深300",
+                                            "points": [["2026-01-01", 100], ["2026-01-02", 102]]}]}],
+                    "tables": [{"title": "明细", "columns": [{"key": "name", "label": "名称"}],
+                                "rows": [{"name": "沪深300"}]}],
+                },
+            )
 
         async def chat_close(self, session_id):
             return None
@@ -466,6 +475,8 @@ def test_replay_rows_keep_the_judge_reasons(tmp_path, monkeypatch):
     assert rows[0]["question"].startswith("帮我看看")
     assert rows[0]["checks"] and rows[0]["checks"][0]["item"], "重放行要带上 judge 的逐项检查"
     assert "cause" in rows[0]
+    assert rows[0]["charts"][0]["series"][0]["label"] == "沪深300"
+    assert rows[0]["tables"][0]["rows"][0]["name"] == "沪深300"
 
 
 def test_replay_seeds_the_long_term_memory_from_the_previous_question(tmp_path, monkeypatch):
@@ -496,6 +507,21 @@ def test_replay_seeds_the_long_term_memory_from_the_previous_question(tmp_path, 
     assert rows[0]["memory_restored"] is True
     assert rows[0]["memory_source"] == "prior"
     assert seen["memory"]["domain_state"]["financial"]["risk_assessment"]["level"] == "balanced"
+
+
+def test_replay_charts_are_kept_and_bounded():
+    from personal_agent.evaluation.testbench.admin_review import _replay_charts
+
+    points = [[f"2026-01-{(i % 28) + 1:02d}", i] for i in range(800)]
+    outcome = {"data": {"charts": [
+        {"type": "line", "title": "走势", "unit": "index",
+         "series": [{"id": "csi300", "label": "沪深300", "points": points}]},
+        {"type": "bar", "title": "涨跌", "unit": "%", "items": [{"label": "A", "value": 1.2}]},
+    ]}}
+    charts = _replay_charts(outcome)
+    assert len(charts) == 2
+    assert 400 <= len(charts[0]["series"][0]["points"]) <= 401
+    assert charts[1]["items"][0]["label"] == "A"
 
 
 def test_replay_memory_recovers_the_risk_line_from_an_old_unit(tmp_path, monkeypatch):
