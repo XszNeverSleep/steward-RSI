@@ -509,7 +509,11 @@ async def test_reading_all_ten_metrics_fits_the_default_turn_budget():
     """'你能获取我哪些健康数据' plans all ten metrics; one cache query must cost one step."""
     from typing import get_args
 
-    from personal_agent.agents.health.phone_data import PhoneDataRequest, PhoneMetric, query_phone_health_data
+    from personal_agent.agents.health.phone_data import (
+        PhoneDataRequest,
+        PhoneMetric,
+        query_phone_health_data,
+    )
 
     metrics = list(get_args(PhoneMetric))
     assert len(metrics) == 10

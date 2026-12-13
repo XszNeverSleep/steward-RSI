@@ -759,3 +759,22 @@ async def test_goal_suitability_is_answered_by_the_reply_stage(tmp_path):
     assert done.structured_output["data"]["suitability_question"] is True
     assert done.summary.startswith("**半年减 5 公斤")
     assert prompts and "评估题" in prompts[0]
+
+
+def test_combined_steps_lift_the_assessment_fields():
+    from personal_agent.agents.health.schemas import HealthAbilityResult
+    from personal_agent.agents.health.service import combine
+
+    bmi = HealthAbilityResult(
+        sub_function="H2", safety_level="L1",
+        data={"bmi": 21.3, "bmi_category": "正常", "suitability_question": True,
+              "required_weekly_loss_kg": 0.2},
+        explanation="BMI 21.3。",
+    )
+    phone = HealthAbilityResult(
+        sub_function="H1", safety_level="L0", data={"coverage_by_day": {"2026-12-12": {}}},
+        explanation="手机数据摘要。",
+    )
+    merged = combine([bmi, phone], "MULTI")
+    assert merged.data["suitability_question"] is True
+    assert merged.data["bmi"] == 21.3 and merged.data["required_weekly_loss_kg"] == 0.2

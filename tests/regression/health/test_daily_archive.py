@@ -110,7 +110,7 @@ async def test_query_archives_each_mac_calendar_day(tmp_path):
     assert result.status == "success"
     assert result.data["stored_in_profile"] is True
     assert result.data["archived_days"] == [PREVIOUS, DAY]
-    assert "已按Mac自然日归档" in result.explanation
+    assert "归档" not in result.explanation  # housekeeping stays in data, not the answer
 
     profile, version = store.read_profile(OWNER)
     assert version == 1

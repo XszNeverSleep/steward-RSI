@@ -309,6 +309,11 @@ def _savings_goal_note(state: FinancialState, budget_inputs: Any) -> str | None:
     if goal is None:
         return None
     surplus = income - expense
+    committed = budget_inputs.get("committed_investment_monthly")
+    committed = float(committed) if isinstance(committed, int | float) and committed > 0 else 0.0
+    if committed:
+        # Recurring commitments (an index-fund plan) are spent money, not savings capacity.
+        surplus = surplus - committed
     if tolerance:
         low, high = goal * (1 - tolerance / 100), goal * (1 + tolerance / 100)
         span = f"（可上下浮动 {tolerance:g}%，即 {low:g}–{high:g} 元）"
@@ -326,7 +331,11 @@ def _savings_goal_note(state: FinancialState, budget_inputs: Any) -> str | None:
             verdict = f"比目标多 {surplus - goal:g} 元。"
         else:
             verdict = "正好达到目标。"
-    return f"按{basis}{span}计算，当前每月结余为 {surplus:g} 元，{verdict}"
+    note = f"按{basis}{span}计算，当前每月结余为 {surplus:g} 元，{verdict}"
+    if committed:
+        note = note.replace("当前每月结余", "扣除每月既定投资后结余")
+        note += f"（已扣除每月既定投资 {committed:g} 元）"
+    return note
 
 
 def _build_facts(

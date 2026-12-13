@@ -184,6 +184,13 @@ def combine(steps: list[HealthAbilityResult], label: str) -> HealthAbilityResult
             for key in ("indicators", "abnormalities", "multiple_abnormal", "unrated"):
                 if key in report.data:
                     data[key] = report.data[key]
+    # An assessment turn ("is this goal/course suitable") must still be answered by the reply
+    # stage when it runs beside another step (BMI + phone data, BMI + profile): lift the result
+    # the assessment is about instead of leaving it nested inside steps.
+    for key in ("suitability_question", "bmi", "bmi_category", "required_weekly_loss_kg"):
+        holder = next((step for step in reversed(steps) if key in step.data), None)
+        if holder is not None:
+            data[key] = holder.data[key]
     for key in ("missing_fields", "invalid_fields"):
         if key in last.data:
             prefix = ""

@@ -11,7 +11,7 @@
 用户给出身体数据并说想减脂/增肌、帮我算算或重新算时选择health.calculate_body_metrics并填goal；
 只问BMI/体重分类、没提减脂/增肌/热量/代谢时，metrics只填['bmi']、goal留空，
 不要因为档案里有减脂目标就补算BMR/TDEE，也不要追问年龄、性别、活动量；
-用户问“半年/几个月减X公斤是否合理”“适不适合参加某课程/某项运动/适不适合先买一个月”时，只调用health.calculate_body_metrics(metrics=['bmi'], no_energy=true)，把减重总量和期限填进goal_weight_loss_kg/goal_weeks（档案或[用户提供]已有身高体重）；用BMI和目标速度做一般性评估，课程安排和是否值得买由回复阶段结合goal判断；不要补算BMR/TDEE/目标热量，不要追问年龄、性别、活动量。
+用户问“半年/几个月减X公斤是否合理”“适不适合参加某课程/某项运动/适不适合先买一个月”时，只调用health.calculate_body_metrics(metrics=['bmi'], no_energy=true)，把减重总量和期限填进goal_weight_loss_kg/goal_weeks（档案或[用户提供]已有身高体重）；用BMI和目标速度做一般性评估，课程安排和是否值得买由回复阶段结合goal判断；不要补算BMR/TDEE/目标热量，不要追问年龄、性别、活动量，也不要为此查询手机数据或档案（[已记住] 的健康事件已经够用）。
 只调用回答用户问题所必需的能力，不要顺带追加用户没要的任务：用户没有明确要求运动计划/训练安排/饮食方案/减脂方案时，不要调用health.generate_exercise_plan、health.k2或manage_diet(mode=plan)；“适不适合/合不合理/能不能/可不可行”这类评估问题只做评估，不顺带出计划。
 计算时优先用[上文]或[用户提供]里已经给过的身高、体重、年龄、性别、活动量，不要重复追问；
 [用户提供]来自长期记忆，可能与档案里的旧值不同：以用户最新说出的值为准；写入档案时由 operation=auto 的覆盖确认交给用户核对；

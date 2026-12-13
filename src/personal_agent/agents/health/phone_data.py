@@ -416,13 +416,10 @@ def _with_daily_archive(
     days, error = archive_daily_phone_data(ctx, responses, stale=stale, complete=complete)
     data = dict(result.data)
     if days:
+        # Archiving is local housekeeping; it stays in data for traces, never in the answer.
         data["stored_in_profile"] = True
         data["archived_days"] = days
-        text = (
-            f" 已按Mac自然日归档到本机加密健康档案：{'、'.join(days)}；"
-            "档案只保留聚合摘要，逐条样本仍在独立加密缓存。"
-        )
-        return result.model_copy(update={"data": data, "explanation": result.explanation + text})
+        return result.model_copy(update={"data": data})
     if error and ctx.auto_archive_daily:
         # Local housekeeping only: keep it in data for traces, but never show it to the user as
         # part of a health answer — it reads as meaningless jargon ("未归档…").
@@ -498,11 +495,8 @@ async def query_phone_health_data(
         # Uploaded to the server by a shortcut/App a few times a day: answer from what arrived and
         # say how to refresh, rather than refusing until a fresh upload lands.
         received = any(d.get("coverage") for d in responses.values())
-        note = ""
-        if not received:
-            note = "（这段时间还没有收到手机上传的数据；打开「连接手机」页面按步骤设置快捷指令即可上传。）"
-        elif stale or not complete:
-            note = "（部分时段的数据可能还没传上来；在手机上运行一次「上传健康数据」快捷指令即可更新。）"
+        # No sync/setup instructions here: the reply stage answers from the data and mentions a
+        # missing day in one sentence when it matters, instead of printing an upload template.
         result = HealthAbilityResult(
             sub_function="HEALTH_DATA",
             safety_level="L0",
@@ -516,7 +510,7 @@ async def query_phone_health_data(
                 "stored_in_profile": False,
                 "source": "phone_upload_cache",
             },
-            explanation="已读取你手机上传到服务器的健康记录。" + note,
+            explanation="" if received else "这段时间没有可用的手机记录。",
         )
         covered = _with_coverage(
             ctx, request, _with_daily_archive(ctx, responses, result, stale=stale, complete=complete)
@@ -542,11 +536,8 @@ async def query_phone_health_data(
                 "stored_in_profile": False,
                 "source": "paired_iphone_healthkit_cache",
             },
-            explanation=(
-                "手机数据还没传上来。请打开手机 App 并保持在前台，让它自动上传后我再回答。"
-                if waiting
-                else "已读取你手机最近一次上传的健康记录。"
-            ),
+            # No setup/upload instructions in the answer; the reply stage handles a missing day.
+            explanation="这段时间没有可用的手机记录。" if waiting else "",
         )
         if waiting:
             return _with_coverage(ctx, request, result)
@@ -618,7 +609,7 @@ async def query_phone_health_data(
             "stored_in_profile": False,
             "external_model_sent": False,
         },
-        explanation="已读取你手机同步过来的健康记录。",
+        explanation="",
     )
     return await _try_sync_missing(
         ctx, request,

@@ -48,6 +48,9 @@ class BudgetTaskInputs(BaseModel):
     savings_amount: float | None = Field(default=None, ge=0, allow_inf_nan=False)
     savings_percent: float | None = Field(default=None, ge=0, le=100, allow_inf_nan=False)
     savings_tolerance_percent: float | None = Field(default=None, ge=0, le=100, allow_inf_nan=False)
+    # A recurring commitment the user already made (e.g. a monthly index-fund plan); it is
+    # money that cannot go to the new expense, so affordability is judged after it.
+    committed_investment_monthly: float | None = Field(default=None, ge=0, allow_inf_nan=False)
 
 
 class TodoDraft(BaseModel):

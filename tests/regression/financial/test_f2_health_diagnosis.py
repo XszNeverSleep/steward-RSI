@@ -1370,3 +1370,15 @@ def test_clarification_label_maps_to_profile_slot():
 
     assert label_to_field("每月实际开销") == "monthly_expense"
     assert label_to_field("每月总支出") == "monthly_expense"
+
+
+def test_savings_goal_note_subtracts_a_committed_investment():
+    from personal_agent.agents.financial.diagnosis.service import _savings_goal_note
+
+    state = FinancialState(monthly_income=20000, monthly_expense=1200)
+    note = _savings_goal_note(
+        state,
+        {"savings_amount": 8000, "savings_tolerance_percent": 10, "committed_investment_monthly": 2000},
+    )
+    assert "已扣除每月既定投资 2000 元" in note and "16800" in note
+    assert "目标有余量" in note
