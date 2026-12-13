@@ -105,7 +105,11 @@ class Intent(StrEnum):
     OTHER = "other"
 
 
-FLAGS = ("advice", "prediction", "execute", "realtime", "intraday", "estimate", "reason", "threshold_rule")
+# "compare" asks for several named stocks to be presented together, not one view per stock.
+FLAGS = (
+    "advice", "prediction", "execute", "realtime", "intraday", "estimate", "reason",
+    "threshold_rule", "compare",
+)
 
 
 class HoldingFact(BaseModel):
