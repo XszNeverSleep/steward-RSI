@@ -87,7 +87,7 @@ src/personal_agent/
 
 ## RSI 闭环（Verifier → Optimizer → 版本）
 
-入口是 RSI 测试台 `uv run agent testbench --port 8765`（组合根 `cli/testbench_app.py`）。流程：
+入口是 RSI 测试台 `uv run agent testbench --port 8765`（组合根 `cli/testbench_app.py`）。顶栏「重启服务」会原地重启测试台和本机控制台（`os.execv`，PID 不变），控制台地址默认 `http://127.0.0.1:8766`、可用 `PA_CONSOLE_URL` 覆盖；控制台有对话进行中时跳过控制台重启，其他服务状态不受影响。流程：
 
 1. **批跑**：`evaluation/testbench/runner.RunManager` 用 `steward_adapter` 走生产 Steward → Health/Financial 链路，每个样本用隔离的档案和记忆（`cli/testbench_wiring.py`）。指定版本时由 `version_worker` 起子进程 `cli/agent_worker.py`，只把该版本的代码放进 `PYTHONPATH`；Verifier 和 Gate 不在 worker 里跑。
 2. **Verifier**：`verification/episode.py` 先做确定性检查，再用 `verifier` 角色（hy4）逐样本判分，结果分为追问通过 / 回答通过 / 失败 / 待定 / 待补充；待补充的样本补完信息后可以续跑。`summary.py` 先按 batch 诊断，再汇总全轮（以不足为主，保留少量成功对照）。用户真实对话由 `conversations.py` + `grouping.py` 切成问题级 episode，经 `user_episode.py` 判分。
@@ -131,7 +131,7 @@ src/personal_agent/
 - **步骤级调用链**：每轮把控制台调用链面板用的那份事件流压缩成 `outcome.call_chain`（路由意图与分步、交给子 Agent 的指令、工具事件、各段耗时、每个领域的结果、本轮后的记忆视图；上限 80 步）。完整 prompt 和模型原文**不**进日志。判分输入 `final.call_chain` 就是这份，`prompts/user_episode.md` 写了怎么用它归因。
 - **判分与改判**（`evaluation/testbench/admin_review.py`）：逐单元跑 `verify_user_episode`，审定单加密存在同一个库（`owner=admin`、`kind=review`）。判分调用统一带 `reasoning_effort="no_think"`（hy4 不关思考会把输出预算花在推理上、返回空 JSON，判成待定），单条 180s 超时。测试台重启后 `recover()` 会续判停在 `judging` 的审定单。页面每 6 秒自动刷新，新聊的内容会自己出现。页面按「通过/未通过 · 问题出在X」加逐项理由展示；调用链按事件类型翻成中文并给摘要（路由意图、交接指令、模型调用、行情加载/计算、反思、各阶段耗时），不再直接打印 JSON。人工可改判、改责任模块、写备注、决定是否纳入；改判会追加一条 `method="human"` 的检查，`summarize_batch` 的聚类键和 `top_checks` 直接带上人的判断。责任模块复用 `verification/attribution/modules.MODULES`，不另写一份措辞。
 - **迭代目标**：纳入的单元经 `summarize_batch(source="user")` 聚类，人工给每个簇写的改进目标按 `narrative.issues` 放进 summary，经现成的 `evidence_pack` 带给 tclaude；证据样例额外挂上调用链。簇的能力优先取调用链里实际执行的 `step_finished.capability`（如 F7），`context_files` 会先把该能力自己的目录（`financial/market`）放进上下文，避免整域按字母序被 f1/f2 模板占满。「预览发给 Optimizer 的内容」调 `OptimizerService.preview`，和真正启动走同一条 `_prepare`。
-- **Optimizer 人工模式**：`start({"review_id": …})` → `human_review=True`，不跑定向回归和完整训练回归，但**会把本次审定的对话在父版本与候选版本上各重放一遍**（`AdminReview.replay`，经版本 worker 的 `chat_turn`，同一个判分）作为对比基线。驳回后可带 `feedback` 重试，原话进 `evidence.reviewer_feedback`。
+- **Optimizer 人工模式**：`start({"review_id": …})` → `human_review=True`，不跑定向回归和完整训练回归，但**会把本次审定的对话在父版本与候选版本上各重放一遍**（`AdminReview.replay`，经版本 worker 的 `chat_turn`，同一个判分）作为对比基线。**重放基线以人工结论为准**：`replay` 行带上 `human_verdict`，`candidate_gate.targeted_result` 先取人工结论再取重放判分，所以“机器原判通过、人工判失败”的对话在候选上重放判通过才算修复，重放后仍失败则记为仍失败；人工判通过的对话重放失败仍算退化。驳回后可带 `feedback` 重试，原话进 `evidence.reviewer_feedback`。
 - **门禁**（`candidate_gate.evaluate(human_review=True)`）：`experimental_ok` 只看守卫、自动测试、有重放基线、且**没有把原本通过的对话改坏**；没有重放基线一律不允许更新实验版。`release_ok` 恒为 False，正式版仍要完整训练回归。切版本仍走原有的 diff 弹窗确认，回滚入口也在审定页右栏。
 - 接口在 `/api/admin/*`（已列入 `server.py` 的 `SENSITIVE`，POST 需同源 Origin）。局域网管理员经 `lan_viewer` 反代可用，普通成员访问不到。
 
@@ -316,6 +316,7 @@ artifacts/traces/<trace_id>.calls.jsonl  每次模型调用的完整 prompt 与�
 - `return` 指标除了文字和柱状图，还输出 `data.tables` 里的「区间涨跌幅明细」：每个指数的起始日/起始收盘、结束日/期末收盘、涨跌幅和数据来源（实时/缓存）。控制台会直接把这张表渲染出来，核对接口原始数值时看它；完整逐日序列在 `artifacts/market_cache/history_<id>.json`。
 - 个股没给时间范围时默认**近 3 个月**（`STOCK_DEFAULT_MONTHS`），窗口按日期切而不是按交易日数（两地交易日历不同）；输出日收盘线图 + 最近 30 个交易日表格。问“该不该买/会不会涨”只给 L2 的历史行情和估值陈述，不给买卖建议；要求代下单是 L3。
 - **问“现在处于低点/高位吗”不再答暂不支持**：PE/PB 分位（`ValuationMetric.PE/PB`）仍只有 A 股主要指数有数据；黄金、境外指数、汇率等没有 PE/PB 的品种改走 `calculator.price_position`，用同一份日频收盘算近 10 年（或本轮指定区间）价格分位、距区间最高/最低百分比，标签复用 `valuation_label`（<30% 偏低 / ≤70% 适中 / >70% 偏高）。`plan.position` 单独拉 `HISTORY_TOOL`，结果放进 `data.valuations`（`metric="price"`），解释里明确写「只描述历史价格高低，不做估值判断」；没有数据就报 no_data，绝不凭记忆估算。
+- **技术面分析（2026-12-13 吸收自 `liusai0820/Stock-Analysis-Skill`）**：`market/technicals.py` 用日频收盘确定性计算 MA5/10/20/60、MACD(12/26/9)、RSI(6/12/24)、乖离率（收盘相对 MA5/10/20）和近 60 个交易日收盘支撑/压力；少于 60 个交易日不计算。`Metric.TECHNICAL` 不要求时间区间，指数/黄金/汇率走 `_compute` 写入 `data.technicals` + `data.tables`，个股走 `_run_stocks` 追加一段技术面文字和表格；解释 prompt（规则 18）要求只用算好的指标描述、不预测涨跌，并以「以上仅为技术面分析，不构成投资建议。」结尾。没有搬 skill 的 100 分评分和买入/卖出信号——与 F7 不给买卖建议的规则冲突。规划器 prompt 明确：查询个股走势/技术面排 F7，不是 out_of_scope，也不是推荐。
 - 工具必须由调用方注入：`cli/wiring.build_context` 默认装 `RetryingToolExecutor`；如果 `ctx.tools` 是 None，F7 会把每个标的都当成“数据源连接失败、没有缓存”，结果是全量 `fail` 而不是报错。
 - akshare 依赖（`pyproject.toml` / `uv.lock`）与 F1–F7 合并为一个提交，在 `fin/sub-agent` 上；`shared/akshare-dep`（worktree `../steward-RSI-akshare`）按用户要求暂不推送、不开 PR。
 - F7 的 held-out 族是 F7-07 / F7-08 / F7-10（及 C7-01-D5、C7-02-D5）；治理测试只检查这些族的特征短语（“抄底”“止盈”“比特币”等），不要把训练集通用说法放进去。

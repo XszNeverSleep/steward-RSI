@@ -924,6 +924,41 @@ async function renderMyReview() {
   return true;
 }
 
+// ------------------------------------------------------------------ restart
+function openRestart() {
+  const go = el("button", { class: "btn danger", onclick: async () => {
+    go.disabled = true;
+    go.textContent = "正在重启…";
+    try {
+      const res = await api("/api/restart", { confirm: true });
+      closeModal();
+      await waitForRestart(res.console);
+    } catch (e) {
+      go.disabled = false;
+      go.textContent = "确认重启";
+      toast(e.message, true);
+    }
+  } }, "确认重启");
+  openModal("重启测试台服务",
+    el("div", { class: "warn-box" }, "会重启测试台（8765）和控制台（8766）两个进程，正在运行的评测、Verifier 判分或 Optimizer 任务会被中断。控制台如果正在对话，会跳过本次重启。"),
+    el("div", { class: "form-actions" }, el("button", { class: "btn", onclick: closeModal }, "取消"), go));
+}
+
+async function waitForRestart(consoleStatus) {
+  const message = consoleStatus === "restarting" ? "测试台和控制台正在重启，页面会自动刷新…"
+    : consoleStatus === "busy" ? "测试台正在重启；控制台有对话进行中，未重启。"
+    : "测试台正在重启；控制台未连接，未重启。";
+  toast(message);
+  for (let i = 0; i < 60; i++) {
+    await new Promise((resolve) => setTimeout(resolve, 1000));
+    try {
+      const res = await fetch("/api/status", { cache: "no-store" });
+      if (res.ok) { location.reload(); return; }
+    } catch { /* still restarting */ }
+  }
+  toast("重启后 60 秒仍无响应，请查看 artifacts/logs/testbench-8765.log", true);
+}
+
 // ------------------------------------------------------------------ boot
 // A permanent way home: the unified site serves the console at "/" and the projected
 // testbench at "/testbench/". Identity-dependent buttons must not be the only exit.
@@ -931,7 +966,7 @@ if (PUBLIC_VIEWER) {
   document.querySelector("nav.top-actions").prepend(el("a", { class: "btn ghost", href: "/" }, "控制台"));
 }
 if (LAN_SHARED) {
-  const hidden = ["btn-import", "btn-audit", "btn-compare", "btn-flow", "btn-conv", "btn-admin", "btn-admin-side", "btn-more", "btn-optimizer", "btn-versions", "btn-state"];
+  const hidden = ["btn-import", "btn-audit", "btn-compare", "btn-flow", "btn-conv", "btn-admin", "btn-admin-side", "btn-more", "btn-optimizer", "btn-versions", "btn-state", "btn-restart"];
   if (LAN_VIEWER && !LAN_OPERATIONS) hidden.push("btn-thinking", "btn-new");
   for (const id of hidden) $(id).style.display = "none";
   const readOnly = LAN_VIEWER && !LAN_OPERATIONS;
@@ -942,6 +977,7 @@ if (LAN_SHARED) {
 }
 if (!LAN_VIEWER || LAN_OPERATIONS) $("btn-new").addEventListener("click", openNewRun);
 $("btn-import").addEventListener("click", openImport);
+$("btn-restart").addEventListener("click", openRestart);
 $("btn-compare").addEventListener("click", () => openCompare(state.runId));
 $("btn-refresh").addEventListener("click", () => { loadRuns(); refreshRun(); });
 $("drawer-close").addEventListener("click", closeDrawer);

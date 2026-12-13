@@ -54,6 +54,7 @@ from personal_agent.agents.financial.market.models import (
     PeriodSpec,
     ProductStatus,
     SafetyLevel,
+    TrendState,
     ValuationLabel,
     ValuationMetric,
 )
@@ -62,6 +63,7 @@ from personal_agent.agents.financial.market.state import (
     PERIOD_LABEL,
     plan_turn,
 )
+from personal_agent.agents.financial.market.technicals import technical_row, technical_table
 from personal_agent.agents.financial.tools.market import (
     HISTORY_TOOL,
     TOOLS,
@@ -1240,20 +1242,21 @@ _STOCK_ROWS = [
 _STOCK_ROWS[-1]["date"] = TODAY.isoformat()
 
 
-def _patch_stocks(monkeypatch, table: list[tuple[str, str]], *, hk=(), fail: bool = False):
+def _patch_stocks(monkeypatch, table: list[tuple[str, str]], *, hk=(), fail: bool = False, rows=None):
     """Replace both name tables and the history fetch; no network, no rate limits."""
     import personal_agent.agents.financial.market.stocks as stocks_module
 
     monkeypatch.setattr(stocks_module, "_a_share_names", lambda: [{"code": c, "name": n} for c, n in table])
     monkeypatch.setattr(stocks_module, "_hk_names", lambda: [{"code": c, "name": n} for c, n in hk])
+    history = rows or _STOCK_ROWS
 
     def fake_history(stock, *, cache_dir=None):
         if fail:
             raise stocks_module.MarketStockUnavailable("no cache")
-        rows = _STOCK_ROWS
+        data = history
         if stock.market == "HK":  # Hong Kong data carries prices only, no valuation
-            rows = [{**r, "pe_ttm": None, "pb": None, "market_cap": None} for r in _STOCK_ROWS]
-        return {"code": stock.code, "rows": rows, "as_of": rows[-1]["date"], "source": "live"}
+            data = [{**r, "pe_ttm": None, "pb": None, "market_cap": None} for r in history]
+        return {"code": stock.code, "rows": data, "as_of": data[-1]["date"], "source": "live"}
 
     monkeypatch.setattr(stocks_module, "stock_history", fake_history)
     import personal_agent.agents.financial.market.service as service_module
@@ -1483,3 +1486,102 @@ async def test_each_named_stock_is_answered_not_just_the_first(
     assert any("贵州茅台" in title for title in titles)
     assert any("平安银行" in title for title in titles)
     assert len(out["data"]["charts"]) == 2
+
+
+# ---------------------------------------------------------------------------
+# Technical analysis (MA / MACD / RSI / BIAS / support-resistance)
+# ---------------------------------------------------------------------------
+
+
+def _accelerating(start: date, end: date) -> list[list]:
+    """A rise that keeps speeding up, so MACD is clearly positive rather than flat."""
+    rows, close = [], 100.0
+    for i, day in enumerate(business_days(start, end)):
+        close = round(close + 0.1 + 0.002 * i, 4)
+        rows.append([day.isoformat(), close, close + 1, close - 1])
+    return rows
+
+
+def test_technical_indicators_on_rising_and_falling_series():
+    up = technical_row("csi300", "沪深300", parse_bars(_accelerating(date(2025, 1, 2), TODAY)), TODAY)
+    assert up is not None and up.trend == TrendState.BULL
+    assert up.ma5 > up.ma10 > up.ma20 > up.ma60
+    assert up.close > up.ma5  # the close sits above every average in a steady rise
+    assert up.rsi6 == up.rsi12 == up.rsi24 == 100.0  # no down day in the sample
+    assert up.macd_dif > up.macd_dea and up.macd_hist > 0
+    assert up.support < up.close and up.resistance == up.close
+
+    down = technical_row(
+        "csi300", "沪深300", parse_bars(series(date(2025, 1, 2), TODAY, base=200, step=-0.1)), TODAY
+    )
+    assert down is not None and down.trend == TrendState.BEAR
+    assert down.ma5 < down.ma10 < down.ma20 < down.ma60
+    assert down.rsi6 == 0.0
+    assert down.support == down.close and down.resistance > down.close
+
+    table = technical_table(up, "点")
+    assert "技术指标" in table["title"]
+    assert [column["label"] for column in table["columns"]] == ["指标", "数值", "说明"]
+    assert {row["item"] for row in table["rows"]} >= {"趋势", "均线", "MACD", "RSI", "支撑 / 压力"}
+
+
+def test_technical_indicators_need_sixty_samples():
+    bars = parse_bars(series(date(2026, 9, 1), TODAY, base=100, step=0.1))
+    assert len(bars) < 60
+    assert technical_row("csi300", "沪深300", bars, TODAY) is None
+
+
+def test_plan_technical_needs_no_period():
+    plan = _plan(metrics=["technical"], instruments=["csi300"])
+    assert plan.status == ProductStatus.SUCCESS and plan.missing == []
+    assert [inst.id for inst in plan.history] == ["csi300"]
+
+
+async def test_agent_technical_analysis_returns_computed_indicators(
+    request_factory, ctx_factory, model_factory
+):
+    result, _, model = await _agent(
+        request_factory, ctx_factory, model_factory,
+        f7_extract(metrics=["technical"], instruments=["csi300"]),
+    )
+    out = result.structured_output
+    assert out["status"] == "success"
+    [row] = out["data"]["technicals"]
+    assert row["trend"] == "bull" and row["rsi6"] == 100.0 and row["ma5"] > row["ma60"]
+    table = next(item for item in out["data"]["tables"] if "技术指标" in item["title"])
+    assert table["rows"][0]["item"] == "趋势"
+    # The no-advice sentence lives in the explanation prompt, not in Python post-processing.
+    explain = [call for call in model.calls if call.response_format is None]
+    assert explain and "以上仅为技术面分析，不构成投资建议" in explain[0].messages[0].content
+
+
+def _long_stock_rows() -> list[dict]:
+    days = business_days(date(2025, 6, 2), TODAY)[-120:]
+    return [
+        {
+            "date": day.isoformat(),
+            "close": round(100 + 0.5 * i, 2),
+            "change_pct": 0.5 if i else 0.0,
+            "pe_ttm": 20.0,
+            "pb": 3.0,
+            "market_cap": 5e10,
+        }
+        for i, day in enumerate(days)
+    ]
+
+
+async def test_stock_technical_analysis_is_computed_and_disclaims(
+    request_factory, ctx_factory, model_factory, monkeypatch
+):
+    _patch_stocks(monkeypatch, _MAOTAI, rows=_long_stock_rows())
+    result, _, _ = await _agent(
+        request_factory, ctx_factory, model_factory,
+        f7_extract(metrics=["technical"], stocks=["贵州茅台"]),
+    )
+    out = result.structured_output
+    assert out["status"] == "success"
+    [row] = out["data"]["technicals"]
+    assert row["trend"] == "bull" and row["samples"] == 120
+    assert "技术面" in out["explanation"] and "均线" in out["explanation"] and "MACD" in out["explanation"]
+    assert "以上仅为技术面分析，不构成投资建议" in out["explanation"]
+    assert any("技术指标" in item["title"] for item in out["data"]["tables"])

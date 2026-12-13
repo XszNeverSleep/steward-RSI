@@ -12,6 +12,7 @@ from pydantic import ValidationError
 
 from personal_agent.agents.financial.market.calculator import (
     LINE_CHART_MAX,
+    Bar,
     bar_chart,
     daily_chart,
     daily_rows,
@@ -49,6 +50,7 @@ from personal_agent.agents.financial.market.models import (
     ExtractionResult,
     Instrument,
     Intent,
+    Kind,
     MarketData,
     MarketOutput,
     MarketState,
@@ -57,6 +59,7 @@ from personal_agent.agents.financial.market.models import (
     ProductStatus,
     SafetyLevel,
     SeriesInfo,
+    TechnicalRow,
     Unsupported,
 )
 from personal_agent.agents.financial.market.state import TurnPlan, plan_turn
@@ -66,6 +69,11 @@ from personal_agent.agents.financial.market.stocks import (
     Stock,
     resolve_stock,
     stock_history,
+)
+from personal_agent.agents.financial.market.technicals import (
+    MIN_SAMPLES,
+    technical_row,
+    technical_table,
 )
 from personal_agent.agents.financial.tools.market import HISTORY_TOOL, VALUATION_TOOL
 from personal_agent.contracts.agent import AgentResult, AgentStatus, ClarificationRequest, Usage
@@ -278,6 +286,7 @@ def _compute(plan: TurnPlan, history: dict[str, Any], valuations: dict[str, Any]
     data = MarketData(metrics=plan.metrics, unsupported=list(plan.unsupported))
     metrics = set(plan.metrics)
     wants_daily = Metric.DAILY in metrics
+    wants_technical = Metric.TECHNICAL in metrics
     anchor_end = None
     if plan.history and (metrics & set(PERIOD_METRICS) or wants_daily):
         if plan.period.kind == PeriodKind.NONE:
@@ -291,6 +300,13 @@ def _compute(plan: TurnPlan, history: dict[str, Any], valuations: dict[str, Any]
             data.unsupported.append(Unsupported(name=inst.name, reason="no_data"))
             continue
         bars = parse_bars(output["rows"])
+        if wants_technical:
+            row = technical_row(inst.id, inst.name, bars, today)
+            if row is None:
+                data.unsupported.append(Unsupported(name=f"{inst.name}技术指标", reason="no_data"))
+            else:
+                data.technicals.append(row)
+                data.tables.append(technical_table(row, "点" if inst.kind == Kind.INDEX else "价"))
         if anchor_end is not None:
             selected, truncated = slice_window(bars, *anchor_end)
             if len(selected) < 2:
@@ -485,6 +501,7 @@ async def _run_stocks(
     explanations: list[str] = []
     charts: list[Chart] = []
     tables: list[dict] = []
+    technicals: list[TechnicalRow] = []
     loaded = 0
     for stock in unique:
         try:
@@ -500,6 +517,19 @@ async def _run_stocks(
         stock_charts, stock_tables = _stock_visuals(stock, window, series)
         charts.extend(stock_charts)
         tables.extend(stock_tables)
+        if Metric.TECHNICAL in extraction.metrics:
+            unit = "港元" if stock.market == HK else "元"
+            bars = [
+                Bar(date.fromisoformat(r["date"]), float(r["close"]), None, None)
+                for r in rows if r["date"] <= today.isoformat() and float(r["close"]) > 0
+            ]
+            row = technical_row(stock.code, stock.label, bars, today)
+            if row is None:
+                notes.append(f"{stock.label}：历史数据不足 {MIN_SAMPLES} 个交易日，暂不计算技术指标。")
+            else:
+                technicals.append(row)
+                explanations.append(_stock_technical_text(row, unit))
+                tables.append(technical_table(row, unit))
         _emit(
             ctx, "market_stock_loaded",
             {"code": stock.code, "name": stock.name, "rows": len(window), "source": series["source"]}, "retrieve",
@@ -518,7 +548,7 @@ async def _run_stocks(
     explanations.append(STOCK_RISK_NOTE)
     return _stock_result(
         ctx, status, safety, "\n\n".join(explanations), usages,
-        notes=notes, charts=charts, tables=tables,
+        notes=notes, charts=charts, tables=tables, technicals=technicals,
     )
 
 
@@ -565,14 +595,14 @@ def _stock_result(
     ctx: ExecutionContext, status: ProductStatus, safety: SafetyLevel, explanation: str, usages: list[Usage],
     *, clarification: ClarificationPayload | None = None, missing_fields: list[str] | None = None,
     notes: list[str] | None = None, charts: list[Chart] | None = None,
-    tables: list[dict] | None = None,
+    tables: list[dict] | None = None, technicals: list[TechnicalRow] | None = None,
 ) -> AgentResult:
     output = MarketOutput(
         status=status,
         safety_level=safety,
         data=MarketData(
             missing_fields=missing_fields or [], notes=notes or [],
-            charts=charts or [], tables=tables or [],
+            charts=charts or [], tables=tables or [], technicals=technicals or [],
         ),
         explanation=explanation,
         sub_function="F7",
@@ -637,6 +667,32 @@ def _stock_explanation(
     if include_risk_note:
         lines.append(STOCK_RISK_NOTE)
     return "\n".join(lines)
+
+
+def _stock_technical_text(row: TechnicalRow, unit: str) -> str:
+    """Technical facts for one stock; every number comes from ``technicals.technical_row``."""
+    def fixed(value: float | None) -> str:
+        return "—" if value is None else f"{value:.2f}"
+
+    def signed(value: float | None) -> str:
+        return "—" if value is None else f"{value:+.2f}%"
+
+    cross = {"golden": "，近 5 个交易日出现金叉", "death": "，近 5 个交易日出现死叉"}.get(row.macd_cross or "", "")
+    return "\n".join([
+        f"【技术面（截至 {row.date}，最近 {row.samples} 个交易日）】",
+        (
+            f"- 均线：{row.trend.cn}；MA5 {fixed(row.ma5)}、MA10 {fixed(row.ma10)}、"
+            f"MA20 {fixed(row.ma20)}、MA60 {fixed(row.ma60)} {unit}。"
+        ),
+        f"- 乖离率：MA5 {signed(row.bias5)}、MA10 {signed(row.bias10)}、MA20 {signed(row.bias20)}。",
+        f"- MACD：DIF {fixed(row.macd_dif)}、DEA {fixed(row.macd_dea)}、柱 {fixed(row.macd_hist)}{cross}。",
+        (
+            f"- RSI：RSI6 {fixed(row.rsi6)}、RSI12 {fixed(row.rsi12)}、RSI24 {fixed(row.rsi24)}；"
+            "高于 70 偏热，低于 30 偏冷。"
+        ),
+        f"- 近 60 个交易日收盘支撑 {fixed(row.support)} {unit}、压力 {fixed(row.resistance)} {unit}。",
+        "以上仅为技术面分析，不构成投资建议。",
+    ])
 
 
 async def _run_f7(ctx: ExecutionContext, usages: list[Usage], evidence: list[str]) -> AgentResult:
@@ -733,7 +789,9 @@ async def _run_f7(ctx: ExecutionContext, usages: list[Usage], evidence: list[str
         data = _compute(plan, history, valuations, today)
         data.sources = sources
         status = plan.status
-        computed = data.returns or data.drawdowns or data.latest or data.valuations or data.daily
+        computed = (
+            data.returns or data.drawdowns or data.latest or data.valuations or data.daily or data.technicals
+        )
         if status == ProductStatus.SUCCESS and requested and not computed:
             status = ProductStatus.FAIL
         cached = [s.as_of for s in sources if s.source == "cache"]
@@ -750,6 +808,7 @@ async def _run_f7(ctx: ExecutionContext, usages: list[Usage], evidence: list[str
                 "drawdowns": len(data.drawdowns),
                 "latest": len(data.latest),
                 "valuations": len(data.valuations),
+                "technicals": len(data.technicals),
                 "unsupported": len(data.unsupported),
                 "charts": [c.type for c in data.charts],
             },

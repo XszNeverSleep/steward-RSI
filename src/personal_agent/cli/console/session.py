@@ -206,6 +206,11 @@ class ConsoleRuntime:
                 raise RuntimeError(f"删除失败：{type(exc).__name__}") from exc
         return removed
 
+    def any_busy(self) -> bool:
+        """Whether any conversation is mid-turn; restarting then would cut an answer in half."""
+        with self._lock:
+            return any(session.busy for session in self.sessions.values())
+
     async def run_turn(self, turn: Turn, emit) -> dict[str, Any]:
         session = self.session(turn.session_id)
         if turn.ui_action is None and not turn.text.strip() and not turn.ask_id and not turn.images:

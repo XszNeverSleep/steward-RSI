@@ -269,6 +269,26 @@ def test_gate_experimental_and_release():
     assert not worse["experimental_ok"]
 
 
+def test_replay_baseline_uses_the_human_verdict_when_present():
+    base = [
+        {"case_id": "a", "verdict": "pass", "human_verdict": "fail", "ability": "H2", "dimensions": {}},
+        {"case_id": "b", "verdict": "pass", "human_verdict": "pass", "ability": "H2", "dimensions": {}},
+        {"case_id": "c", "verdict": "fail", "ability": "H2", "dimensions": {}},
+        {"case_id": "d", "verdict": "pass", "human_verdict": "fail", "ability": "H2", "dimensions": {}},
+    ]
+    cand = [
+        {"case_id": "a", "verdict": "pass", "ability": "H2", "dimensions": {}},
+        {"case_id": "b", "verdict": "fail", "ability": "H2", "dimensions": {}},
+        {"case_id": "c", "verdict": "pass", "ability": "H2", "dimensions": {}},
+        {"case_id": "d", "verdict": "fail", "ability": "H2", "dimensions": {}},
+    ]
+    result = candidate_gate.targeted_result(base, cand)
+    # A machine-pass the human failed is a real baseline failure: fixing it counts, not fixing it stays failing.
+    assert result["fixed"] == ["a", "c"]
+    assert result["regressed"] == ["b"]
+    assert result["still_failing"] == ["d"]
+
+
 @pytest.fixture
 def repo(tmp_path, monkeypatch):
     root = tmp_path / "repo"

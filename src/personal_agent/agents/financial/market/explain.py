@@ -198,6 +198,51 @@ def _threshold_numbers() -> list[FactNumber]:
     return [_n("low_threshold", "偏低阈值", LOW_THRESHOLD, "%"), _n("high_threshold", "偏高阈值", HIGH_THRESHOLD, "%")]
 
 
+def _technical_block(data: MarketData) -> FactBlock:
+    lines = ["技术指标由系统用日频收盘价计算，只描述当前状态，不预测涨跌，也不构成买卖建议。"]
+    numbers: list[FactNumber] = []
+    for t in data.technicals:
+        unit = _level_unit(t.id)
+        cross = {"golden": "，近 5 个交易日出现金叉", "death": "，近 5 个交易日出现死叉"}.get(t.macd_cross or "", "")
+        lines.append(
+            f"{t.name}（截至 {t.date}，最近 {t.samples} 个交易日）：收盘 {t.close:.2f}，{t.trend.cn}；"
+            f"MA5 {_fixed(t.ma5, unit)}、MA10 {_fixed(t.ma10, unit)}、MA20 {_fixed(t.ma20, unit)}、"
+            f"MA60 {_fixed(t.ma60, unit)}；乖离率 MA5 {_signed_opt(t.bias5)}、MA10 {_signed_opt(t.bias10)}、"
+            f"MA20 {_signed_opt(t.bias20)}；MACD DIF {_fixed(t.macd_dif)}、DEA {_fixed(t.macd_dea)}、"
+            f"柱 {_fixed(t.macd_hist)}{cross}；RSI6 {_fixed(t.rsi6)}、RSI12 {_fixed(t.rsi12)}、"
+            f"RSI24 {_fixed(t.rsi24)}；近 60 个交易日收盘支撑 {_fixed(t.support, unit)}、"
+            f"压力 {_fixed(t.resistance, unit)}。"
+        )
+        numbers.append(_n(f"tclose_{t.id}", f"{t.name}收盘", t.close, unit, must=True))
+        for key, label, value, u in (
+            ("ma5", "MA5", t.ma5, unit), ("ma10", "MA10", t.ma10, unit),
+            ("ma20", "MA20", t.ma20, unit), ("ma60", "MA60", t.ma60, unit),
+            ("rsi6", "RSI6", t.rsi6, ""), ("rsi12", "RSI12", t.rsi12, ""), ("rsi24", "RSI24", t.rsi24, ""),
+            ("support", "支撑", t.support, unit), ("resistance", "压力", t.resistance, unit),
+        ):
+            if value is not None:
+                numbers.append(_n(f"{key}_{t.id}", f"{t.name}{label}", value, u))
+        for key, label, value in (
+            ("bias5", "MA5乖离率", t.bias5), ("bias10", "MA10乖离率", t.bias10), ("bias20", "MA20乖离率", t.bias20),
+        ):
+            if value is not None:
+                numbers.append(_n(f"{key}_{t.id}", f"{t.name}{label}", value, "%"))
+    lines.append(
+        "口径：均线是收盘价的简单移动平均；乖离率 =（收盘 − 均线）÷ 均线；"
+        "MACD 参数 12/26/9，DIF 在 DEA 上方通常称为多头、下方称为空头；"
+        "RSI 高于 70 偏热、低于 30 偏冷；支撑/压力取近 60 个交易日的最低/最高收盘。"
+    )
+    return FactBlock(key="technical", title="技术面", lines=lines, numbers=numbers)
+
+
+def _fixed(value: float | None, unit: str = "") -> str:
+    return "—" if value is None else f"{value:.2f}{unit}"
+
+
+def _signed_opt(value: float | None) -> str:
+    return "—" if value is None else f"{value:+.2f}%"
+
+
 def _unsupported_block(data: MarketData, estimate: bool) -> tuple[FactBlock, list[str]]:
     lines: list[str] = []
     required: list[str] = []
@@ -218,8 +263,8 @@ def _source_block(data: MarketData, prior_cache: date | None) -> tuple[FactBlock
     lines: list[str] = []
     required = [SOURCE_NAME, as_of.isoformat()]
     positions = [v for v in data.valuations if v.metric == ValuationMetric.PRICE]
-    if data.returns or data.drawdowns or data.latest or positions:
-        ids = [r.id for r in (*data.returns, *data.drawdowns, *data.latest, *positions)]
+    if data.returns or data.drawdowns or data.latest or positions or data.technicals:
+        ids = [r.id for r in (*data.returns, *data.drawdowns, *data.latest, *positions, *data.technicals)]
         local = "，各指数按本币计价" if any(catalog()[i].kind == Kind.INDEX for i in ids) else ""
         lines.append(f"数据来源：{SOURCE_NAME} 日频历史收盘数据{local}；数据截止 {as_of}。")
         if local:
@@ -350,6 +395,8 @@ def build_facts(plan: TurnPlan, data: MarketData, status: ProductStatus, prior_c
         block, phrases = _valuation_block(data)
         blocks.append(block)
         required += phrases
+    if data.technicals:
+        blocks.append(_technical_block(data))
     elif "threshold_rule" in flags:
         blocks.append(
             FactBlock(
@@ -389,7 +436,7 @@ def build_facts(plan: TurnPlan, data: MarketData, status: ProductStatus, prior_c
         block, phrases = _source_block(data, prior_cache)
         blocks.append(block)
         required += phrases
-    if data.returns or data.drawdowns or data.latest or data.valuations:
+    if data.returns or data.drawdowns or data.latest or data.valuations or data.technicals:
         blocks.append(FactBlock(key="closing", title="结尾", lines=[CLOSING]))
         required.append(NOT_FUTURE)
     return ExplanationFacts(

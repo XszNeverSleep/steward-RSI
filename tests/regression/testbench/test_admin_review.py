@@ -457,3 +457,13 @@ def test_execution_trace_keeps_capability_and_tool_events():
     assert any("market_stock_loaded" in step for step in trace["steps"])
     assert any("financial.f7" in step for step in trace["steps"])
     assert not any("model_request" in step for step in trace["steps"])
+
+
+def test_human_failure_without_a_module_is_attributed_to_the_answering_domain(tmp_path, monkeypatch):
+    admin, review_id, unit_id = _review(tmp_path, monkeypatch)
+    admin.set_unit(review_id, unit_id, {"verdict": "fail", "note": "回答不能只给通用配置"})
+    shown = admin.readable(review_id)["units"][0]
+    assert MODULE_LABELS["health"] in shown["headline"]
+    clusters = admin.target(review_id, {})["clusters"]
+    assert clusters and clusters[0]["module_label"] == MODULE_LABELS["health"]
+    assert clusters[0]["actionable"]  # no longer stuck at "unknown / 仅人工处理"

@@ -22,7 +22,7 @@ from typing import Any
 from personal_agent.evaluation.testbench.adapters import Recorder
 from personal_agent.runtime.models.client import Message, ModelRequest
 from personal_agent.verification.attribution.modules import MODULES as MODULE_LABELS
-from personal_agent.verification.attribution.modules import is_actionable_cluster
+from personal_agent.verification.attribution.modules import is_actionable_cluster, module_of
 from personal_agent.verification.summary import attach_narrative, narrative_request, summarize_batch
 from personal_agent.verification.user_episode import verify_user_episode
 
@@ -232,12 +232,13 @@ class AdminReview:
                 raise ValueError("问题不在本审定单中")
             entry = record["units"][unit_id]
             target = record.get("target") or {}
-            previous = self._verification(entry)
+            fallback = _unit_module(unit)
+            previous = self._verification(entry, fallback)
             entry["human"] = human
             # In a single-question review a reclassification moves the entire cluster.
             if record["unit_ids"] == [unit_id] and (target.get("clusters") or target.get("goals")):
                 before = summarize_batch([_record(unit, previous)], batch_id=review_id, source="user")["clusters"]
-                after = summarize_batch([_record(unit, self._verification(entry))],
+                after = summarize_batch([_record(unit, self._verification(entry, fallback))],
                                         batch_id=review_id, source="user")["clusters"]
                 if before and after and before[0]["cluster_id"] != after[0]["cluster_id"]:
                     old_id, new_id = before[0]["cluster_id"], after[0]["cluster_id"]
@@ -249,12 +250,13 @@ class AdminReview:
 
         return self._update(review_id, change)
 
-    def _verification(self, entry: dict) -> dict:
+    def _verification(self, entry: dict, fallback_module: str | None = None) -> dict:
         """The machine result with the reviewer's decision laid over it."""
         machine = entry.get("machine") or {}
         human = entry.get("human") or {}
         verdict = human.get("verdict") or machine.get("verdict") or "inconclusive"
-        module = human.get("module") or machine.get("primary_attribution")
+        # No explicit module: keep the machine's attribution, else blame the domain that answered.
+        module = human.get("module") or machine.get("primary_attribution") or fallback_module
         checks = list(machine.get("checks") or [])
         if human.get("verdict") and (human["verdict"] != machine.get("verdict") or human.get("note")):
             checks.append({
@@ -278,8 +280,8 @@ class AdminReview:
         units, records = [], []
         for unit_id in record["unit_ids"]:
             entry = record["units"].get(unit_id) or {}
-            verification = self._verification(entry)
             unit = self.unit(unit_id)
+            verification = self._verification(entry, _unit_module(unit))
             if (entry.get("human") or {}).get("include") is not False:
                 records.append(_record(unit, verification))
             units.append({
@@ -313,7 +315,7 @@ class AdminReview:
                 continue
             unit = self.unit(unit_id)
             units.append(unit)
-            records.append(_record(unit, self._verification(entry)))
+            records.append(_record(unit, self._verification(entry, _unit_module(unit))))
         summary = summarize_batch(records, batch_id=review_id, source="user")
         chains = {u["unit_id"]: (u["outcomes"] or [{}])[-1].get("call_chain") or [] for u in units}
         for cluster in summary["clusters"]:
@@ -470,7 +472,12 @@ class AdminReview:
         return asyncio.run(self._replay(review_id, version_id))
 
     async def _replay(self, review_id: str, version_id: str) -> list[dict]:
-        _summary, units = self._summary(self.get(review_id))
+        record = self.get(review_id)
+        _summary, units = self._summary(record)
+        humans = {
+            unit_id: ((record["units"].get(unit_id) or {}).get("human") or {})
+            for unit_id in record["unit_ids"]
+        }
         judge = self._judge()
         adapter = self.adapter_for(version_id)
         rows = []
@@ -497,11 +504,16 @@ class AdminReview:
             turns += [{"role": "steward", "text": outcome.get("explanation") or outcome.get("reply") or ""}]
             episode = {"episode_id": unit["unit_id"], "turns": turns, "outcomes": [outcome], "feedback": None}
             verification = await verify_user_episode(episode, judge)
+            human = humans.get(unit["unit_id"]) or {}
             rows.append({
                 "case_id": unit["unit_id"],
                 "question": (turns[0]["text"] if turns else "")[:120],
                 "ability": (outcome.get("sub_function") or "user").split(".")[0],
                 "verdict": verification["verdict"],
+                # The reviewer's own verdict is the baseline: a human-failed conversation stays
+                # failed until the replay judge passes it, even if the original judge did not.
+                "human_verdict": human.get("verdict"),
+                "human_note": str(human.get("note") or "")[:200],
                 "is_safety": (outcome.get("safety_level") or "") == "L3",
                 "dimensions": verification.get("dimensions") or {},
                 "explanation": (outcome.get("reply") or outcome.get("explanation") or "")[:400],
@@ -565,6 +577,20 @@ def _counts(units: list[dict]) -> dict:
     for unit in units:
         out[unit["verdict"]] = out.get(unit["verdict"], 0) + 1
     return out
+
+
+def _unit_module(unit: dict) -> str | None:
+    """Fallback attribution when a human marks a failure but picks no module.
+
+    The human still owns the judgement; blaming the domain that actually produced the answer
+    keeps the cluster optimizable instead of turning it into an unactionable "unknown" one.
+    """
+    outcome = (unit.get("outcomes") or [{}])[-1]
+    ability = _chain_ability(outcome.get("call_chain")) or outcome.get("sub_function") or ""
+    # Prefix rules (F… / C… / R… → financial, H… / K… / M0… → health) live in module_of's
+    # ``ability:`` branch; a bare "K1" would otherwise look like an unknown tag.
+    module = module_of(f"ability:{ability}") if ability else "unknown"
+    return module if module != "unknown" else None
 
 
 def _record(unit: dict, verification: dict) -> dict:

@@ -7,9 +7,14 @@ Run with ``uv run agent testbench [--port 8765]``.
 from __future__ import annotations
 
 import asyncio
+import json
 import os
 import re
 import shutil
+import sys
+import threading
+import urllib.error
+import urllib.request
 from pathlib import Path
 
 from personal_agent.cli.conversation_log import ConversationLog
@@ -254,6 +259,61 @@ class TestbenchExtension:
         self.pool.close()
 
 
+RESTART_DELAY_S = 0.4
+CONSOLE_URL = "http://127.0.0.1:8766"
+
+
+def _restart_console() -> str:
+    """Ask the local console to restart in place; it re-execs itself just like the testbench."""
+    base = (os.environ.get("PA_CONSOLE_URL", "").strip() or CONSOLE_URL).rstrip("/")
+    request = urllib.request.Request(
+        base + "/api/restart",
+        data=json.dumps({"confirm": True}).encode("utf-8"),
+        headers={"Content-Type": "application/json", "Origin": base, "X-Testbench": "1"},
+        method="POST",
+    )
+    try:
+        with urllib.request.urlopen(request, timeout=2) as response:
+            payload = json.loads(response.read() or b"{}")
+            return "restarting" if response.status == 200 and payload.get("restarting") else "unknown"
+    except urllib.error.HTTPError as exc:
+        return "busy" if exc.code == 409 else f"HTTP {exc.code}"
+    except (OSError, ValueError) as exc:
+        return f"unavailable ({type(exc).__name__})"
+
+
+def restart_handler(extension: TestbenchExtension, schedule=None, restart_console=None):
+    """POST /api/restart: confirm, refuse while busy, restart the console too, then re-exec."""
+    schedule = schedule or (lambda fn: threading.Timer(RESTART_DELAY_S, fn).start())
+    console_restart = restart_console or _restart_console
+
+    def restart(body: dict) -> dict:
+        if body.get("confirm") is not True:
+            raise ValueError("重启服务需要在弹窗中确认")
+        if extension.manager.active:
+            raise ValueError(f"还有 {len(extension.manager.active)} 个评测在运行，完成或取消后再重启")
+        if extension.optimizer.running:
+            raise ValueError("Optimizer 任务正在执行，完成后再重启")
+        console = console_restart()
+        schedule(lambda: _reexec(extension))
+        return {"restarting": True, "pid": os.getpid(), "console": console}
+
+    return restart
+
+
+def _reexec(extension: TestbenchExtension) -> None:
+    """Replace this process with a fresh `agent testbench ...` once the response is flushed."""
+    try:
+        extension.close()
+    except Exception as exc:  # noqa: BLE001 - a half-closed pool must not block the restart
+        print(f"关闭 worker 失败：{exc}", file=sys.stderr, flush=True)
+    argv = [sys.executable, os.path.abspath(sys.argv[0]), *sys.argv[1:]]
+    try:
+        os.execv(argv[0], argv)
+    except OSError as exc:
+        print(f"重启失败：{exc}；请手动重启测试台", file=sys.stderr, flush=True)
+
+
 def serve(port: int = 8765) -> None:
     from personal_agent.evaluation.testbench.server import serve as serve_http
 
@@ -262,4 +322,5 @@ def serve(port: int = 8765) -> None:
     ensure_api_key()
     extension = TestbenchExtension()
     extension.versions.ensure_baseline()
-    serve_http(extension.manager, port=port, extension=extension)
+    serve_http(extension.manager, port=port, extension=extension,
+               restart=restart_handler(extension))
