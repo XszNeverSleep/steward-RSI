@@ -36,7 +36,7 @@ uv run python -m personal_agent.cli.account_console --help   # 账号控制台 /
 uv run python -m personal_agent.agents.financial.devtools.server --port 8767 --open  # 旧金融测试台（8765 已给 RSI 测试台）
 ```
 
-- CI 目前只跑 `uv run lint-imports`；`pytest` / `ruff` 需要本地跑。确定性测试 1403 条，跑完约 60s；live 测试 24 条。
+- CI 目前只跑 `uv run lint-imports`；`pytest` / `ruff` 需要本地跑。确定性测试 1412 条，跑完约 60s；live 测试 24 条。
 - `live` 测试从 `.env` 的 `TOKENLINK_API_KEY` 读取凭证；`.env` 已被 gitignore。
 - tokenlink 与模型绑定在 `configs/models.yaml`：`sub_agent` → `hy4-flash`；`steward` / `judge` / `verifier` → `hy4`。Optimizer 不走 tokenlink，而是调用本机已登录的 `tclaude`，模型固定为 tclaude 网关的 `claude-hy4[1m]`（`configs/models.yaml` 里的 `optimizer` 角色已不再使用）。各 provider 的 key 由 `cli/wiring._load_provider_keys` 从 `.env` 补进进程，不会静默降级到别的 key。
 - 控制台和测试台都只绑 `127.0.0.1`；局域网入口（`cli/lan*.py`、`cli/console/account_server.py`）是另外启动的 HTTPS 服务，只放行私网段，凭证用 `STEWARD_LAN_PASSWORD` 和账号密码；注册不再需要邀请码，管理员/审核员由命令授予。
@@ -182,7 +182,7 @@ artifacts/traces/<trace_id>.calls.jsonl  每次模型调用的完整 prompt 与�
 
 ## 当前开发状态（2026-12-08，基线版本）
 
-**当前开发分支是 `steward/dev`**（从 `steward/tclaude-optimizer` 继续；该分支已合入 `main` 的 `82b844c`，`jollyFin` 于 12-08 把 `steward/fenhe` 与本分支合并进 `main`）。它包含 `steward/fenhe` 的全部内容，再加上 tclaude(HY4) Optimizer、RSI 自动迭代、样本预置状态、`cases_v5`、模型判断的请求审核、个股行情、控制台图片上传和化验单逐项解读。全量确定性测试 1403 条通过，ruff 与 import-linter 干净。
+**当前开发分支是 `steward/dev`**（从 `steward/tclaude-optimizer` 继续；该分支已合入 `main` 的 `82b844c`，`jollyFin` 于 12-08 把 `steward/fenhe` 与本分支合并进 `main`）。它包含 `steward/fenhe` 的全部内容，再加上 tclaude(HY4) Optimizer、RSI 自动迭代、样本预置状态、`cases_v5`、模型判断的请求审核、个股行情、控制台图片上传和化验单逐项解读。全量确定性测试 1412 条通过，ruff 与 import-linter 干净。
 
 分支关系：`main` 已合并 `fin/sub-agent`、`health/sub-agent`、`steward/fenhe` 与 `steward/tclaude-optimizer`；**本分支已快进到 `steward/fenhe` 的 `4b7c05b`（含 `main` 的 `82b844c`），之后的修补提交继续在分支上，没有开 MR。** 金融后续开发仍走 `fin/sub-agent`，健康走 `health/sub-agent`。新 session 先读这张表 + `git status`，再决定从哪个能力继续。
 
@@ -345,6 +345,8 @@ artifacts/traces/<trace_id>.calls.jsonl  每次模型调用的完整 prompt 与�
 - 追问：金融直接用它的 `clarification.questions`；健康四种情况（补字段 / 确认 / L3 / 规划器追问）分别映射成 `resume_token`、`confirmation_id+approved`、直达、新任务。确认只认界面点击或明确肯定。
 - 记忆：金融事实与健康档案同存 `artifacts/health/health.sqlite3`（AES-GCM，按 owner + kind 分区；`kind=memory` / `kind=profile`）。健康删除只删自己的 kind，不会带走金融记忆。`HEALTH_DATA_DIR` / `HEALTH_ENCRYPTION_KEY` 同时配置才启用；缺一个直接报错，密钥错误不降级。旧 `artifacts/memory/<owner>.json` 首次启动迁移进加密库后删除。
 - 上升规则（代码）：路由模型从原话抽 `mentioned_facts`；答题卡里成功提交的财务字段按 `task_id` 累积，F2 整体 success 后一次性入库（`source=user_answer`）；F2 结论只进 `domain_state.financial.last_diagnosis`，永远不进 `facts` / `constraints.profile`。**完成的风险问卷**（F5 `data.assessment`，只认完成后的测评，不存半途答案）存进 `domain_state.financial.risk_assessment`（等级、分数、测评日期、8 题答案、有效期），之后每次给金融 Agent 的 handoff 自动填回 `constraints["risk_assessment"]`；有效期 1 年由 F5 判断，过期重新测评后用新结果覆盖。记忆面板里与健康档案平级展示，可单独清除。健康答题卡只把稳定身体字段（身高/体重/年龄/性别/活动量/目标）写进 `domain_state.health`（同一加密库，可在记忆面板清除）；症状、用药、报告值不自动入记忆。健康答案同时写一条本会话用户历史，健康追问的 `[上文]` 能看到；单位 `67KG`/`175cm` 在续跑前归一化成数字；补答先由 Python 按能力协议做类型校验，合法的结构化答案直接续跑、不调模型，不符合协议的自由文本（如 `limitations` 填 `no`）则交给 `prompts/answers.md` 的模型解析成结构化字段，Python 只保留待补字段白名单内的键，不做字符串规则判断。`declined` 里的一律不再提。
+- 长期事件记忆：路由模型还输出 `memories`（domain / kind / text / fields / quote / confidence），覆盖健康、金融、生活事件、偏好、目标和关注点。Steward 校验 `quote` 是否逐字出现在用户原话里，过滤密码/验证码/证件/银行卡等敏感字段，写入 `MemoryDoc.events`（加密，最多 200 条，面板可逐条删除）；`text` 和展示标签一律用简体中文，只有系统已有的结构化键（如 height_cm、monthly_income）保留英文，必要时在 UI 翻成中文。
+- 健康档案自动写入：用户在对话里陈述身高、体重、年龄、性别、活动量、目标、过敏、疾病、用药、运动限制或化验指标时，健康规划器调用 `manage_profile(operation=auto)` 直接写**新字段**；如果要覆盖已有不同值或删除，仍返回确认草稿。图片/化验单识别出的指标仍走 K1 核对草稿，避免 OCR 误读直接入档。面向用户的档案文案和字段名用中文（如“身高 168cm”），不暴露内部英文键名。
 - `route.md` 必须保留 `{{memory}}` / `{{catalog}}` / `{{pending}}` / `{{history}}` 占位符（`_render` 单次正则替换）；"什么该上升"的细则写在该 prompt 的记忆一节，改规则先改 prompt 再补 fake-model 测试。
 - 汇总：子 Agent 的 explanation 原样分段；多域才调一次协调结论，句中数字不在子结果里就整段丢弃；L2 缺风险提示时追加一行而不是重写。
 - 测试台 `cli/console` 只组装、不写业务：`POST /api/chat|answer|memory` + SSE 事件流；健康令牌在内存，服务必须单进程长跑。

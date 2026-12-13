@@ -7,7 +7,7 @@ from typing import Any
 from personal_agent.agents.registry import AgentRegistry
 from personal_agent.agents.steward.agent import StewardAgent
 from personal_agent.agents.steward.memory import JsonMemoryStore
-from personal_agent.agents.steward.models import MemoryFact
+from personal_agent.agents.steward.models import MemoryDoc, MemoryEvent, MemoryFact
 from personal_agent.contracts.agent import (
     AgentRequest,
     AgentResult,
@@ -667,6 +667,49 @@ async def test_memory_autofill_answers_once_without_asking(tmp_path):
     assert len(financial.requests) == 2
     assert financial.requests[1].clarification_answers == {"monthly_income": 20000.0, "question_answers": {"f1": 20000.0}}
     assert [card["key"] for card in result.structured_output["memory"]["used"]] == ["monthly_income"]
+
+
+async def test_router_memories_become_chinese_events(tmp_path):
+    model = FakeModel(
+        routes=[{
+            "intent": "chitchat", "steps": [], "answers": {}, "mentioned_facts": [],
+            "memories": [
+                {"domain": "life", "kind": "event", "text": "用户最近换了工作，并开始每天跑步",
+                 "fields": {}, "quote": "最近换工作了，开始每天跑步", "confidence": 0.9},
+                {"domain": "health", "kind": "concern", "text": "用户提到最近失眠",
+                 "fields": {"height_cm": 168}, "quote": "最近失眠", "confidence": 0.8},
+                {"domain": "life", "kind": "event", "text": "用户的朋友也换工作了",
+                 "fields": {}, "quote": "我朋友也换工作了", "confidence": 0.9},
+                {"domain": "other", "kind": "fact", "text": "用户密码是 123456",
+                 "fields": {}, "quote": "密码是 123456", "confidence": 1.0},
+            ],
+        }],
+        chats=["换工作挺好的。"],
+    )
+    _, steward = build(tmp_path, model)
+    await turn(steward, make_ctx("最近换工作了，开始每天跑步，最近失眠", model))
+
+    doc = JsonMemoryStore(tmp_path, owner="tester").load()
+    assert [event.text for event in doc.events] == [
+        "用户最近换了工作，并开始每天跑步",
+        "用户提到最近失眠",
+    ]
+    assert doc.events[1].fields == {"height_cm": 168}
+    assert "密码" not in json.dumps([event.model_dump() for event in doc.events], ensure_ascii=False)
+
+
+def test_memory_text_labels_events_in_chinese():
+    from personal_agent.agents.steward.agent import _memory_text
+
+    doc = MemoryDoc(events=[
+        MemoryEvent(
+            domain="health", kind="event", text="用户身高 168cm、体重 60kg",
+            fields={"height_cm": 168, "weight_kg": 60}, at="2026-12-14T09:00:00+08:00",
+        )
+    ])
+    text = _memory_text(doc)
+    assert "2026-12-14" in text and "健康" in text and "用户身高" in text
+    assert "身高：168" in text and "height_cm" not in text
 
 
 async def test_memory_view_and_forget(tmp_path):

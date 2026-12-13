@@ -87,7 +87,7 @@ class ProfilePatch(HealthModel):
 
 
 class ProfileRequest(HealthModel):
-    operation: Literal["preview", "read", "commit", "update", "delete"] = "preview"
+    operation: Literal["preview", "read", "commit", "update", "auto", "delete"] = "preview"
     patch: ProfilePatch = Field(default_factory=ProfilePatch)
     requested_fields: list[Literal["height_cm", "weight_kg"]] = Field(default_factory=list, max_length=2)
     confirmation_id: str | None = Field(default=None, max_length=100)

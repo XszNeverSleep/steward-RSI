@@ -1,6 +1,38 @@
 from personal_agent.agents.health.context import HealthContext, HealthError
 from personal_agent.agents.health.schemas import HealthAbilityResult, ProfilePatch, ProfileRequest
 
+PROFILE_LABELS = {
+    "sex": "性别", "age": "年龄", "height_cm": "身高", "weight_kg": "体重", "goal": "目标",
+    "activity": "活动水平", "pregnant": "孕期", "allergies": "过敏", "conditions": "疾病/情况",
+    "medications": "用药", "exercise_limits": "运动限制", "observations": "化验指标",
+}
+PROFILE_UNITS = {"height_cm": "cm", "weight_kg": "kg", "age": "岁"}
+PROFILE_VALUES = {
+    "sex": {"male": "男", "female": "女"},
+    "goal": {"fat_loss": "减脂", "muscle_gain": "增肌", "maintain": "维持"},
+    "activity": {
+        "sedentary": "久坐", "light": "轻度活动", "moderate": "中等活动",
+        "active": "活跃", "very_active": "高强度活动",
+    },
+}
+
+
+def _profile_summary(patch: dict) -> str:
+    """A short Chinese description of what is being written, never raw English keys."""
+    parts = []
+    for key, value in patch.items():
+        label = PROFILE_LABELS.get(key, key)
+        if isinstance(value, list):
+            parts.append(f"{label} {len(value)} 项")
+        elif key in PROFILE_VALUES and str(value) in PROFILE_VALUES[key]:
+            parts.append(f"{label} {PROFILE_VALUES[key][str(value)]}")
+        elif isinstance(value, bool):
+            parts.append(f"{label}{'是' if value else '否'}")
+        else:
+            unit = PROFILE_UNITS.get(key, "")
+            parts.append(f"{label} {value}{unit}")
+    return "、".join(parts) or "新的健康信息"
+
 
 async def manage_health_profile(ctx: HealthContext, request: ProfileRequest) -> HealthAbilityResult:
     try:
@@ -98,6 +130,35 @@ async def manage_health_profile(ctx: HealthContext, request: ProfileRequest) -> 
         for name in request.remove_fields:
             updated.pop(name, None)
         ProfilePatch.model_validate(updated)
+        auto_overwrites: list[str] = []
+        if request.operation == "auto":
+            for name, value in patch.items():
+                previous = current.get(name)
+                if previous is None:
+                    continue
+                if isinstance(value, list):
+                    if request.replace_lists:
+                        auto_overwrites.append(PROFILE_LABELS.get(name, name))
+                elif previous != value:
+                    auto_overwrites.append(PROFILE_LABELS.get(name, name))
+            if request.remove_fields:
+                auto_overwrites.extend(PROFILE_LABELS.get(name, name) for name in request.remove_fields)
+            if not auto_overwrites:
+                store = ctx.require_store()
+                saved = store.save_profile(ctx.owner, updated, version, ctx.generation())
+                temporary = getattr(store, "is_ephemeral", False)
+                scope = "本会话" if temporary else "健康档案"
+                return HealthAbilityResult(
+                    status="success",
+                    sub_function="H1",
+                    safety_level="L1",
+                    data={
+                        "saved": True, "auto_saved": True, "version": saved, "profile": updated,
+                        "scope": "session" if temporary else "local",
+                        "changed_fields": sorted(set(patch) | set(request.remove_fields)),
+                    },
+                    explanation=f"已根据你的描述记入{scope}：{_profile_summary(patch)}。",
+                )
         token = ctx.confirmations.create(
             ctx,
             "profile",
@@ -108,6 +169,11 @@ async def manage_health_profile(ctx: HealthContext, request: ProfileRequest) -> 
             {"tool": "health.manage_profile", "arguments": {"operation": "commit"}},
         )
         explanation = "这是未保存的草稿，请核对变化并明确同意保存；未确认不会写入档案。"
+        if request.operation == "auto" and auto_overwrites:
+            explanation = (
+                f"这会修改健康档案里已有的字段：{'、'.join(dict.fromkeys(auto_overwrites))}。"
+                "请核对后确认覆盖；未确认不会写入。"
+            )
         if request.requested_fields:
             labels = {"height_cm": ("身高", "cm"), "weight_kg": ("体重", "kg")}
             values = "、".join(f"{labels[name][0]} {patch[name]:g} {labels[name][1]}"

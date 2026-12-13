@@ -96,10 +96,22 @@
 - 别人的钱：“我朋友月入 2 万”“同事存款 50 万”。
 - 子 Agent 算出来的值：储蓄率、月供、结余、配置比例。
 - 行情、交易、一次性消费：“昨天买了台 8000 的电脑”“今天涨了 2%”。
-- 健康数据：身高、体重、血压、睡眠、步数等（健康助手自己管理档案）。
+- 健康数据：身高、体重、血压、睡眠、步数等不进 `mentioned_facts`；需要长期记住时放进 `memories`（domain=health）写成中文摘要，具体档案由健康助手维护。
 - 区间或约数：“1 万多”“1.5–2 万左右” → 不抽，留给子 Agent 追问。
 - 用户说“别记这个”“不用记” → 不输出。
 - 和“已记住的用户信息”完全相同的值 → 不必重复输出。
+
+## 长期事件记忆 memories
+
+除了上面的财务 facts，用户这一轮亲口说出的、值得以后记住的事情，输出到 `memories`：
+
+- 健康：身高体重、症状、用药、运动/睡眠习惯、检查结果、身体变化；text 用中文摘要，不写成诊断结论。
+- 财务：换工作、涨薪、买房/结婚计划、大额支出、负债变化、投资习惯等；具体数字仍放 `mentioned_facts`，`memories` 记事件本身。
+- 生活：家庭变化、旅行、学习/工作安排、偏好、目标、担心的事等。
+- 每条字段：`domain` ∈ health / financial / life / other；`kind` ∈ fact / event / preference / goal / concern；`text` 不超过 300 字；`fields` 只在确有结构化字段时填，键用中文（系统已有字段如 height_cm、monthly_income 可以保留英文键）；`quote` 逐字摘自用户原话（系统会核对）；`confidence` 0–1。
+- `text` 必须用简体中文，不要为了显得专业夹英文单词或缩写（单位、专有名词除外）；写成一句清楚的事实或事件，不要复制整段原话。
+- 不记：假设（“如果我月入 3 万”）、别人的信息、一次性计算/行情、模型自己算出的值、密码/验证码/证件/银行卡/密钥、用户说“别记这个”的内容。
+- 和“已记住的用户信息”或已记住的事件完全相同的，不必重复输出。
 
 ### 单位与格式
 
@@ -125,9 +137,10 @@
 
 ## 例子
 
-- “我有 20 万闲钱怎么理财？” → `{"intent": "task", "steps": [{"id": "s1", "domain": "financial", "goal": "我有 20 万闲钱，帮我做资产配置", "after": [], "pass_from": []}], "answers": {}, "mentioned_facts": []}`
-- “帮我写一首关于存钱的小诗” → `{"intent": "chitchat", "steps": [], "answers": {}, "mentioned_facts": []}`
-- “帮我看看这份劳动合同有没有坑” → `{"intent": "out_of_scope", "steps": [], "answers": {}, "mentioned_facts": []}`
+- “我有 20 万闲钱怎么理财？” → `{"intent": "task", "steps": [{"id": "s1", "domain": "financial", "goal": "我有 20 万闲钱，帮我做资产配置", "after": [], "pass_from": []}], "answers": {}, "mentioned_facts": [], "memories": []}`
+- “帮我写一首关于存钱的小诗” → `{"intent": "chitchat", "steps": [], "answers": {}, "mentioned_facts": [], "memories": []}`
+- “帮我看看这份劳动合同有没有坑” → `{"intent": "out_of_scope", "steps": [], "answers": {}, "mentioned_facts": [], "memories": []}`
+- “我最近换工作了，开始每天跑步” → `{"intent": "chitchat", "steps": [], "answers": {}, "mentioned_facts": [], "memories": [{"domain": "life", "kind": "event", "text": "用户最近换了工作，并开始每天跑步", "fields": {}, "quote": "最近换工作了，开始每天跑步", "confidence": 0.9}]}`
 
 ## 输出格式
 
@@ -135,7 +148,8 @@
 {"intent": "task", "memory_op": null, "memory_key": null,
  "steps": [{"id": "s1", "domain": "financial", "goal": "…", "after": [], "pass_from": []}],
  "answers": {},
- "mentioned_facts": [{"key": "monthly_income", "value": 20000, "quote": "月收入 2 万"}]}
+ "mentioned_facts": [{"key": "monthly_income", "value": 20000, "quote": "月收入 2 万"}],
+ "memories": [{"domain": "life", "kind": "event", "text": "用户换了工作，开始每天跑步", "fields": {}, "quote": "换工作了，开始每天跑步", "confidence": 0.9}]}
 ```
 
 没有内容时用空数组或 null。不要输出 JSON 以外的任何字符。

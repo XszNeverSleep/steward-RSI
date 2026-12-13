@@ -102,6 +102,17 @@ class MentionedFact(BaseModel):
     quote: str = ""  # must appear in the user's own words
 
 
+class MemoryCandidate(BaseModel):
+    """A durable event/fact the router judges worth remembering, in the user's own context."""
+
+    domain: Literal["health", "financial", "life", "other"] = "other"
+    kind: Literal["fact", "event", "preference", "goal", "concern"] = "event"
+    text: str = Field(min_length=1, max_length=300)
+    fields: dict[str, Any] = Field(default_factory=dict)
+    quote: str = Field(default="", max_length=300)
+    confidence: float = Field(default=0.0, ge=0, le=1)
+
+
 class RouteDecision(BaseModel):
     intent: Literal["task", "chitchat", "out_of_scope", "memory", "answer", "cancel"] = "task"
     memory_op: Literal["view", "forget", "set"] | None = None
@@ -109,6 +120,7 @@ class RouteDecision(BaseModel):
     steps: list[PlanStep] = Field(default_factory=list)
     answers: dict[str, Any] = Field(default_factory=dict)  # question id -> value, when intent == answer
     mentioned_facts: list[MentionedFact] = Field(default_factory=list)
+    memories: list[MemoryCandidate] = Field(default_factory=list)
 
     @model_validator(mode="after")
     def _check_plan(self) -> RouteDecision:
@@ -138,6 +150,14 @@ class MemoryFact(BaseModel):
     saved_at: str = ""
 
 
+class MemoryEvent(MemoryCandidate):
+    """A natural-language/structured event in the durable timeline, separate from facts."""
+
+    id: str = Field(default_factory=lambda: f"ev-{uuid.uuid4().hex[:10]}")
+    at: str = ""
+    source: str = "user_said"
+
+
 class MemoryDoc(BaseModel):
     version: int = 1
     owner: str = "local"
@@ -145,6 +165,7 @@ class MemoryDoc(BaseModel):
     preferences: list[dict[str, Any]] = Field(default_factory=list)
     declined: list[str] = Field(default_factory=list)
     domain_state: dict[str, Any] = Field(default_factory=dict)
+    events: list[MemoryEvent] = Field(default_factory=list)
 
 
 class SessionState(BaseModel):
