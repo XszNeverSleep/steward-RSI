@@ -439,17 +439,21 @@ async def _run_stocks(
 
     Every named stock is loaded and explained; a short name that means several stocks is put to
     the user as a choice; a name that is not an A-share/HK stock is reported as out of scope.
-    Asking whether to buy or sell keeps the index flow's L2 rule and never gives a recommendation.
+    Asking whether to buy or sell keeps the index flow's L2 rule and never gives a recommendation;
+    advice and prediction requests get the technical-analysis atom on top of the quote.
     """
     asked = [name for name in dict.fromkeys(extraction.stocks) if name]
     flags = set(extraction.flags)
     safety = SafetyLevel.L2 if {"advice", "prediction"} & flags else SafetyLevel.L0
+    # A request for investment advice wants more than a quote: run the deterministic technical
+    # indicators on the already loaded history even if the extractor only asked for "return".
+    wants_technical = Metric.TECHNICAL in extraction.metrics or safety == SafetyLevel.L2
     notes: list[str] = []
     if "execute" in flags:
         return _stock_safety_confirm(ctx)
     advice_note = ""
     if safety == SafetyLevel.L2:
-        advice_note = "不提供买卖建议或后市预测，以下只陈述历史行情和估值数据。"
+        advice_note = "不提供买卖建议或后市预测，以上只陈述历史行情、估值和已算出的技术指标。"
         notes.append(advice_note)
 
     matches: dict[str, list[Stock]] = {}
@@ -517,7 +521,7 @@ async def _run_stocks(
         stock_charts, stock_tables = _stock_visuals(stock, window, series)
         charts.extend(stock_charts)
         tables.extend(stock_tables)
-        if Metric.TECHNICAL in extraction.metrics:
+        if wants_technical:
             unit = "港元" if stock.market == HK else "元"
             bars = [
                 Bar(date.fromisoformat(r["date"]), float(r["close"]), None, None)
