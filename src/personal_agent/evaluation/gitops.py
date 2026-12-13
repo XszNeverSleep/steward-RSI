@@ -40,6 +40,31 @@ def git(
     return out.stdout
 
 
+def apply_code_diff(repo: Path, parent: str, version: str) -> list[str]:
+    """Apply the code diff between two commits to the working tree.
+
+    Checks first, so a conflict leaves every file untouched. Only the same paths the version
+    snapshot covers are touched; artifacts, docs and .env stay out of it.
+    """
+    paths = [p for p in SNAPSHOT_PATHS if (repo / p).exists()]
+    if not paths:
+        return []
+    patch = git(repo, "diff", "--binary", parent, version, "--", *paths)
+    if not patch.strip():
+        return []
+    files = sorted({
+        line.split(" b/", 1)[1]
+        for line in patch.splitlines()
+        if line.startswith("diff --git ") and " b/" in line
+    })
+    try:
+        git(repo, "apply", "--check", "-", input_text=patch)
+    except GitError as exc:
+        raise GitError(f"补丁与当前工作区冲突，未修改任何文件：{exc}") from exc
+    git(repo, "apply", "-", input_text=patch)
+    return files
+
+
 def worktree_root(repo: Path) -> Path:
     raw = os.environ.get("PA_WORKTREE_DIR", "").strip()
     root = Path(raw).expanduser() if raw else repo.resolve().parent / ".steward-rsi-worktrees"
