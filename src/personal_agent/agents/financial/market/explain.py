@@ -614,7 +614,7 @@ def build_facts(
                 )
         else:
             lines.append(f"{HISTORY_NOT_FUTURE}。")
-        blocks.append(FactBlock(key="advice", title="结合风险等级的倾向", lines=lines))
+        blocks.append(FactBlock(key="advice", title="结论与边界", lines=lines))
         required += [HISTORY_NOT_FUTURE, ASSESSMENT]
     if data.sources:
         block, phrases = _source_block(data, prior_cache)
