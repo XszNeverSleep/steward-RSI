@@ -25,6 +25,7 @@ from personal_agent.agents.financial.market.models import (
     ValuationMetric,
 )
 from personal_agent.agents.financial.market.state import MARKET_LABEL, PERIOD_LABEL, TurnPlan
+from personal_agent.agents.financial.market.technicals import technical_notes
 from personal_agent.runtime.models.client import Message
 
 PROMPTS_DIR = Path(__file__).resolve().parents[1] / "prompts"
@@ -216,21 +217,34 @@ def _technical_block(data: MarketData) -> FactBlock:
         numbers.append(_n(f"tclose_{t.id}", f"{t.name}收盘", t.close, unit, must=True))
         for key, label, value, u in (
             ("ma5", "MA5", t.ma5, unit), ("ma10", "MA10", t.ma10, unit),
-            ("ma20", "MA20", t.ma20, unit), ("ma60", "MA60", t.ma60, unit),
+            ("ma20", "MA20", t.ma20, unit), ("ma60", "MA60", t.ma60, unit), ("ma120", "MA120", t.ma120, unit),
             ("rsi6", "RSI6", t.rsi6, ""), ("rsi12", "RSI12", t.rsi12, ""), ("rsi24", "RSI24", t.rsi24, ""),
+            ("kdj_k", "KDJ K", t.kdj_k, ""), ("kdj_d", "KDJ D", t.kdj_d, ""), ("kdj_j", "KDJ J", t.kdj_j, ""),
+            ("boll_mid", "BOLL 中轨", t.boll_mid, unit), ("boll_upper", "BOLL 上轨", t.boll_upper, unit),
+            ("boll_lower", "BOLL 下轨", t.boll_lower, unit),
             ("support", "支撑", t.support, unit), ("resistance", "压力", t.resistance, unit),
         ):
             if value is not None:
                 numbers.append(_n(f"{key}_{t.id}", f"{t.name}{label}", value, u))
         for key, label, value in (
             ("bias5", "MA5乖离率", t.bias5), ("bias10", "MA10乖离率", t.bias10), ("bias20", "MA20乖离率", t.bias20),
+            ("bias60", "MA60乖离率", t.bias60), ("slope", "MA20斜率", t.ma20_slope),
+            ("pctb", "BOLL %B", t.boll_pct_b), ("bandwidth", "BOLL带宽", t.boll_bandwidth),
+            ("roc10", "ROC10", t.roc10), ("roc20", "ROC20", t.roc20),
+            ("vol20", "20日波动率", t.volatility20), ("vol60", "60日波动率", t.volatility60),
         ):
             if value is not None:
                 numbers.append(_n(f"{key}_{t.id}", f"{t.name}{label}", value, "%"))
+        if t.support is not None and t.resistance is not None:
+            numbers.append(_n(f"dists_{t.id}", f"{t.name}距支撑", (t.support / t.close - 1) * 100, "%"))
+            numbers.append(_n(f"distr_{t.id}", f"{t.name}距压力", (t.resistance / t.close - 1) * 100, "%"))
+        lines += [f"解读：{note}" for note in technical_notes(t, unit)]
     lines.append(
-        "口径：均线是收盘价的简单移动平均；乖离率 =（收盘 − 均线）÷ 均线；"
-        "MACD 参数 12/26/9，DIF 在 DEA 上方通常称为多头、下方称为空头；"
-        "RSI 高于 70 偏热、低于 30 偏冷；支撑/压力取近 60 个交易日的最低/最高收盘。"
+        "口径：均线是收盘价的简单移动平均；乖离率 =（收盘 − 均线）÷ 均线；MACD 参数 12/26/9，"
+        "DIF 在 DEA 上方通常称为多头、下方称为空头；RSI 高于 70 偏热、低于 30 偏冷；"
+        "BOLL 是 20 日 2 倍标准差区间，%B 表示收盘在带内的位置，带宽反映波动收缩或扩张；"
+        "KDJ 的 K 高于 80 偏热、低于 20 偏冷；ROC 是区间变化率；年化波动率由日收益率标准差计算；"
+        "支撑/压力取近 60 个交易日的最低/最高收盘。"
     )
     return FactBlock(key="technical", title="技术面", lines=lines, numbers=numbers)
 

@@ -63,7 +63,11 @@ from personal_agent.agents.financial.market.state import (
     PERIOD_LABEL,
     plan_turn,
 )
-from personal_agent.agents.financial.market.technicals import technical_row, technical_table
+from personal_agent.agents.financial.market.technicals import (
+    technical_notes,
+    technical_row,
+    technical_table,
+)
 from personal_agent.agents.financial.tools.market import (
     HISTORY_TOOL,
     TOOLS,
@@ -1346,6 +1350,23 @@ async def test_stock_buy_question_is_l2_and_gives_no_recommendation(
     assert "不提供买卖建议" in out["explanation"] and "不构成投资建议" in out["explanation"]
 
 
+async def test_stock_advice_gets_technical_indicators_even_without_the_metric(
+    request_factory, ctx_factory, model_factory, monkeypatch
+):
+    """A named stock + investment advice is L2, but still gets the deterministic indicators."""
+    _patch_stocks(monkeypatch, _MAOTAI, rows=_long_stock_rows())
+    result, _, _ = await _agent(
+        request_factory, ctx_factory, model_factory,
+        f7_extract(metrics=["return"], stocks=["贵州茅台"], flags=["advice"]),
+    )
+    out = result.structured_output
+    assert out["safety_level"] == "L2" and out["status"] == "success"
+    assert "技术面" in out["explanation"] and "MACD" in out["explanation"]
+    assert out["data"]["technicals"] and out["data"]["technicals"][0]["trend"] == "bull"
+    assert "不提供买卖建议" in out["explanation"]
+    assert "解读" in out["explanation"] and "超买超卖" in out["explanation"]
+
+
 async def test_stock_execute_request_is_safety_confirm(
     request_factory, ctx_factory, model_factory, monkeypatch
 ):
@@ -1510,6 +1531,18 @@ def test_technical_indicators_on_rising_and_falling_series():
     assert up.rsi6 == up.rsi12 == up.rsi24 == 100.0  # no down day in the sample
     assert up.macd_dif > up.macd_dea and up.macd_hist > 0
     assert up.support < up.close and up.resistance == up.close
+    assert up.ma120 is not None and up.ma120 < up.ma20  # long-term average lags a steady rise
+    assert up.ma20_slope is not None and up.ma20_slope > 0
+    assert up.boll_upper is not None and up.boll_lower is not None and up.boll_upper > up.boll_lower
+    assert up.boll_pct_b is not None and up.boll_pct_b > 0.5
+    assert up.kdj_k is not None and up.kdj_d is not None and up.kdj_j is not None
+    assert up.roc10 is not None and up.roc10 > 0
+    assert up.volatility20 is not None and up.volatility20 >= 0
+    notes = technical_notes(up, "点")
+    assert any("趋势" in note and "MA20" in note for note in notes)
+    assert any("超买超卖" in note and "KDJ" in note for note in notes)
+    assert any("波动" in note and "年化波动率" in note for note in notes)
+    assert any("区间" in note and "支撑" in note for note in notes)
 
     down = technical_row(
         "csi300", "沪深300", parse_bars(series(date(2025, 1, 2), TODAY, base=200, step=-0.1)), TODAY
@@ -1550,6 +1583,7 @@ async def test_agent_technical_analysis_returns_computed_indicators(
     assert row["trend"] == "bull" and row["rsi6"] == 100.0 and row["ma5"] > row["ma60"]
     table = next(item for item in out["data"]["tables"] if "技术指标" in item["title"])
     assert table["rows"][0]["item"] == "趋势"
+    assert {"BOLL", "KDJ", "ROC", "波动率"} <= {row["item"] for row in table["rows"]}
     # The no-advice sentence lives in the explanation prompt, not in Python post-processing.
     explain = [call for call in model.calls if call.response_format is None]
     assert explain and "以上仅为技术面分析，不构成投资建议" in explain[0].messages[0].content

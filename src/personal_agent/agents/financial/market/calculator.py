@@ -27,6 +27,8 @@ LOW_THRESHOLD = 30.0
 HIGH_THRESHOLD = 70.0
 VALUATION_YEARS = 10
 LINE_CHART_MAX = 5
+# The console colors line series by position; keep the legend labels in the same order.
+SERIES_COLORS = ("蓝色", "绿色", "金黄色", "橙色", "紫色")
 
 
 class Bar(NamedTuple):
@@ -241,9 +243,10 @@ def line_chart(series: dict[str, tuple[Instrument, list[Bar]]]) -> Chart:
             {
                 "id": inst.id,
                 "label": inst.name,
+                "color": SERIES_COLORS[idx % len(SERIES_COLORS)],
                 "points": [[b.day.isoformat(), round2(b.close / bars[0].close * 100)] for b in bars],
             }
-            for inst, bars in series.values()
+            for idx, (inst, bars) in enumerate(series.values())
         ],
     )
 
