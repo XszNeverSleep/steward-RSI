@@ -1173,3 +1173,32 @@ async def test_one_hundred_messages_are_summarized_once_and_the_window_resets(tm
     assert len(summaries) == 1
     route = next(r for r in model.requests if ROUTE_MARK in r.messages[0].content)
     assert "用户在做财务规划" in route.messages[0].content
+
+
+def test_risk_assessment_line_surfaces_the_saved_level():
+    from personal_agent.agents.steward.agent import _risk_assessment_line
+
+    view = {"domain_state": {"financial": {"risk_assessment": {
+        "level": "balanced", "level_cn": "平衡型",
+        "assessed_at": "2026-12-08", "expires_on": "2027-12-08",
+    }}}}
+    assert _risk_assessment_line(view) == "风险测评：平衡型（2026-12-08，有效期至 2027-12-08）"
+    assert _risk_assessment_line({"domain_state": {}}) == ""
+
+
+async def test_chitchat_sees_the_long_term_memory(tmp_path):
+    store = JsonMemoryStore(tmp_path, owner="tester")
+    store.set_domain_state("financial", {"risk_assessment": {
+        "level": "balanced", "level_cn": "平衡型",
+        "assessed_at": "2026-12-08", "expires_on": "2027-12-08",
+    }})
+    model = FakeModel(routes=[{"intent": "chitchat"}], chats=["你是平衡型。"])
+    _, steward = build(tmp_path, model)
+    result = await turn(steward, make_ctx("我的风险等级是什么", model))
+
+    chat = next(r for r in model.requests if CHAT_MARK in r.messages[0].content)
+    joined = "\n".join(m.content or "" for m in chat.messages if isinstance(m.content, str))
+    assert "已记录的长期记忆" in joined and "平衡型" in joined
+    assert result.structured_output["memory"]["risk_assessment"] == (
+        "风险测评：平衡型（2026-12-08，有效期至 2027-12-08）"
+    )

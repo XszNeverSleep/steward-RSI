@@ -221,3 +221,23 @@ def test_user_episode_rules():
              "feedback": {"rating": "unusable", "reason": ""}}
     assert retention(rated) == "keep"
     assert asyncio.run(verify_user_episode(rated, judge_all()))["verdict"] == "fail"
+
+
+def test_user_episode_human_criteria_are_acceptance_items():
+    episode = {
+        "outcomes": [{"status": "success", "reply": "已分析"}], "turns": [],
+        "criteria": ["必须给出明确倾向"],
+    }
+
+    async def judge(system, user):
+        items = json.loads(user)["items"]
+        return json.dumps({
+            "items": [{"id": item["id"], "passed": item["id"] != "h1", "reason": "未给出倾向"}
+                      for item in items],
+            "module": "steward", "cause": "", "confidence": 0.9,
+        })
+
+    report = asyncio.run(verify_user_episode(episode, judge))
+    assert report["verdict"] == "fail"
+    assert any(c["item"] == "必须给出明确倾向" and c["passed"] is False
+               for c in report["checks"])

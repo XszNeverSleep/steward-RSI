@@ -170,9 +170,13 @@ class VersionWorkerAdapter:
         )
 
     async def chat_turn(self, session_id: str, recorder: Recorder, *, text: str = "",
-                        answers: dict | None = None) -> AgentOutcome:
+                        answers: dict | None = None, memory: dict | None = None,
+                        profile: dict | None = None) -> AgentOutcome:
         return await self._run(
-            "chat_turn", {"session_id": session_id, "text": text, "answers": answers}, recorder
+            "chat_turn",
+            {"session_id": session_id, "text": text, "answers": answers,
+             "memory": memory, "profile": profile},
+            recorder,
         )
 
     async def chat_state(self, session_id: str) -> dict:

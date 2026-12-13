@@ -97,6 +97,29 @@ class ConversationLog(EncryptedJsonStore):
                 return self.read(owner, UNIT, unit_id)[0]
         return None
 
+    def memory_before(self, unit: dict) -> dict | None:
+        """Long-term memory as it stood *before* this question, from the previous logged turn.
+
+        Console memory is per owner and survives across sessions, so the baseline is the latest
+        unit of the same owner that finished before this one started. Units recorded before the
+        memory snapshot was added have no snapshot; the caller may fall back to the live store.
+        """
+        owner = str(unit.get("owner") or "")
+        started = str(unit.get("started_at") or "")
+        if not owner or not started:
+            return None
+        previous = [
+            other for other in self.units()
+            if other.get("owner") == owner and other.get("unit_id") != unit.get("unit_id")
+            and str(other.get("updated_at") or "") <= started
+        ]
+        if not previous:
+            return None
+        previous.sort(key=lambda other: str(other.get("updated_at") or ""))
+        outcome = (previous[-1].get("outcomes") or [{}])[-1]
+        memory = outcome.get("memory") or {}
+        return memory.get("view") or None
+
     def record_turn(
         self, *, owner: str, label: str, source: str, session_id: str, unit_id: str | None,
         user_text: str, answers: dict[str, Any], outcome: dict[str, Any],
@@ -207,6 +230,9 @@ def outcome_of(output: dict[str, Any], status: str, chain: list[dict], trace_id:
         "tables": table_view(output),
         "trace_id": trace_id,
         "call_chain": chain,
+        # Full memory view after the turn, so an admin replay can start from the same long-term
+        # memory instead of an empty store. The call chain keeps only a compact display copy.
+        "memory": output.get("memory"),
     }
 
 

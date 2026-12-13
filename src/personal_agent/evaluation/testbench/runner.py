@@ -510,7 +510,9 @@ class RunManager:
                 ],
                 response_format={"type": "json_object"},
                 params={"temperature": 0, "max_tokens": 4000,
-                        "reasoning_effort": "high" if thinking_enabled else "no_think"},
+                        # The judge must be stable and cheap; tying it to the Agent's thinking
+                        # toggle made the same answer flip between pass and inconclusive.
+                        "reasoning_effort": "no_think"},
             )
             for attempt in range(JUDGE_ATTEMPTS):
                 try:

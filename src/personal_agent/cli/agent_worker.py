@@ -93,6 +93,8 @@ async def serve(agent: str, options: dict, out: _Out) -> None:
                     outcome = await adapter.chat_turn(
                         session_id, recorder, text=str(payload.get("text") or ""),
                         answers=payload.get("answers") or None,
+                        memory=payload.get("memory") or None,
+                        profile=payload.get("profile") or None,
                     )
                     result = {"outcome": outcome.model_dump()}
                 elif op == "chat_state":

@@ -161,6 +161,12 @@ def emergency_reserve(inputs: AllocationInputs) -> float | None:
     return max(0.0, EMERGENCY_MONTHS * inputs.monthly_expense - existing)
 
 
+def level_allocation(level: RiskLevel) -> Allocation:
+    """The level's baseline cash/fixed/equity split, before user caps or valuation cuts."""
+    level_cap, cash_share = PRESETS[level]
+    return _from_permille(*_solve_permille(level_cap, cash_share))
+
+
 def build_allocation(level: RiskLevel, inputs: AllocationInputs) -> AllocationResult:
     level_cap, cash_share = PRESETS[level]
     preset = _from_permille(*_solve_permille(level_cap, cash_share))

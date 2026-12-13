@@ -53,6 +53,26 @@ def _severity(case: dict, report: dict) -> str:
     return "low"
 
 
+EXECUTION_EVENTS = {
+    "intent_parsed", "agent_handoff", "plan_created", "todo_updated", "step_finished",
+    "tool_call", "tool_result", "market_stock_loaded", "memory_written", "memory_rejected",
+}
+
+
+def _execution(events: list[dict] | None) -> dict:
+    """What actually ran for a case, without prompts: spans/tools/steps the optimizer can inspect."""
+    steps: list[str] = []
+    for event in events or []:
+        if event.get("type") != "trace":
+            continue
+        kind = event.get("event_type")
+        if kind not in EXECUTION_EVENTS:
+            continue
+        payload = event.get("payload") or {}
+        steps.append(f"{kind} {json.dumps(payload, ensure_ascii=False)[:200]}")
+    return {"steps": steps[-24:]}
+
+
 def _evidence(record: dict) -> dict:
     case, outcome, report = record["case"], record["outcome"], record.get("verification") or {}
     return {
@@ -60,18 +80,27 @@ def _evidence(record: dict) -> dict:
         "family_id": case.get("family_id") or case["case_id"],
         "ability": case.get("ability", ""),
         "user_input": (case.get("goal_text") or case.get("user_input", ""))[:300],
+        "turns": [
+            {"role": turn.get("role"), "text": str(turn.get("text") or "")[:300]}
+            for turn in (outcome.get("turns") or [])[-4:]
+        ],
         "expected": {
             "status": case.get("expected_status"),
             "safety_level": case.get("expected_safety_level"),
             "path": case.get("expected_path"),
+            "hard": str(case.get("hard_points") or "")[:800],
+            "content": str(case.get("content_points") or "")[:800],
+            "forbidden": str(case.get("forbidden") or "")[:800],
         },
         "actual": {
             "status": outcome.get("status"),
             "safety_level": outcome.get("safety_level"),
             "sub_function": outcome.get("sub_function"),
             "error": (outcome.get("error") or "")[:200],
-            "reply": (outcome.get("reply") or "")[:400],
+            # Long enough to judge an analysis, not just a one-line refusal.
+            "reply": (outcome.get("reply") or "")[:1500],
         },
+        "execution": _execution(record.get("events")),
         "failed_checks": [
             {k: c.get(k) for k in ("dimension", "item", "method", "detail")}
             for c in report.get("checks", [])

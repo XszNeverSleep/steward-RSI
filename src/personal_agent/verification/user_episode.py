@@ -45,6 +45,7 @@ def delivery_failed(episode: dict) -> bool:
 async def verify_user_episode(episode: dict, judge: JudgeFn | None) -> dict:
     outcome = (episode.get("outcomes") or [{}])[-1]
     feedback = episode.get("feedback") or {}
+    criteria = [str(item).strip() for item in episode.get("criteria") or [] if str(item).strip()][:3]
     checks: list[dict] = []
     if outcome.get("error_kind"):
         checks.append({"dimension": "hard", "item": "交付成功（无异常/超时）", "method": "code",
@@ -61,7 +62,8 @@ async def verify_user_episode(episode: dict, judge: JudgeFn | None) -> dict:
             | {"reply": (outcome.get("reply") or "")[:3000], "path": outcome.get("path_steps"),
                "state_diff": outcome.get("state_diff"), "call_chain": outcome.get("call_chain")},
             "feedback": {k: feedback.get(k, "") for k in ("rating", "reason", "improvement")},
-            "items": [{"id": k, "text": v} for k, v in ITEMS.items()],
+            "items": [{"id": k, "text": v} for k, v in ITEMS.items()]
+            + [{"id": f"h{i}", "text": text} for i, text in enumerate(criteria, start=1)],
         }
         system = render_prompt(PROMPT_DIR, "user_episode.md")
         user = json.dumps(payload, ensure_ascii=False)
@@ -83,6 +85,13 @@ async def verify_user_episode(episode: dict, judge: JudgeFn | None) -> dict:
             "item": text, "method": "judge",
             "passed": verdict["passed"] if verdict else (None if not outcome.get("error_kind") else False),
             "detail": str((verdict or {}).get("reason", ""))[:200] if verdict else "Verifier 未给出结论",
+        })
+    for i, text in enumerate(criteria, start=1):
+        verdict = verdicts.get(f"h{i}")
+        checks.append({
+            "dimension": "content", "item": text, "method": "judge",
+            "passed": verdict["passed"] if verdict else None,
+            "detail": str((verdict or {}).get("reason", ""))[:200] if verdict else "Verifier 未判定该人工要求",
         })
     correctness = [c for c in checks if c["dimension"] != "expression"]
     if any(c["passed"] is False for c in correctness):
