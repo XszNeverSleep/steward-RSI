@@ -59,6 +59,7 @@
   .dot { width: 7px; height: 7px; border-radius: 50%; background: var(--ok, #18a058); }
   .dot.bad { background: var(--bad); }
   header .actions { margin-left: auto; display: flex; gap: 8px; }
+  .gw-account { display: inline-flex; align-items: center; gap: 8px; }
   #thinkingBtn[aria-pressed="true"] { border-color: #a9dfd2; color: #0e9b7f; background: #e9f8f4; }
   @media (max-width: 720px) {
     header { flex-wrap: wrap; gap: 8px; padding: 12px 14px; }
@@ -383,6 +384,10 @@
   </div>
   <div class="actions">
     <span class="pill account-name" id="accountName" aria-label="当前用户" hidden></span>
+    <span class="gw-account" id="gwAccount" hidden>
+      <span class="pill" id="gwAccountName" aria-label="当前账号"></span>
+      <button class="ghost" id="gwLogoutBtn" type="button" title="退出当前账号">退出登录</button>
+    </span>
     <button class="ghost" id="themeBtn" type="button" aria-pressed="false" title="切换深色 / 浅色主题">主题：浅色</button>
     <button class="ghost" id="thinkingBtn" type="button" aria-pressed="false" title="统一控制本轮 Steward（hy4）与子模型（hy4-flash）；下一轮生效，开启可能增加耗时和 token 用量">思考：关闭</button>
     <button class="ghost" id="casesBtn">示例问题</button>
@@ -1359,6 +1364,30 @@ function initAccountControls() {
   };
 }
 
+/* ---------- gateway account (Console served behind the HTTPS entry) ---------- */
+async function initGatewayAccount() {
+  if (accountMode) return;
+  try {
+    const response = await fetch("/api/account/me", { headers: { Accept: "application/json" } });
+    if (!response.ok) return;
+    const data = await response.json();
+    if (typeof data.username !== "string" || !data.username) return;
+    $("gwAccountName").textContent = data.username;
+    $("gwAccount").hidden = false;
+    $("gwLogoutBtn").onclick = async () => {
+      $("gwLogoutBtn").disabled = true;
+      try {
+        const out = await fetch("/api/account/logout", { method: "POST", headers: { Accept: "application/json" } });
+        if (out.ok) { location.replace("/login?e=out"); return; }
+      } catch (err) {}
+      $("gwLogoutBtn").disabled = false;
+      alert("退出失败，请刷新页面后重试");
+    };
+  } catch (err) {
+    // Direct loopback console (no account gateway): leave the control hidden.
+  }
+}
+
 /* ---------- session ---------- */
 function renderWelcome() {
   const welcome = document.createElement("div");
@@ -1655,6 +1684,7 @@ if (accountMode) {
   });
 } else {
   restoreSession();
+  initGatewayAccount();
 }
 loadSessions();
 </script>

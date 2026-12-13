@@ -229,6 +229,33 @@ def require_login(h, path: str) -> None:
     _send(h, 401, body, "application/json; charset=utf-8", page=False)
 
 
+def send_json(h, status: int, payload: dict, extra=()) -> None:
+    body = json.dumps(payload, ensure_ascii=False).encode()
+    _send(h, status, body, "application/json; charset=utf-8", extra, page=False)
+
+
+def account_me(h) -> None:
+    """The logged-in account, for the Console header's name + logout control."""
+    account, _ = session_of(h)
+    if account is None:
+        send_json(h, 401, {"error": "请先登录", "login": "/login"})
+        return
+    send_json(h, 200, {"username": account.username, "admin": account.admin})
+
+
+def account_logout(h) -> None:
+    """Log out from the Console itself (JSON, same-origin); clears the gateway cookie."""
+    _, token = session_of(h)
+    if token is None:
+        send_json(h, 401, {"error": "请先登录", "login": "/login"})
+        return
+    if not _same_origin(h, required=True):
+        send_json(h, 403, {"error": "请求来源校验失败，请刷新页面后重试"})
+        return
+    accounts().revoke(token)
+    send_json(h, 200, {"ok": True}, [("Set-Cookie", _clear_cookie(h))])
+
+
 def forbidden(h, account: Account, token: str) -> None:
     inner = f"""
 <div class="card">

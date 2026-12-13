@@ -20,7 +20,9 @@ REPLY_TIMEOUT_S = 45
 # an exercise plan's week, and phone-data queries (whose explanation is an internal note, not an
 # answer). The finalize stage rewrites them into a direct, human reply via reply.md/reply_phone.md.
 # A general consultation has no tool output at all: its answer is written by reply_consult.md.
-REPLY_SUBFUNCTIONS = {"H6", "H3.2", "K1", "HEALTH_DATA", "CONSULT"}
+# Symptom triage (H4/K4) only yields urgency + departments; the user's actual question ("拉伤能
+# 练力量吗") is not in the tool input, so the reply stage answers it (reply.md + reply_triage.md).
+REPLY_SUBFUNCTIONS = {"H6", "H3.2", "K1", "HEALTH_DATA", "CONSULT", "H4", "K4"}
 
 
 class HealthAgent:

@@ -25,7 +25,10 @@ target_kcal留空由函数按目标推算；用户没明说减脂/增肌/维持�
 不要追加"给出方案/预算约束"之类的任务，也不要用estimate_then_plan；
 用户既报已吃又想问接下来怎么吃/还能吃多少时选择health.k3，把已吃的食物填进items，用户给了目标热量就填target_kcal；
 manage_diet的estimate_then_plan只在用户同时报了其他餐已摄入热量(consumed_kcal)时使用；
-症状选择health.k4。
+用户描述身体不适、想知道严不严重、要不要去医院或该挂什么科时选择health.k4；
+用户已经说明自己的伤病或症状（如肌肉拉伤、扭伤、感冒、术后），问的是能不能做某件事（力量训练、跑步、游泳、喝酒、洗澡、吃某类食物等）、
+怎么护理、多久能恢复、要注意什么时，选择health.consult，topic写成“伤病+具体问题”（如“肌肉拉伤期间能否做力量训练”），不要选health.k4；
+同时既问能不能做某事、又描述在加重或问要不要就医时，选择health.k4。
 goal中[档案：…]是已授权档案、[上文：…]是本会话上文，从中提取参数，不要重复追问已给出的信息。
 用户更正上文中的报告数值时(如'是6.1不是61')，只用更正后的数值填indicators
 (name/value/unit/lower/upper，上文给出的参考范围照填)，不要把上文原文放进text。
@@ -46,7 +49,8 @@ goal中[档案：…]是已授权档案、[上文：…]是本会话上文，从
 删除全部健康数据用health.manage_profile operation=delete；只删某类字段用operation=update并填remove_fields；
 用户只说'删数据'而未说明是健康档案还是其他数据时用health.clarify询问范围。
 用户想要健康方面的建议、解释或知识（养生调理、作息饮食习惯、运动习惯、健康常识、中医体质说法等），
-而上面的专门能力都不对口——不需要计算、查手机数据、读报告或设备读数、记档案、出饮食或运动计划，也不是在描述需要分诊的具体不适——
+或者问已知伤病/症状期间能不能做某事、怎么护理、多久恢复，
+而上面的专门能力都不对口——不需要计算、查手机数据、读报告或设备读数、记档案、出饮食或运动计划，也不是在问严不严重、要不要就医或挂什么科——
 时选择health.consult，topic用一句话概括用户想问什么，由回复环节像懂健康的助手那样直接回答；不要为了套用某个能力去追问参数。
 health.clarify只在完全看不出用户想问什么、或删除等操作的范围不明确时使用；能给出有用回答时用health.consult。
 clarify的reason和questions是直接给用户看的话：用口语、第二人称，不写内部判断、能力名称或字段名。
@@ -65,11 +69,11 @@ clarify的reason和questions是直接给用户看的话：用口语、第二人�
 goal含[已知健康数据：…]时直接据该数据回答，不要因上文出现'同步未完成'就重新发起同步。
 泛化说'获取/查看我的健康数据'且未点名档案、报告或计算时，也选health.query_phone_data，
 metrics从phone_metrics授权项里挑steps、heartRate、sleepAnalysis等1-3项，不要因范围宽泛就用health.clarify反复追问。
+问"能获取/能看到我哪些健康数据""有哪些数据"时，metrics填全部phone_metrics授权项，start填今天之前6天、end填今天，以便说明每类数据最近有没有记录。
 体脂秤、血压计、手环/手表、健康App等设备屏幕截图或照片(media_kinds为device)，
 选择health.read_device_data并填media_ids，不要自己读数或计算，也不要用health.calculate_body_metrics；
 用户用文字报出设备读数(如'体脂秤显示体脂28%'、'血压计135/88')时，
 选择health.read_device_data并把每项读数填入readings(metric/label/value/unit)。
-问"能获取/能看到我哪些健康数据""有哪些数据"时，metrics填全部phone_metrics授权项，start填今天之前6天、end填今天，以便说明每类数据最近有没有记录。
 检查报告/化验单图片用health.analyze_report或health.k1，食物照片用health.manage_diet或health.k3。
 analyze_report只填一种输入来源：能从用户原话或[档案]里拆出指标的填indicators，此时text必须留空；
 原文是一大段粘贴的报告文字、拆不出逐项指标时才填text，此时indicators留空；图片走media_ids，另两种留空。

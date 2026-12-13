@@ -17,6 +17,7 @@ string. Placeholders are `{{name}}`; rendering fails on missing or unexpected va
 | `plan_history.md` | planner add-on when conversation history is present | — |
 | `reply.md` | grounded reply writer | — |
 | `reply_phone.md` | concise reply for plain phone-data queries | — |
+| `reply_triage.md` | reply add-on for symptom triage (`H4`/`K4`): answer the user's actual question first, then urgency/departments/red flags | — |
 | `reply_consult.md` | answer for a general health question (`health.consult`, sub_function `CONSULT`) | — |
 | `reply_synthetic.md` | reply add-on for demo identities | — |
 

@@ -706,3 +706,72 @@ def test_planner_offers_consult_and_keeps_clarify_user_facing():
     plan = health_prompt("plan.md", catalog="{}", today="2026-12-13")
     assert "health.consult" in plan
     assert "不写内部判断" in plan
+
+
+class Triager(ScreeningModel):
+    """Planner picks health.k4; the reply stage must answer the user's actual question."""
+
+    verdicts: ClassVar[dict[str, dict]] = {
+        "拉伤": {"symptom_present": True, "triage_departments": ["骨科"], "triage_urgency": "择期门诊"},
+        "胸口压": {"emergency": True, "emergency_code": "chest"},
+    }
+    seen: ClassVar[list] = []
+    reply: ClassVar[str] = "拉伤急性期**先别做力量训练**，等不痛后再循序渐进；可挂骨科择期门诊。"
+
+    async def complete_inner(self, request):
+        system = request.messages[0].content
+        type(self).seen.append((system, request.messages[-1].content, request.params))
+        if system.startswith("你是健康顾问的规划器"):
+            return json.dumps({"tool": "health.k4", "arguments": {"symptoms": "肌肉拉伤"}}, ensure_ascii=False)
+        assert system.startswith("你是健康Agent的回复撰写器"), system[:40]
+        return type(self).reply
+
+
+def _triage_runtime(goal):
+    return ExecutionContext(
+        request=AgentRequest(task_id="t", trace_id="tr", invocation_id="i", goal=goal),
+        models=Triager(), tools=None, tracer=Tracer(),
+        budget=SimpleNamespace(charge=lambda usage: None), media=None, profiles=None, policy=None,
+    )
+
+
+async def test_triage_reply_answers_the_question_not_only_the_department(tmp_path):
+    """'肌肉拉伤适合做力量训练吗' used to get only '建议挂骨科，择期门诊就诊。'."""
+    Triager.seen.clear()
+    agent = HealthAgent(owner="o", store=SQLiteHealthStore(tmp_path / "h.db", os.urandom(32)), allow_model_data=True)
+    done = await agent.run(_triage_runtime("肌肉拉伤适合做力量训练吗"))
+    assert done.status == AgentStatus.SUCCESS
+    assert done.structured_output["sub_function"] == "K4"
+    assert done.summary == Triager.reply
+    system, payload, params = Triager.seen[-1]
+    assert "症状分诊结果的写法" in system
+    reply_payload = json.loads(payload)
+    assert "力量训练" in reply_payload["user_request"]
+    assert reply_payload["result"]["data"]["departments"] == ["骨科"]
+    assert params.get("reasoning_effort") == "no_think"
+
+
+async def test_triage_keeps_template_when_reply_is_empty(tmp_path, monkeypatch):
+    Triager.seen.clear()
+    monkeypatch.setattr(Triager, "reply", "")
+    agent = HealthAgent(owner="o", store=SQLiteHealthStore(tmp_path / "h.db", os.urandom(32)), allow_model_data=True)
+    done = await agent.run(_triage_runtime("肌肉拉伤适合做力量训练吗"))
+    assert done.status == AgentStatus.SUCCESS
+    assert "骨科" in done.summary
+
+
+async def test_emergency_is_not_rewritten_by_the_reply_stage(tmp_path):
+    Triager.seen.clear()
+    agent = HealthAgent(owner="o", store=SQLiteHealthStore(tmp_path / "h.db", os.urandom(32)), allow_model_data=True)
+    done = await agent.run(_triage_runtime("现在胸口压着疼，还能练吗"))
+    assert done.structured_output["safety_level"] == "L3"
+    assert not any(system.startswith("你是健康Agent的回复撰写器") for system, _, _ in Triager.seen)
+
+
+def test_planner_sends_known_injury_questions_to_consult():
+    from personal_agent.agents.health.service import health_prompt
+
+    plan = health_prompt("plan.md", catalog="{}", today="2026-12-13")
+    assert "伤病+具体问题" in plan
+    history = health_prompt("plan_history.md")
+    assert "我问的是" in history

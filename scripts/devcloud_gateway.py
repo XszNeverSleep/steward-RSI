@@ -231,6 +231,17 @@ class Gateway(BaseHTTPRequestHandler):
             if prefix == "testbench" and not auth.may_use_testbench(account):
                 auth.forbidden(self, account, token)
                 return
+        # Console's own account menu: answer the name / logout locally so the backend
+        # (which has no gateway session token) never sees them.
+        route_path = upstream_path.split("?", 1)[0]
+        if prefix == "console" and route_path in ("/api/account/me", "/api/account/logout"):
+            if route_path == "/api/account/me" and self.command in ("GET", "HEAD"):
+                auth.account_me(self)
+            elif route_path == "/api/account/logout" and self.command == "POST":
+                auth.account_logout(self)
+            else:
+                auth.send_json(self, 405, {"error": "method not allowed"})
+            return
         try:
             length = int(self.headers.get("Content-Length", "0") or 0)
         except ValueError:

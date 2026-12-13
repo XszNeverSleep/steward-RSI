@@ -121,6 +121,7 @@ COMBINATIONS = {
 CONSULT_TOOL = "health.consult"
 CONSULT_SUBFUNCTION = "CONSULT"
 CONSULT_FALLBACK = "这次没能生成建议，请稍后再问一次。"
+TRIAGE_SUBFUNCTIONS = frozenset({"H4", "K4"})
 CONTROL = {
     "health.clarify": ClarifyRequest,
     CONSULT_TOOL: ConsultRequest,
@@ -1213,11 +1214,13 @@ class HealthService:
                                 ) else "reply.md"
                             )
                             + (health_prompt("reply_exercise.md") if result.sub_function == "H6" else "")
+                            + (health_prompt("reply_triage.md") if result.sub_function in TRIAGE_SUBFUNCTIONS else "")
                             + (health_prompt("reply_synthetic.md") if ctx.synthetic_data else "")),
                             Message(role="user", content=payload[:40000]),
                         ],
                         params={"temperature": 0.2, "max_tokens": 6000 if allowed else 12000}
-                        | ({"reasoning_effort": "no_think"} if result.sub_function == "H6" else {}),
+                        | ({"reasoning_effort": "no_think"}
+                           if result.sub_function == "H6" or result.sub_function in TRIAGE_SUBFUNCTIONS else {}),
                     )
                 )
                 reply = (response.content or "").strip()
