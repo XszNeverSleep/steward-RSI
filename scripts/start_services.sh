@@ -14,6 +14,12 @@
 #   PA_BIND               介绍页监听地址，默认 0.0.0.0（内网可直接打开 :8080）
 #   PA_AUTH_REGISTER      1（默认）登录页开放自助注册；0 只能由管理员在 /admin/ 开通
 #   PA_TESTBENCH_ROLE     admin（默认）Testbench 仅管理员；any 所有登录账号
+#   PA_HEALTH_LEGACY_ACCOUNT  沿用本机原有健康档案/手机数据（HEALTH_USER_ID）的网关账号，默认 finhe
+#   PA_PHONE_LEGACY_DIR   上面那个账号的手机数据目录，默认 .local/phone-health
+#   PA_PHONE_ACCOUNTS_DIR 其他账号的手机数据根目录，默认 .local/phone-accounts/<账号ID>
+#
+# 手机健康数据不再走 USB：登录后打开 /devices/ 生成上传令牌，用快捷指令（或 App）经
+# /health/api/v1/... 上传；接收端 127.0.0.1:8767 只经网关鉴权后访问。
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -25,13 +31,22 @@ PY="$ROOT/.venv/bin/python"
 BIND="${PA_BIND:-0.0.0.0}"
 
 # 端口 -> 名称；网关最后起，后端全部就绪后再对外。
-PORTS=(8080 8766 8765 80 443)
+PORTS=(8080 8766 8765 8767 80 443)
 
 name_of() {
   case "$1" in
-    8080) echo "site" ;; 8766) echo "console" ;; 8765) echo "testbench" ;; 80|443) echo "gateway" ;;
+    8080) echo "site" ;; 8766) echo "console" ;; 8765) echo "testbench" ;; 8767) echo "phone" ;;
+    80|443) echo "gateway" ;;
   esac
 }
+
+# .env 里的 HealthSync 路径是 Mac 上的；云开发机上改用仓库内路径，且只收手机主动上传。
+export HEALTHSYNC_MCP_SCRIPT="$ROOT/integrations/health/ai-health-sync-ios/mcp-server/healthsync_server.py"
+export HEALTHSYNC_DATA_DIR="${PA_PHONE_LEGACY_DIR:-$ROOT/.local/phone-health}"
+export HEALTHSYNC_DELIVERY_MODE=upload
+export HEALTHSYNC_ALLOW_PHONE_SYNC=no
+export PA_HEALTH_LEGACY_ACCOUNT="${PA_HEALTH_LEGACY_ACCOUNT-finhe}"
+export PA_PHONE_ACCOUNTS_DIR="${PA_PHONE_ACCOUNTS_DIR:-$ROOT/.local/phone-accounts}"
 
 pids_on() {
   ss -ltnpH "sport = :$1" 2>/dev/null | grep -o 'pid=[0-9]*' | cut -d= -f2 | sort -u || true
@@ -80,6 +95,7 @@ status() {
   wait_http "http://127.0.0.1:8080/" site 1 || ok=1
   wait_http "http://127.0.0.1:8766/" console 1 || ok=1
   wait_http "http://127.0.0.1:8765/" testbench 1 || ok=1
+  wait_http "http://127.0.0.1:8767/api/v1/status" "phone (未带身份应 401)" 1 401 || ok=1
   wait_http "https://127.0.0.1/" "gateway /" 1 || ok=1
   wait_http "https://127.0.0.1/login" "gateway /login" 1 || ok=1
   wait_http "https://127.0.0.1/console/" "gateway /console/ (未登录跳登录)" 1 303 || ok=1
@@ -100,16 +116,21 @@ ensure_env() {
 start_all() {
   ensure_env
   stop_all
-  echo "start site / console / testbench"
+  echo "start site / console / testbench / phone"
   nohup "$PY" site/serve.py 8080 "$BIND" >> "$LOGS/site-serve.log" 2>&1 &
-  # HEALTHSYNC_MCP_SCRIPT 置空：容器里没有本机 HealthSync，避免记忆存储因脚本路径报错。
-  nohup env HEALTHSYNC_MCP_SCRIPT= "$PY" -m personal_agent.cli.console.server \
+  # Console 按登录账号各用各的会话、记忆与手机数据（见 PA_HEALTH_LEGACY_ACCOUNT）。
+  nohup "$PY" -m personal_agent.cli.console.server \
     --host 127.0.0.1 --port 8766 >> "$LOGS/console-8766.log" 2>&1 &
-  nohup "$ROOT/.venv/bin/agent" testbench --port 8765 >> "$LOGS/testbench-8765.log" 2>&1 &
+  # Testbench 不读手机数据。
+  nohup env HEALTHSYNC_MCP_SCRIPT= "$ROOT/.venv/bin/agent" testbench --port 8765 \
+    >> "$LOGS/testbench-8765.log" 2>&1 &
+  nohup "$PY" -m personal_agent.cli.phone_upload --host 127.0.0.1 --port 8767 \
+    >> "$LOGS/phone-upload-8767.log" 2>&1 &
 
   wait_http "http://127.0.0.1:8080/" site
   wait_http "http://127.0.0.1:8766/" console 60
   wait_http "http://127.0.0.1:8765/" testbench 60
+  wait_http "http://127.0.0.1:8767/api/v1/status" "phone (未带身份应 401)" 30 401
 
   echo "start gateway (80/443)"
   nohup "$PY" scripts/devcloud_gateway.py >> "$LOGS/devcloud-gateway.log" 2>&1 &
@@ -136,6 +157,7 @@ start_all() {
     echo "提示：$domain 还没有 DNS 记录（需平台加 A 记录指向 $ip），上线前请用 $entry。" >&2
   fi
   echo "本机直连：http://$ip:8080/ 介绍页     https://$ip/ 网关（Host 校验需带域名）"
+  echo "手机健康数据：登录后打开 https://${entry:-$domain}/devices/ 生成令牌，按页面步骤配置快捷指令"
 }
 
 case "${1:-start}" in

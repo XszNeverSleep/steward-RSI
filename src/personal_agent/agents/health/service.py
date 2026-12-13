@@ -952,6 +952,8 @@ class HealthService:
             system += health_prompt("plan_no_phone.md")
         if delivery == "push":
             system += health_prompt("plan_push.md")
+        elif delivery == "upload":
+            system += health_prompt("plan_upload.md")
         if getattr(ctx.health_data, "cache_only", False):
             system += health_prompt("plan_cache_only.md")
         if ctx.allow_phone_values_to_model:

@@ -1271,6 +1271,21 @@
         "at": "2026-12-08T13:55:55+00:00",
         "reason": ""
       }
+    },
+    "c-4b3ffa63": {
+      "candidate_id": "c-4b3ffa63",
+      "parent": "v5",
+      "parent_commit": "896d53001e4a5071a0a8c199a5250415bee27555",
+      "state": "failed",
+      "created_at": "2026-12-13T09:07:55+00:00",
+      "task": {
+        "task_id": "t-5761b122",
+        "source_run": "",
+        "clusters": [
+          "financial-content-financial-cdb44119"
+        ]
+      },
+      "reason": "GitError: git worktree 失败：fatal: not a valid branch point: '896d53001e4a5071a0a8c199a5250415bee27555'"
     }
   },
   "pointers": {
@@ -1420,6 +1435,13 @@
       "to_version": "v5",
       "candidate_id": "c-d5992447",
       "reason": ""
+    },
+    {
+      "at": "2026-12-13T09:07:55+00:00",
+      "action": "candidate_created",
+      "operator": "testbench-local",
+      "candidate_id": "c-4b3ffa63",
+      "parent": "v5"
     }
   ],
   "seq": 0

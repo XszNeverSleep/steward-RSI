@@ -219,7 +219,7 @@ def console_handler(runtime_factory=isolated_runtime):
             finally:
                 uploads.release()
 
-        def _start(self, turn):
+        def _start(self, turn, runtime=None):
             nonlocal total_turns
             if len(turn.text) > 4000 or len(json.dumps(turn.answers, ensure_ascii=False)) > 4000:
                 return self._send_json(HTTPStatus.BAD_REQUEST, {"error": "每条消息或补充最多 4000 字"})

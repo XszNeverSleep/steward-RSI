@@ -43,7 +43,20 @@ CREATE TABLE IF NOT EXISTS sessions (
     expires_at REAL NOT NULL
 );
 CREATE INDEX IF NOT EXISTS sessions_by_expiry ON sessions (expires_at);
+CREATE TABLE IF NOT EXISTS devices (
+    id TEXT PRIMARY KEY NOT NULL,
+    account_id TEXT NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
+    name TEXT NOT NULL,
+    token_hash BLOB NOT NULL UNIQUE,
+    created_at REAL NOT NULL,
+    last_seen REAL,
+    expires_at REAL NOT NULL
+);
+CREATE INDEX IF NOT EXISTS devices_by_account ON devices (account_id);
 """
+_DEVICE_SECONDS = 180 * 24 * 60 * 60
+_MAX_DEVICES = 10
+_DEVICE_NAME = re.compile(r"[^\x00-\x1f\x7f]{1,40}")
 
 
 @dataclass(frozen=True, slots=True)
@@ -52,6 +65,17 @@ class Account:
     username: str
     reviewer: bool
     admin: bool = False
+
+
+@dataclass(frozen=True, slots=True)
+class Device:
+    """A phone allowed to upload health samples into one account (upload only, no reads)."""
+
+    id: str
+    name: str
+    created_at: float
+    last_seen: float | None
+    expires_at: float
 
 
 def _valid_username(username: str) -> bool:
@@ -257,4 +281,69 @@ class Accounts:
             return False
         with self._connect() as db:
             cursor = db.execute("DELETE FROM accounts WHERE username = ?", (username,))
+            return cursor.rowcount > 0
+
+    # -- phone upload devices ---------------------------------------------------
+
+    @staticmethod
+    def _device_digest(token: str) -> bytes | None:
+        digest = _token_hash(token)
+        return None if digest is None else hashlib.sha256(b"device\0" + digest).digest()
+
+    def issue_device(self, account: Account, name: str) -> tuple[Device, str]:
+        """Create an upload credential; the token is returned once and only its hash is kept."""
+        name = (name or "").strip() or "我的手机"
+        if _DEVICE_NAME.fullmatch(name) is None:
+            raise ValueError("设备名称需为 1–40 个可见字符")
+        token, _ = _new_token()
+        device = Device(str(uuid4()), name, time.time(), None, time.time() + _DEVICE_SECONDS)
+        with self._connect() as db:
+            count = db.execute(
+                "SELECT COUNT(*) FROM devices WHERE account_id = ? AND expires_at > ?",
+                (account.id, time.time()),
+            ).fetchone()[0]
+            if count >= _MAX_DEVICES:
+                raise ValueError(f"每个账号最多 {_MAX_DEVICES} 台设备，请先撤销不用的")
+            db.execute("DELETE FROM devices WHERE account_id = ? AND expires_at <= ?", (account.id, time.time()))
+            db.execute(
+                "INSERT INTO devices (id, account_id, name, token_hash, created_at, last_seen, expires_at) "
+                "VALUES (?, ?, ?, ?, ?, NULL, ?)",
+                (device.id, account.id, device.name, self._device_digest(token),
+                 device.created_at, device.expires_at),
+            )
+        return device, token
+
+    def device(self, token: str) -> tuple[Account, Device] | None:
+        """Resolve an upload token to its account and device, recording when it was last used."""
+        digest = self._device_digest(token)
+        if digest is None:
+            return None
+        now = time.time()
+        with self._connect() as db:
+            row = db.execute(
+                "SELECT a.id AS aid, a.username, a.reviewer, a.admin, d.id, d.name, d.created_at, "
+                "d.last_seen, d.expires_at FROM devices d JOIN accounts a ON a.id = d.account_id "
+                "WHERE d.token_hash = ? AND d.expires_at > ?",
+                (digest, now),
+            ).fetchone()
+            if row is None:
+                return None
+            db.execute("UPDATE devices SET last_seen = ? WHERE id = ?", (now, row["id"]))
+        account = Account(row["aid"], row["username"], bool(row["reviewer"]), bool(row["admin"]))
+        return account, Device(row["id"], row["name"], row["created_at"], now, row["expires_at"])
+
+    def list_devices(self, account_id: str) -> list[Device]:
+        with self._connect() as db:
+            rows = db.execute(
+                "SELECT id, name, created_at, last_seen, expires_at FROM devices "
+                "WHERE account_id = ? AND expires_at > ? ORDER BY created_at DESC",
+                (account_id, time.time()),
+            ).fetchall()
+        return [Device(r["id"], r["name"], r["created_at"], r["last_seen"], r["expires_at"]) for r in rows]
+
+    def revoke_device(self, account_id: str, device_id: str) -> bool:
+        with self._connect() as db:
+            cursor = db.execute(
+                "DELETE FROM devices WHERE id = ? AND account_id = ?", (device_id, account_id)
+            )
             return cursor.rowcount > 0

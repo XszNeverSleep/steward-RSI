@@ -9,6 +9,7 @@ string. Placeholders are `{{name}}`; rendering fails on missing or unexpected va
 |---|---|---|
 | `plan.md` | free-text planner system prompt | `catalog` (tool JSON schemas), `today` (本机日期 YYYY-MM-DD) |
 | `plan_push.md` | planner add-on when phone delivery is push | — |
+| `plan_upload.md` | planner add-on when the phone uploads to the server (shortcut/App, not real-time) | — |
 | `plan_cache_only.md` | planner add-on for the testbench read-only cache chat | — |
 | `plan_no_phone.md` | planner add-on when no phone cache provider is wired | — |
 | `plan_phone_values.md` | planner add-on when phone values are authorized | `metrics` |

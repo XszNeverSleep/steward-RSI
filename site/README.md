@@ -27,7 +27,7 @@ python3 serve.py 8080 127.0.0.1   # 只在本机预览
 
 当前统一入口：**https://steward-rsi.devcloud.woa.com/**（Console 在 `/console/`，Testbench 在 `/testbench/`）。平台分配给本环境的 `https://finhe-any1.devcloud.woa.com/` 仍可作为备用。
 
-- 想让同事直接用新域名，需在平台 DNS 加一条 `steward-rsi.devcloud.woa.com CNAME finhe-any1.devcloud.woa.com`（或 A 记录指向 `21.130.164.160`）；容器里无法自行创建 DNS 记录。本机已在 `/etc/hosts` 加入 `steward-RSI` 短名，可直接用 `https://steward-RSI/`。
+- `steward-rsi.devcloud.woa.com` 已有正式 DNS 记录（A 记录指向本机 `21.130.164.160`），内网 / iOA 下可直接访问。本机 `/etc/hosts` 另有 `steward-RSI` 短名，仅本机可用。
 - `scripts/devcloud_gateway.py` 在 80/443 提供唯一对外入口，按路径转发到回环上的三个源站；公司内网或远程接入的客户端均可访问，不暴露 IP 和端口。
 - 443 使用本机自签证书（SAN 覆盖新旧域名与短名）；若由 devcloud/IOA 网关终止 TLS，会直接回源到 80 端口，无证书告警。也可用 `http://` 访问。
 - 介绍页绑 `0.0.0.0:8080`（内网可直接访问，见下方 `PA_BIND`）；控制台 `8766`、测试台引擎 `8765` 只绑 `127.0.0.1`，经网关对外。
@@ -112,13 +112,13 @@ var ENTRY = {
 ## 启动 / 重启
 
 ```bash
-scripts/start_services.sh          # 停掉旧进程并全部重启（介绍页 8080 · Console 8766 · Testbench 8765 · 网关 80/443）
+scripts/start_services.sh          # 停掉旧进程并全部重启（介绍页 8080 · Console 8766 · Testbench 8765 · 手机接收 8767 · 网关 80/443）
 scripts/start_services.sh status   # 只看端口与健康检查
 scripts/start_services.sh stop     # 全部停止
 ```
 
 换 DevCloud 环境（改名、新建实例、迁移机器）后直接跑一次即可，网关会按当前环境的
-IP 与域名自动重签自签证书。可选环境变量：
+IP 与域名，用本机根证书（`artifacts/devcloud/ca.pem`，装到手机/电脑并信任后不再报不安全）自动重签网关证书。可选环境变量：
 
 - `PA_PUBLIC_DOMAIN`：对外主域名，默认 `steward-rsi.devcloud.woa.com`
 - `PA_EXTRA_DOMAINS`：证书里额外域名，逗号分隔，默认保留旧环境名 `finhe-any1.devcloud.woa.com`
@@ -127,9 +127,11 @@ IP 与域名自动重签自签证书。可选环境变量：
 - `PA_SITE_ALLOW`：允许访问介绍页的来源网段，空格分隔，默认见上文
 - `PA_AUTH_REGISTER`：`1`（默认）登录页开放自助注册；`0` 只能由管理员开通
 - `PA_TESTBENCH_ROLE`：`admin`（默认）Testbench 仅管理员；`any` 所有登录账号
+- `PA_HEALTH_LEGACY_ACCOUNT`：沿用本机原有健康数据的账号，默认 `finhe`
+- `PA_PHONE_LEGACY_DIR` / `PA_PHONE_ACCOUNTS_DIR`：手机数据目录，默认 `.local/phone-health` / `.local/phone-accounts`
 
 脚本最后会打印当前**能解析**的域名——优先 `PA_PUBLIC_DOMAIN`，失败则退到 `PA_EXTRA_DOMAINS`
-里第一个有 DNS 的名字。本环境只有 `finhe-any1.devcloud.woa.com` 有解析，所以对外地址以它为准。
+里第一个有 DNS 的名字。当前 `steward-rsi.devcloud.woa.com` 已可解析，对外地址以它为准。
 
 ## 登录与账号管理
 
@@ -142,7 +144,9 @@ IP 与域名自动重签自签证书。可选环境变量：
 - 登录后页面右下角有账号按钮（当前账号、角色、账号管理入口、退出登录）。
 - 安全：cookie `steward_gw` 为 `HttpOnly; SameSite=Lax`，HTTPS 下加 `Secure`；登录 / 注册校验同源，
   退出与管理操作另带 CSRF token；登录按 IP 和账号限流；转发给后端时剥掉会话 cookie，
-  只带 `X-Steward-User`（URL 编码的用户名）。
+  只带 `X-Steward-User`（URL 编码的用户名）和 `X-Steward-Account`（账号 ID），客户端自带的同名头一律丢弃。
+- Console 按账号隔离：每个账号各自的会话列表、记忆、健康档案和手机数据。`PA_HEALTH_LEGACY_ACCOUNT`
+  （默认 `finhe`）这个账号沿用本机原有的数据（`HEALTH_USER_ID`），其他账号是 `acct-<账号ID>`。
 
 管理员在 **`/admin/`** 新建账号、重置密码（该账号所有会话立即失效）、设 / 取消管理员、删除账号。
 也可以用命令行：
@@ -153,3 +157,29 @@ IP 与域名自动重签自签证书。可选环境变量：
 .venv/bin/python scripts/gateway_auth.py passwd 名字
 .venv/bin/python scripts/gateway_auth.py admin|unadmin|remove 名字
 ```
+
+## 手机健康数据（不再需要 USB）
+
+手机连 iOA 后直接把健康数据传到自己的账号，Agent 在 Console 里按账号读取。
+
+1. 登录后打开 **`/devices/`**（右下角账号按钮里的「连接手机」），新建设备，拿到上传令牌（只显示一次）。
+2. 手机 Safari 打开 `/devices/ca.crt` 安装根证书，并在「设置 → 通用 → 关于本机 → 证书信任设置」里打开。
+3. 按页面步骤做一个快捷指令（查找健康样本 → 逐条拼成 `值,开始,结束` → POST 到
+   `https://steward-rsi.devcloud.woa.com/health/api/v1/shortcut`，头部 `Authorization: Bearer 令牌`），
+   再在「自动化」里设成每天定时运行。页面底部能看到最近 14 天收到了哪些数据。
+
+接口与存储：
+
+| 路径 | 说明 |
+|---|---|
+| `POST /health/api/v1/shortcut` | 快捷指令：`{"type":"steps","lines":"值,开始ISO,结束ISO[,来源]\n..."}`，也接受 `samples` 列表；`type` 可写中文名 |
+| `POST /health/api/v1/upload` | HealthSync App 日快照（与原 Mac 接收端同一结构） |
+| `GET /devices/ca.crt` | 本机根证书（公开）；网关证书由它签发，存在 `artifacts/devcloud/` |
+
+- 令牌只能往签发它的账号**写入**，不能读取；有效期 180 天，每账号最多 10 台，可随时撤销；只接受 HTTPS。
+- 网关校验令牌后转发到回环地址上的接收端 `personal_agent.cli.phone_upload`（`127.0.0.1:8767`），
+  按账号加密写入 HealthSync 缓存：`PA_HEALTH_LEGACY_ACCOUNT` 写 `.local/phone-health`，
+  其他账号写 `.local/phone-accounts/<账号ID>`，密文与账号绑定，换账号无法解密。
+- 快捷指令数据按「同一起止时间 + 来源」覆盖（按小时分组的步数会随时间增长）；
+  某天已有 App 传来的完整快照时以 App 为准，不重复计数。
+- 云开发机上 `HEALTHSYNC_DELIVERY_MODE=upload`：Agent 按已上传的数据回答，缺的时段会提示在手机上运行一次快捷指令。

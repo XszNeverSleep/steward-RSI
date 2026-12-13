@@ -1,0 +1,3 @@
+当前phone_delivery=upload：手机用快捷指令或App把健康数据主动上传到服务器，一天几次，不是实时。
+涉及手机数据只调用health.query_phone_data，sync_mode=cache_only；不调用health.sync_phone_data。
+按已上传的数据回答；缺的日期或时段如实说明，并提示在手机上运行一次上传快捷指令，不编造数值。

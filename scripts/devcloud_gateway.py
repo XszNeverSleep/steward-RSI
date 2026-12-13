@@ -25,11 +25,14 @@ from urllib.parse import quote, urlsplit
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import gateway_auth as auth
+import gateway_phone as phone
 
 ROOT = Path(__file__).resolve().parent.parent
 CERT_DIR = ROOT / "artifacts" / "devcloud"
 CERT = CERT_DIR / "certificate.pem"
 KEY = CERT_DIR / "key.pem"
+CA_CERT = CERT_DIR / "ca.pem"
+CA_KEY = CERT_DIR / "ca-key.pem"
 # 对外域名与证书里的名字都可用环境变量覆盖，换环境（改名/迁移）后不用改代码：
 #   PA_PUBLIC_DOMAIN   主域名（默认 steward-rsi.devcloud.woa.com）
 #   PA_EXTRA_DOMAINS   额外域名，逗号分隔（默认保留旧环境名 finhe-any1.devcloud.woa.com）
@@ -53,6 +56,7 @@ HOP_BY_HOP = {
 }
 SKIP = HOP_BY_HOP | {
     "host", "origin", "accept-encoding", "x-testbench", "x-forwarded-for", "cookie", "x-steward-user",
+    "x-steward-account", "x-steward-device",
 }
 REWRITABLE = ("text/html", "javascript", "text/css", "application/json")
 
@@ -70,18 +74,80 @@ def local_addresses() -> list[ipaddress.IPv4Address]:
     return sorted(found)
 
 
-def _certificate_current(names: tuple[str, ...], addresses: list[ipaddress.IPv4Address]) -> bool:
-    """已有证书覆盖当前所有域名/IP，且 30 天内不过期，才继续沿用。"""
+def _write_key(path: Path, key) -> None:
+    from cryptography.hazmat.primitives import serialization
+
+    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_NOFOLLOW, 0o600)
+    with os.fdopen(fd, "wb") as handle:
+        handle.write(key.private_bytes(
+            serialization.Encoding.PEM,
+            serialization.PrivateFormat.PKCS8,
+            serialization.NoEncryption(),
+        ))
+    path.chmod(0o600)
+
+
+def ensure_ca():
+    """本机根证书：手机/电脑装一次并信任后，网关证书（含快捷指令上传）不再报不安全。"""
+    from datetime import UTC, datetime, timedelta
+
+    from cryptography import x509
+    from cryptography.hazmat.primitives import hashes, serialization
+    from cryptography.hazmat.primitives.asymmetric import ec
+    from cryptography.x509.oid import NameOID
+
+    if CA_CERT.is_file() and CA_KEY.is_file():
+        cert = x509.load_pem_x509_certificate(CA_CERT.read_bytes())
+        if cert.not_valid_after_utc - datetime.now(UTC) > timedelta(days=60):
+            key = serialization.load_pem_private_key(CA_KEY.read_bytes(), password=None)
+            return cert, key
+    CERT_DIR.mkdir(parents=True, exist_ok=True)
+    key = ec.generate_private_key(ec.SECP256R1())
+    name = x509.Name([
+        x509.NameAttribute(NameOID.COMMON_NAME, "steward-RSI Local Root CA"),
+        x509.NameAttribute(NameOID.ORGANIZATION_NAME, "steward-RSI"),
+    ])
+    now = datetime.now(UTC)
+    ski = x509.SubjectKeyIdentifier.from_public_key(key.public_key())
+    cert = (
+        x509.CertificateBuilder()
+        .subject_name(name)
+        .issuer_name(name)
+        .public_key(key.public_key())
+        .serial_number(x509.random_serial_number())
+        .not_valid_before(now - timedelta(days=1))
+        .not_valid_after(now + timedelta(days=5 * 365))
+        .add_extension(x509.BasicConstraints(ca=True, path_length=0), critical=True)
+        .add_extension(x509.KeyUsage(
+            digital_signature=True, content_commitment=False, key_encipherment=False,
+            data_encipherment=False, key_agreement=False, key_cert_sign=True, crl_sign=True,
+            encipher_only=False, decipher_only=False,
+        ), critical=True)
+        .add_extension(ski, critical=False)
+        .sign(key, hashes.SHA256())
+    )
+    _write_key(CA_KEY, key)
+    CA_CERT.write_bytes(cert.public_bytes(serialization.Encoding.PEM))
+    return cert, key
+
+
+def _certificate_current(names: tuple[str, ...], addresses: list[ipaddress.IPv4Address], ca) -> bool:
+    """已有证书由当前根证书签发、覆盖所有域名/IP，且 30 天内不过期，才继续沿用。"""
     if not (CERT.is_file() and KEY.is_file()):
         return False
     from datetime import UTC, datetime, timedelta
 
     from cryptography import x509
+    from cryptography.exceptions import InvalidSignature
 
     try:
-        cert = x509.load_pem_x509_certificate(CERT.read_bytes())
+        cert = x509.load_pem_x509_certificates(CERT.read_bytes())[0]
         sans = cert.extensions.get_extension_for_class(x509.SubjectAlternativeName).value
-    except (ValueError, x509.ExtensionNotFound):
+    except (ValueError, IndexError, x509.ExtensionNotFound):
+        return False
+    try:
+        cert.verify_directly_issued_by(ca)
+    except (ValueError, TypeError, InvalidSignature):
         return False
     has_names = set(names) <= set(sans.get_values_for_type(x509.DNSName))
     has_ips = set(addresses) <= set(sans.get_values_for_type(x509.IPAddress))
@@ -91,23 +157,25 @@ def _certificate_current(names: tuple[str, ...], addresses: list[ipaddress.IPv4A
 
 def ensure_certificate() -> None:
     addresses = local_addresses()
-    if _certificate_current(CERT_NAMES, addresses):
+    ca_cert, ca_key = ensure_ca()
+    if _certificate_current(CERT_NAMES, addresses, ca_cert):
         return
     from datetime import UTC, datetime, timedelta
 
     from cryptography import x509
     from cryptography.hazmat.primitives import hashes, serialization
     from cryptography.hazmat.primitives.asymmetric import ec
-    from cryptography.x509.oid import NameOID
+    from cryptography.x509.oid import ExtendedKeyUsageOID, NameOID
 
     CERT_DIR.mkdir(parents=True, exist_ok=True)
     key = ec.generate_private_key(ec.SECP256R1())
     name = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, DOMAIN)])
     now = datetime.now(UTC)
+    # iOS 要求：有 SAN、带 serverAuth、有效期不超过 825 天。
     cert = (
         x509.CertificateBuilder()
         .subject_name(name)
-        .issuer_name(name)
+        .issuer_name(ca_cert.subject)
         .public_key(key.public_key())
         .serial_number(x509.random_serial_number())
         .not_valid_before(now - timedelta(days=1))
@@ -119,15 +187,17 @@ def ensure_certificate() -> None:
             ]),
             critical=False,
         )
-        .sign(key, hashes.SHA256())
+        .add_extension(x509.BasicConstraints(ca=False, path_length=None), critical=True)
+        .add_extension(x509.ExtendedKeyUsage([ExtendedKeyUsageOID.SERVER_AUTH]), critical=False)
+        .add_extension(
+            x509.AuthorityKeyIdentifier.from_issuer_public_key(ca_key.public_key()), critical=False
+        )
+        .sign(ca_key, hashes.SHA256())
     )
-    CERT.write_bytes(cert.public_bytes(serialization.Encoding.PEM))
-    KEY.write_bytes(key.private_bytes(
-        serialization.Encoding.PEM,
-        serialization.PrivateFormat.PKCS8,
-        serialization.NoEncryption(),
-    ))
-    KEY.chmod(0o600)
+    _write_key(KEY, key)
+    CERT.write_bytes(
+        cert.public_bytes(serialization.Encoding.PEM) + ca_cert.public_bytes(serialization.Encoding.PEM)
+    )
 
 
 class Gateway(BaseHTTPRequestHandler):
@@ -147,6 +217,9 @@ class Gateway(BaseHTTPRequestHandler):
         path = urlsplit(self.path).path
         if auth.handles(path):
             auth.dispatch(self)
+            return
+        if phone.handles(path):
+            phone.dispatch(self)
             return
         prefix, (host, port), upstream_path, kinds = self._route(self.path)
         account = token = None
@@ -177,6 +250,7 @@ class Gateway(BaseHTTPRequestHandler):
             headers["Cookie"] = cookie
         if account is not None:
             headers["X-Steward-User"] = quote(account.username)
+            headers["X-Steward-Account"] = account.id
         if prefix == "testbench":
             headers["Origin"] = f"http://{host}:{port}"
             if self.command == "POST":

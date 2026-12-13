@@ -87,6 +87,13 @@ class Window:
             q.append(now)
             return True
 
+    def full(self, key: object) -> bool:
+        """只查询不计数：key 是否已经用满额度。"""
+        now = time.monotonic()
+        with self.lock:
+            q = self.hits.get(key)
+            return bool(q) and len([t for t in q if now - t <= self.seconds]) >= self.limit
+
 
 _login_ip = Window(60, 300)
 _login_user = Window(10, 300)
@@ -139,7 +146,7 @@ def safe_next(value: str | None) -> str:
     if any(ord(c) < 0x20 for c in value):
         return "/console/"
     path = urlsplit(value).path
-    for prefix in (*PROTECTED, "admin"):
+    for prefix in (*PROTECTED, "admin", "devices"):
         if path == f"/{prefix}" or path.startswith(f"/{prefix}/"):
             return value
     return "/console/"
@@ -298,6 +305,14 @@ td.name{font-weight:600}
 .create label{margin:0}
 .meta{display:flex;flex-wrap:wrap;gap:8px 22px;font-size:13px;color:var(--fg2);margin-top:4px}
 .meta b{color:var(--fg)}
+code,.mono{font:13px/1.5 ui-monospace,SFMono-Regular,Menlo,Consolas,monospace}
+code{background:#f1f4f9;padding:1px 6px;border-radius:6px;word-break:break-all}
+.token{display:block;margin:8px 0 6px;padding:12px 14px;border-radius:10px;background:#f1f4f9;border:1px dashed var(--line);
+word-break:break-all;user-select:all;-webkit-user-select:all;font:14px/1.5 ui-monospace,SFMono-Regular,Menlo,monospace}
+ol.steps{margin:0;padding-left:20px;color:var(--fg2);font-size:14px}ol.steps li{margin:7px 0}
+ol.steps b{color:var(--fg)}
+pre.mono{margin:8px 0 0;padding:12px 14px;border-radius:10px;background:#f1f4f9;white-space:pre-wrap;word-break:break-all;color:var(--fg)}
+.muted{color:var(--fg3);font-size:13px}
 @media (max-width:720px){.create{grid-template-columns:1fr}.acts input[type=password]{width:120px}table{font-size:13px}}
 """
 
@@ -470,7 +485,7 @@ def badge(account: Account, token: str) -> bytes:
     return (f'<link rel="stylesheet" href="/auth/badge.css">'
             f'<details class="sw-acct"><summary title="当前账号：{name}">{initial}</summary>'
             f'<div class="sw-pop"><span class="sw-lbl">当前账号</span><span class="sw-who">{name}</span>{role}'
-            f'<div class="sw-act">{admin}<form method="post" action="/auth/logout">'
+            f'<div class="sw-act"><a href="/devices/">连接手机</a>{admin}<form method="post" action="/auth/logout">'
             f'<input type="hidden" name="csrf" value="{csrf_of(token)}"><button type="submit">退出登录</button></form>'
             f'</div></div></details>').encode()
 

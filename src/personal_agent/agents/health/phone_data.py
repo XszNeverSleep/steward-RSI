@@ -131,8 +131,8 @@ class StdioHealthSync:
         self.allowed_metrics = frozenset(allowed_metrics)
         source = os.environ if env is None else env
         self.delivery_mode = source.get("HEALTHSYNC_DELIVERY_MODE", "pull")
-        if self.delivery_mode not in {"pull", "push"}:
-            raise HealthError("HEALTHSYNC_DELIVERY_MODE只能为pull或push")
+        if self.delivery_mode not in {"pull", "push", "upload"}:
+            raise HealthError("HEALTHSYNC_DELIVERY_MODE只能为pull、push或upload")
         keys = {
             "HOME",
             "PATH",
@@ -166,7 +166,7 @@ class StdioHealthSync:
     async def call(self, name: str, arguments: dict) -> dict:
         if name not in {"get_health_data", "sync_from_iphone"}:
             raise HealthError("Agent只允许缓存查询及受控同步MCP工具")
-        if self.delivery_mode == "push" and name == "sync_from_iphone":
+        if self.delivery_mode in {"push", "upload"} and name == "sync_from_iphone":
             raise HealthError("手机主动上传模式不发起旧拉取；请打开手机App等待自动上传")
         metrics = (
             set(arguments.get("types", []))
@@ -340,7 +340,7 @@ async def _try_sync_missing(
         or data.get("sync_attempted")
         or not ctx.allow_phone_sync
         or ctx.health_data is None
-        or getattr(ctx.health_data, "delivery_mode", "pull") == "push"
+        or getattr(ctx.health_data, "delivery_mode", "pull") in {"push", "upload"}
     ):
         return result
     missing = data.get("missing_days") or []
@@ -462,6 +462,33 @@ async def query_phone_health_data(
                   "external_model_sent": False, "stored_in_profile": False},
             explanation="已读取当前演示身份的合成健康记录；不来自真实用户、未连接手机，也未自动保存到档案。",
         )
+    if getattr(provider, "delivery_mode", "pull") == "upload":
+        # Uploaded to the server by a shortcut/App a few times a day: answer from what arrived and
+        # say how to refresh, rather than refusing until a fresh upload lands.
+        received = any(d.get("coverage") for d in responses.values())
+        note = ""
+        if not received:
+            note = "（这段时间还没有收到手机上传的数据；打开「连接手机」页面按步骤设置快捷指令即可上传。）"
+        elif stale or not complete:
+            note = "（部分时段的数据可能还没传上来；在手机上运行一次「上传健康数据」快捷指令即可更新。）"
+        result = HealthAbilityResult(
+            sub_function="HEALTH_DATA",
+            safety_level="L0",
+            data={
+                "metrics": responses,
+                "stale": stale,
+                "complete": complete,
+                "delivery_mode": "upload",
+                "sync_completed": False,
+                "external_model_sent": False,
+                "stored_in_profile": False,
+                "source": "phone_upload_cache",
+            },
+            explanation="已读取你手机上传到服务器的健康记录。" + note,
+        )
+        return _with_coverage(
+            ctx, request, _with_daily_archive(ctx, responses, result, stale=stale, complete=complete)
+        )
     if getattr(provider, "delivery_mode", "pull") == "push":
         waiting = stale or not complete
         result = HealthAbilityResult(
@@ -573,6 +600,12 @@ async def sync_phone_health_data(
         raise HealthError("未配置当前用户的手机数据MCP")
     if not set(request.metrics) <= ctx.phone_metrics:
         raise HealthError("请求指标超出当前用户/任务授权范围")
+    if getattr(provider, "delivery_mode", "pull") == "upload":
+        return HealthAbilityResult(
+            status="need_info",
+            sub_function="PHONE_SYNC",
+            explanation="健康数据由手机主动上传，服务器不会反向拉取：在手机上运行「上传健康数据」快捷指令后再问我即可。",
+        )
     if getattr(provider, "delivery_mode", "pull") == "push":
         return HealthAbilityResult(
             status="need_info",

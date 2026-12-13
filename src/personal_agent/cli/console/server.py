@@ -19,6 +19,7 @@ import threading
 import time
 import uuid
 import webbrowser
+from collections.abc import Callable
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -28,6 +29,12 @@ from urllib.parse import urlparse
 from personal_agent.agents.health.context import HealthError
 from personal_agent.cli.console.session import ConsoleRuntime, Turn
 from personal_agent.cli.conversation_log import ConversationLog
+from personal_agent.cli.phone_accounts import (
+    ACCOUNT_HEADER,
+    USER_HEADER,
+    identity_from_headers,
+    owner_for,
+)
 from personal_agent.cli.wiring import DEFAULT_OWNER, ensure_api_key, load_local_env
 from personal_agent.runtime.media.store import IMAGE_MIME_TYPES
 from personal_agent.runtime.storage.encrypted import EncryptedJsonStore, StoreError
@@ -199,15 +206,55 @@ def _is_loopback(host: str) -> bool:
 
 
 class ConsoleApp:
-    """One background thread and one event queue per turn."""
+    """One background thread and one event queue per turn.
 
-    def __init__(self, runtime: ConsoleRuntime) -> None:
+    Behind the gateway every logged-in account gets its own runtime (sessions, memory and
+    phone health data bound to that account's owner); a direct loopback caller without the
+    gateway's identity headers uses the default runtime.
+    """
+
+    def __init__(
+        self,
+        runtime: ConsoleRuntime,
+        *,
+        runtime_factory: Callable[[str, str], ConsoleRuntime] | None = None,
+    ) -> None:
         self.runtime = runtime
         self.queues: dict[str, queue.Queue[dict[str, Any] | None]] = {}
+        self.queue_owners: dict[str, str] = {}
         self._lock = threading.Lock()
+        self._factory = runtime_factory
+        self._runtimes: dict[str, ConsoleRuntime] = {}
+        self._runtime_lock = threading.Lock()
 
-    def start_turn(self, turn: Turn, *, on_done=None) -> str:
-        session = self.runtime.session(turn.session_id)
+    def runtime_for(self, headers) -> ConsoleRuntime:
+        """The caller's runtime; raises PermissionError for a malformed gateway identity."""
+        if self._factory is None:
+            return self.runtime
+        if not headers.get(ACCOUNT_HEADER) and not headers.get(USER_HEADER):
+            return self.runtime
+        identity = identity_from_headers(headers)
+        owner = owner_for(*identity) if identity else None
+        if owner is None:
+            raise PermissionError("账号身份无效，请重新登录")
+        if owner == self.runtime.owner:
+            return self.runtime
+        with self._runtime_lock:
+            runtime = self._runtimes.get(owner)
+            if runtime is None:
+                runtime = self._factory(owner, identity[1])
+                self._runtimes[owner] = runtime
+            return runtime
+
+    def any_busy(self) -> bool:
+        """Whether any account's conversation is mid-turn."""
+        with self._runtime_lock:
+            runtimes = [self.runtime, *self._runtimes.values()]
+        return any(runtime.any_busy() for runtime in runtimes)
+
+    def start_turn(self, turn: Turn, *, on_done=None, runtime: ConsoleRuntime | None = None) -> str:
+        runtime = runtime or self.runtime
+        session = runtime.session(turn.session_id)
         with self._lock:
             if session.busy:
                 raise RuntimeError("该会话还在处理上一条消息")
@@ -215,29 +262,35 @@ class ConsoleApp:
         request_id = uuid.uuid4().hex[:12]
         events: queue.Queue[dict[str, Any] | None] = queue.Queue()
         self.queues[request_id] = events
+        self.queue_owners[request_id] = getattr(runtime, "owner", "")
         try:
             threading.Thread(
-                target=self._worker, args=(turn, events, session, on_done), daemon=True, name=f"turn-{request_id}"
+                target=self._worker, args=(turn, events, session, on_done, runtime), daemon=True,
+                name=f"turn-{request_id}",
             ).start()
         except RuntimeError:
-            self.queues.pop(request_id, None)
+            self.release(request_id)
             session.busy = False
             raise
         return request_id
 
-    def _worker(self, turn: Turn, events: queue.Queue[dict[str, Any] | None], session, on_done=None) -> None:
+    def _worker(
+        self, turn: Turn, events: queue.Queue[dict[str, Any] | None], session, on_done=None, runtime=None
+    ) -> None:
+        runtime = runtime or self.runtime
+
         def emit(item: dict[str, Any]) -> None:
             item.setdefault("ts", time.time())
             events.put(item)
 
         try:
-            result = asyncio.run(self.runtime.run_turn(turn, emit))
+            result = asyncio.run(runtime.run_turn(turn, emit))
             print(
                 f"[console] turn done status={result.get('status')} trace={result.get('trace_file', '')}",
                 flush=True,
             )
         except Exception as exc:  # noqa: BLE001 - surface the failure to the page
-            if getattr(self.runtime, "persist_traces", True):
+            if getattr(runtime, "persist_traces", True):
                 message = f"{type(exc).__name__}: {exc}"
                 print(f"[console] turn failed {message}", flush=True)
             else:
@@ -251,6 +304,7 @@ class ConsoleApp:
 
     def release(self, request_id: str) -> None:
         self.queues.pop(request_id, None)
+        self.queue_owners.pop(request_id, None)
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -283,24 +337,35 @@ class Handler(BaseHTTPRequestHandler):
 
     # -- routes ----------------------------------------------------------
 
+    def _runtime(self) -> ConsoleRuntime | None:
+        """The caller's runtime, or None after answering 403 for a malformed identity."""
+        try:
+            return self.app.runtime_for(self.headers)
+        except PermissionError as exc:
+            self._send_json(HTTPStatus.FORBIDDEN, {"error": str(exc)})
+            return None
+
     def do_GET(self) -> None:
         path = urlparse(self.path).path
         if path in ("/", "/index.html"):
             return self._static()
+        runtime = self._runtime()
+        if runtime is None:
+            return None
         if path == "/api/health":
             catalog = [
                 {"capability_id": cap.capability_id, "owner_agent": cap.owner_agent, "description": cap.description}
-                for cap in self.app.runtime.registry.catalog(exclude={"steward"})
+                for cap in runtime.registry.catalog(exclude={"steward"})
             ]
             return self._send_json(HTTPStatus.OK, {"ok": True, "has_key": bool(ensure_api_key()), "catalog": catalog})
         if path.startswith("/api/events/"):
-            return self._stream(path.rsplit("/", 1)[-1])
+            return self._stream(path.rsplit("/", 1)[-1], runtime)
         if path == "/api/sessions":
-            return self._send_json(HTTPStatus.OK, {"items": self.app.runtime.list_sessions()})
+            return self._send_json(HTTPStatus.OK, {"items": runtime.list_sessions()})
         if path.startswith("/api/sessions/"):
             session_id = path.rsplit("/", 1)[-1]
             return self._send_json(
-                HTTPStatus.OK, self.app.runtime.session(session_id).snapshot()
+                HTTPStatus.OK, runtime.session(session_id).snapshot()
             )
         return self._send_json(HTTPStatus.NOT_FOUND, {"error": "not found"})
 
@@ -308,6 +373,9 @@ class Handler(BaseHTTPRequestHandler):
         path = urlparse(self.path).path
         if path == "/api/restart":
             return self._restart()
+        runtime = self._runtime()
+        if runtime is None:
+            return None
         try:
             payload = self._read_json()
         except (TypeError, ValueError, RecursionError) as exc:
@@ -316,13 +384,13 @@ class Handler(BaseHTTPRequestHandler):
         if not session_id:
             return self._send_json(HTTPStatus.BAD_REQUEST, {"error": "缺少 session_id"})
         if path == "/api/reset":
-            self.app.runtime.reset(session_id)
+            runtime.reset(session_id)
             return self._send_json(HTTPStatus.OK, {"ok": True})
         if path == "/api/sessions/delete":
             if len(session_id) > 128:
                 return self._send_json(HTTPStatus.BAD_REQUEST, {"error": "session_id 不合法"})
             try:
-                removed = self.app.runtime.delete_session(session_id)
+                removed = runtime.delete_session(session_id)
             except RuntimeError as exc:
                 return self._send_json(HTTPStatus.CONFLICT, {"error": str(exc)})
             return self._send_json(HTTPStatus.OK, {"ok": True, "removed": removed})
@@ -335,7 +403,7 @@ class Handler(BaseHTTPRequestHandler):
             except (TypeError, ValueError) as exc:
                 return self._send_json(HTTPStatus.BAD_REQUEST, {"error": str(exc)})
             return self._start(Turn(session_id=session_id, text=str(payload.get("text") or ""),
-                                    thinking_enabled=thinking_enabled, images=images))
+                                    thinking_enabled=thinking_enabled, images=images), runtime)
         if path == "/api/answer":
             answers = payload.get("answers") or {}
             if not isinstance(answers, dict):
@@ -347,10 +415,11 @@ class Handler(BaseHTTPRequestHandler):
                     answers=answers,
                     text=str(payload.get("text") or ""),
                     thinking_enabled=thinking_enabled,
-                )
+                ),
+                runtime,
             )
         if path == "/api/memory":
-            return self._memory(session_id, payload)
+            return self._memory(session_id, payload, runtime)
         return self._send_json(HTTPStatus.NOT_FOUND, {"error": "not found"})
 
     def _restart(self) -> None:
@@ -358,7 +427,7 @@ class Handler(BaseHTTPRequestHandler):
         host = self.headers.get("Host", "")
         if self.headers.get("Origin", "") != f"http://{host}":
             return self._send_json(HTTPStatus.FORBIDDEN, {"error": "仅接受本页面的同源请求"})
-        if self.app.runtime.any_busy():
+        if self.app.any_busy():
             return self._send_json(HTTPStatus.CONFLICT, {"error": "有对话正在进行，完成后再重启"})
         threading.Timer(RESTART_DELAY_S, _reexec_console).start()
         return self._send_json(HTTPStatus.OK, {"restarting": True, "pid": os.getpid()})
@@ -394,10 +463,10 @@ class Handler(BaseHTTPRequestHandler):
             images.append((mime, data))
         return tuple(images)
 
-    def _memory(self, session_id: str, payload: dict[str, Any]) -> None:
+    def _memory(self, session_id: str, payload: dict[str, Any], runtime: ConsoleRuntime) -> None:
         """Memory view/delete runs through the Steward and answers as plain JSON (no chat turn)."""
         action = str(payload.get("action") or "view")
-        if action in {"forget", "forget_health", "forget_risk"} and self.app.runtime.session(session_id).busy:
+        if action in {"forget", "forget_health", "forget_risk"} and runtime.session(session_id).busy:
             return self._send_json(HTTPStatus.CONFLICT, {"error": "正在处理上一条消息，稍后再删除"})
         turn = Turn(
             session_id=session_id,
@@ -409,7 +478,7 @@ class Handler(BaseHTTPRequestHandler):
             },
         )
         try:
-            result = asyncio.run(self.app.runtime.run_turn(turn, lambda item: None))
+            result = asyncio.run(runtime.run_turn(turn, lambda item: None))
         except (RuntimeError, ValueError) as exc:
             return self._send_json(HTTPStatus.CONFLICT, {"error": str(exc)})
         return self._send_json(
@@ -418,8 +487,8 @@ class Handler(BaseHTTPRequestHandler):
                 "text": result.get("text", ""),
                 "view": (result.get("memory") or {}).get("view") or {},
                 "health": health_section(
-                    getattr(self.app.runtime, "store", None),
-                    self.app.runtime.owner,
+                    getattr(runtime, "store", None),
+                    runtime.owner,
                     include_values=_is_loopback(self.client_address[0]),
                 ),
             },
@@ -427,9 +496,9 @@ class Handler(BaseHTTPRequestHandler):
 
     # -- handlers --------------------------------------------------------
 
-    def _start(self, turn: Turn) -> None:
+    def _start(self, turn: Turn, runtime: ConsoleRuntime | None = None) -> None:
         try:
-            request_id = self.app.start_turn(turn)
+            request_id = self.app.start_turn(turn, runtime=runtime)
         except (RuntimeError, ValueError) as exc:
             return self._send_json(HTTPStatus.CONFLICT, {"error": str(exc)})
         return self._send_json(HTTPStatus.ACCEPTED, {"request_id": request_id})
@@ -443,9 +512,10 @@ class Handler(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(body)
 
-    def _stream(self, request_id: str) -> None:
+    def _stream(self, request_id: str, runtime: ConsoleRuntime | None = None) -> None:
         events = self.app.queues.get(request_id)
-        if events is None:
+        owner = getattr(self.app, "queue_owners", {}).get(request_id)
+        if events is None or (runtime is not None and owner and owner != getattr(runtime, "owner", None)):
             return self._send_json(HTTPStatus.NOT_FOUND, {"error": "未知的 request_id"})
         self.send_response(HTTPStatus.OK)
         self.send_header("Content-Type", "text/event-stream; charset=utf-8")
@@ -473,8 +543,14 @@ class Handler(BaseHTTPRequestHandler):
             self.app.release(request_id)
 
 
-def make_server(host: str, port: int, runtime: ConsoleRuntime | None = None) -> ThreadingHTTPServer:
-    app = ConsoleApp(runtime or ConsoleRuntime())
+def make_server(
+    host: str,
+    port: int,
+    runtime: ConsoleRuntime | None = None,
+    *,
+    runtime_factory: Callable[[str, str], ConsoleRuntime] | None = None,
+) -> ThreadingHTTPServer:
+    app = ConsoleApp(runtime or ConsoleRuntime(), runtime_factory=runtime_factory)
     handler = type("BoundHandler", (Handler,), {"app": app})
     return ThreadingHTTPServer((host, port), handler)
 
@@ -489,6 +565,18 @@ def _reexec_console() -> None:
         os.execv(argv[0], argv)
     except OSError as exc:
         print(f"控制台重启失败：{exc}；请手动重启", file=sys.stderr, flush=True)
+
+
+def account_runtimes(default: ConsoleRuntime) -> Callable[[str, str], ConsoleRuntime]:
+    """Per-account runtimes sharing the default's models, encrypted store and transcript."""
+
+    def build(owner: str, username: str) -> ConsoleRuntime:
+        return ConsoleRuntime(
+            owner=owner, models=default.models, store=default.store,
+            record_models=default.record_models, transcript=default.transcript, label=username,
+        )
+
+    return build
 
 
 def open_transcript() -> ConversationLog | None:
@@ -528,7 +616,7 @@ def main(argv: list[str] | None = None) -> int:
     else:
         print("记忆存储：临时（重启后丢失；配置 HEALTH_DATA_DIR / HEALTH_ENCRYPTION_KEY 可持久化）")
 
-    server = make_server(args.host, args.port, runtime)
+    server = make_server(args.host, args.port, runtime, runtime_factory=account_runtimes(runtime))
     host, port = server.server_address[:2]
     url = f"http://{host}:{port}/"
     print(f"Steward 测试界面：{url}  （Ctrl+C 退出）")

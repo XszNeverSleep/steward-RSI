@@ -11,7 +11,7 @@ from personal_agent.agents.financial.agent import FinancialAgent
 from personal_agent.agents.financial.tools.executor import RetryingToolExecutor
 from personal_agent.agents.health.agent import HealthAgent
 from personal_agent.agents.health.context import HealthError
-from personal_agent.agents.health.phone_data import StdioHealthSync
+from personal_agent.agents.health.phone_data import PHONE_METRICS, StdioHealthSync
 from personal_agent.agents.health.storage import SQLiteHealthStore
 from personal_agent.agents.registry import AgentRegistry
 from personal_agent.agents.steward.agent import StewardAgent
@@ -157,11 +157,24 @@ def build_phone_provider(owner: str) -> StdioHealthSync | None:
     The cache AAD binds HEALTHSYNC_OWNER_ID, so an account/testbench owner must never
     inherit a provider that decrypts another principal's samples.
     """
-    if os.environ.get("HEALTHSYNC_OWNER_ID", "") != owner:
-        return None
     if os.environ.get("HEALTHSYNC_CACHE_CONSENT") != "yes":
         return None
-    return StdioHealthSync.from_env(owner)
+    if os.environ.get("HEALTHSYNC_OWNER_ID", "") == owner:
+        return StdioHealthSync.from_env(owner)
+    # Per-account caches written by the phone upload receiver: each account owner reads only
+    # its own directory, and the AAD binds the owner so files cannot be swapped between them.
+    from personal_agent.cli.phone_accounts import phone_dir_for
+
+    directory = phone_dir_for(owner)
+    script = os.environ.get("HEALTHSYNC_MCP_SCRIPT")
+    if directory is None or not script:
+        return None
+    metrics = set(os.environ.get("HEALTHSYNC_ALLOWED_TYPES", "").split(",")) - {""}
+    if not metrics or not metrics <= PHONE_METRICS:
+        return None
+    env = dict(os.environ, HEALTHSYNC_DATA_DIR=str(directory), HEALTHSYNC_DELIVERY_MODE="upload",
+               HEALTHSYNC_ALLOW_PHONE_SYNC="no")
+    return StdioHealthSync(Path(script), owner, metrics, env=env)
 
 
 def build_agent_registry(*, owner: str = DEFAULT_OWNER, models=None, store=None, memory=None) -> AgentRegistry:
