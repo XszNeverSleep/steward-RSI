@@ -186,7 +186,7 @@ artifacts/traces/<trace_id>.calls.jsonl  每次模型调用的完整 prompt 与�
 
 分支关系：`main` 已合并 `fin/sub-agent`、`health/sub-agent`、`steward/fenhe` 与 `steward/tclaude-optimizer`；**本分支已快进到 `steward/fenhe` 的 `4b7c05b`（含 `main` 的 `82b844c`），之后的修补提交继续在分支上，没有开 MR。** 金融后续开发仍走 `fin/sub-agent`，健康走 `health/sub-agent`。新 session 先读这张表 + `git status`，再决定从哪个能力继续。
 
-版本中心（`refs/rsi/versions/*`）里：`approved` 仍是 `v0`；`experimental` 指向 **`v18`**（提交 `7f96d61`，`workspace_snapshot`，父版本 `v17`），是最新工作区版：在 v15 的「RSI v8 + 最新工作区」基础上，加入健康档案查询正常回复、中文事件记忆（健康/金融/生活，模型判断，加密、可逐条删除）和健康档案新字段自动写入（覆盖/删除仍确认）。`v17`–`v9` 是同一工作区早一版的快照；`v8` 来自人工审定任务 `t-9fdb1655`。工作区里的新改动不会自动进入版本中心；改完代码后可以用版本中心的「登记当前工作区为新版本」把工作区快照成新版本并移动 `experimental` 指针。
+版本中心（`refs/rsi/versions/*`）里：`approved` 仍是 `v0`；`experimental` 指向 **`v19`**（提交 `7a97e78`，`workspace_snapshot`，父版本 `v18`），是最新工作区版：在 v15 的「RSI v8 + 最新工作区」基础上，加入健康档案查询正常回复、中文事件记忆（健康/金融/生活，模型判断，加密、可逐条删除）和健康档案新字段自动写入（覆盖/删除仍确认）。`v18`–`v9` 是同一工作区早一版的快照；`v8` 来自人工审定任务 `t-9fdb1655`。工作区里的新改动不会自动进入版本中心；改完代码后可以用版本中心的「登记当前工作区为新版本」把工作区快照成新版本并移动 `experimental` 指针。
 
 | 能力 | 状态 | 位置 / 备注 |
 |---|---|---|
