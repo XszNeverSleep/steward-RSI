@@ -1380,5 +1380,6 @@ def test_savings_goal_note_subtracts_a_committed_investment():
         state,
         {"savings_amount": 8000, "savings_tolerance_percent": 10, "committed_investment_monthly": 2000},
     )
-    assert "已扣除每月既定投资 2000 元" in note and "16800" in note
+    assert "月支出 1200 元 = 结余 18800 元" in note
+    assert "再扣除每月既定投资 2000 元，可结余 16800 元" in note
     assert "目标有余量" in note

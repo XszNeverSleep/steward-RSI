@@ -331,10 +331,16 @@ def _savings_goal_note(state: FinancialState, budget_inputs: Any) -> str | None:
             verdict = f"比目标多 {surplus - goal:g} 元。"
         else:
             verdict = "正好达到目标。"
-    note = f"按{basis}{span}计算，当前每月结余为 {surplus:g} 元，{verdict}"
     if committed:
-        note = note.replace("当前每月结余", "扣除每月既定投资后结余")
-        note += f"（已扣除每月既定投资 {committed:g} 元）"
+        # Two steps, both written out: the reader must see the surplus before the commitment
+        # (7400) and the amount left after it (5400), or the second number looks like bad math.
+        before = surplus + committed
+        note = (
+            f"按{basis}{span}计算，月收入 {income:g} 元 − 月支出 {expense:g} 元 = 结余 {before:g} 元；"
+            f"再扣除每月既定投资 {committed:g} 元，可结余 {surplus:g} 元，{verdict}"
+        )
+    else:
+        note = f"按{basis}{span}计算，月收入 {income:g} 元 − 月支出 {expense:g} 元 = 结余 {surplus:g} 元，{verdict}"
     return note
 
 
