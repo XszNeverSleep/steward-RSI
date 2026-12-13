@@ -25,6 +25,7 @@ from personal_agent.agents.steward.memory import (
 )
 from personal_agent.agents.steward.models import (
     HEALTH_MEMORY_FIELDS,
+    MAX_CONVERSATION,
     STORED_FIELDS,
     AskPayload,
     AskQuestion,
@@ -165,6 +166,7 @@ class StewardAgent:
 
         fields = adapters.profile_capture_fields(text) if isinstance(message.content, str) else []
         retry = _retry_decision(session, text) if isinstance(message.content, str) else None
+        summary_usage = await self._summarize_if_needed(ctx, session)
         if retry is not None:
             ctx.tracer.emit("retry_last_failed", {"domain": retry.steps[0].domain}, agent_id=self.agent_id)
             decision, usage = retry, Usage()
@@ -173,6 +175,7 @@ class StewardAgent:
             usage = Usage()
         else:
             decision, usage = await self._route(ctx, goal, session, doc, message=message)
+        usage = _merge_usage(summary_usage, usage)
         ctx.tracer.emit(
             EventType.INTENT_PARSED,
             {"intent": decision.intent, "steps": [s.domain for s in decision.steps]},
@@ -840,6 +843,43 @@ class StewardAgent:
                         RouteDecision(intent="task", steps=[PlanStep(id="s1", domain=adapters.FINANCIAL, goal=goal)]))
         return decision, response.usage
 
+    async def _summarize_if_needed(self, ctx: ExecutionContext, session: SessionState) -> Usage:
+        """Compress the oldest MAX_CONVERSATION messages into the rolling summary, once."""
+        if len(session.messages) < MAX_CONVERSATION:
+            return Usage()
+        batch = session.messages[:MAX_CONVERSATION]
+        lines = [f"{m.get('role')}: {_clip_line(m.get('text'), 600)}" for m in batch]
+        usage = Usage()
+        summary = ""
+        try:
+            prompt = _render("summary.md", previous=session.history_summary or "无")
+            response = await ctx.models.complete(
+                ModelRequest(
+                    role="steward",
+                    messages=[Message(role="system", content=prompt),
+                              Message(role="user", content="\n".join(lines))],
+                    params=dict(NO_REASONING),
+                )
+            )
+            summary = (response.content or "").strip()
+            usage = response.usage
+        except Exception as exc:  # noqa: BLE001 - a summary failure must not break the turn
+            ctx.tracer.emit(
+                "history_summary_fallback",
+                {"error": f"{type(exc).__name__}: {exc}"[:200]},
+                agent_id=self.agent_id,
+            )
+        if not summary:
+            summary = "；".join(lines)[-HISTORY_SUMMARY_CHARS:]
+        session.history_summary = summary[:HISTORY_SUMMARY_CHARS]
+        del session.messages[:MAX_CONVERSATION]
+        ctx.tracer.emit(
+            "history_summarized",
+            {"messages": len(batch), "summary_chars": len(session.history_summary)},
+            agent_id=self.agent_id,
+        )
+        return usage
+
     async def _chat(
         self, ctx: ExecutionContext, message: Message, session: SessionState | None = None
     ) -> tuple[str, Usage]:
@@ -1206,11 +1246,14 @@ def _pending_text(session: SessionState) -> str:
 
 
 def _history_text(session: SessionState) -> str:
-    """Recent turns verbatim, older ones as a short digest so long sessions keep continuity."""
+    """Long-term summary plus the verbatim window; older turns never disappear silently."""
     messages = session.messages
-    recent = messages[-HISTORY_RECENT:]
-    older = messages[:-HISTORY_RECENT]
-    digest = list(session.history_digest)
+    recent = messages[-MAX_CONVERSATION:]
+    older = messages[:-MAX_CONVERSATION]
+    digest = []
+    if session.history_summary:
+        digest.append(session.history_summary)
+    digest += list(session.history_digest)
     digest += [
         f"{m.get('role')}: {_clip_line(m.get('text'), HISTORY_DIGEST_CHARS)}" for m in older
     ]
@@ -1226,11 +1269,11 @@ def _history_text(session: SessionState) -> str:
     return text[-HISTORY_TEXT_LIMIT:] if len(text) > HISTORY_TEXT_LIMIT else text
 
 
-HISTORY_RECENT = 20
 HISTORY_DIGEST_MESSAGES = 80
-HISTORY_MESSAGE_CHARS = 600
+HISTORY_MESSAGE_CHARS = 400
 HISTORY_DIGEST_CHARS = 80
-HISTORY_TEXT_LIMIT = 6000
+HISTORY_TEXT_LIMIT = 30000
+HISTORY_SUMMARY_CHARS = 2000
 
 
 def _clip_line(value: Any, limit: int) -> str:

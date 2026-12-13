@@ -348,7 +348,7 @@ artifacts/traces/<trace_id>.calls.jsonl  每次模型调用的完整 prompt 与�
 - `route.md` 必须保留 `{{memory}}` / `{{catalog}}` / `{{pending}}` / `{{history}}` 占位符（`_render` 单次正则替换）；"什么该上升"的细则写在该 prompt 的记忆一节，改规则先改 prompt 再补 fake-model 测试。
 - 汇总：子 Agent 的 explanation 原样分段；多域才调一次协调结论，句中数字不在子结果里就整段丢弃；L2 缺风险提示时追加一行而不是重写。
 - 测试台 `cli/console` 只组装、不写业务：`POST /api/chat|answer|memory` + SSE 事件流；健康令牌在内存，服务必须单进程长跑。
-- 控制台会话跨重启保存在对话日志库（`kind="session"`，加密）：每轮把 messages / Steward state / unit_id 写回；`GET /api/sessions` 给右侧「会话」列表，每项显示该会话最后一条用户消息（服务端截 60 字、界面截 40 字），点击用新的 `session_id` 重载即切换；「新会话」只换 id，旧会话保留在列表。有图表的回复把 `charts` / `tables` 存进该条 steward 消息的 `visuals`，`restoreSession` 会重绘，刷新或切会话后图表不丢。模型上下文：`SessionState` 保留最近 40 条消息（`MAX_CONVERSATION`），路由 prompt 用最近 20 条原文 + 更早的摘要（`history_digest`，每条 80 字，最多 80 条，整体 6000 字上限）；健康 `[上文]` 取最近 20 条健康消息。
+- 控制台会话跨重启保存在对话日志库（`kind="session"`，加密）：每轮把 messages / Steward state / unit_id 写回；`GET /api/sessions` 给右侧「会话」列表，每项显示该会话最后一条用户消息（服务端截 60 字、界面截 40 字），点击用新的 `session_id` 重载即切换；「新会话」只换 id，旧会话保留在列表。有图表的回复把 `charts` / `tables` 存进该条 steward 消息的 `visuals`，`restoreSession` 会重绘，刷新或切会话后图表不丢。模型上下文：`SessionState` 保留最近 100 条消息（`MAX_CONVERSATION`）；达到 100 条时，`StewardAgent._summarize_if_needed` 用一个 steward 模型调用把最早 100 条压成 `history_summary`（失败退回 80 字截断行），然后清空窗口继续累计；路由 prompt = 长期记忆 + `history_summary` + 当前最多 100 条原文（单条 400 字、整体 30000 字上限）。健康 `[上文]` 仍取最近 20 条健康消息。
 - 控制台支持图片：`/api/chat` 收 `images`（每轮最多 4 张、每张 8MB，mime 白名单），界面有选择/粘贴/拖拽和缩略图。每轮建一个独立的 `InMemoryMediaStore`，只给 `MEDIA_READERS`（steward/financial/health）授权，并把这一轮的模型客户端换成带 media store 的（`build_models(media=media)`）；轮次之间不共享媒体。金融的票据/截图和健康报告/食物/设备截图都走这条路。测试台不同：它用的是 `SimulatedM0Parser`，只给图片的一句话描述。
 
 ## 测试断言约定

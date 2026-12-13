@@ -26,6 +26,7 @@ from personal_agent.runtime.tracing.tracer import EventTracer
 ROUTE_MARK = "路由器"
 COORD_MARK = "跨领域的关系"
 CHAT_MARK = "日常闲聊"
+SUMMARY_MARK = "对话摘要器"
 
 
 # -- fakes ---------------------------------------------------------------
@@ -37,10 +38,12 @@ class FakeModel:
         routes: list[dict] | None = None,
         coordinations: list[str] | None = None,
         chats: list[str] | None = None,
+        summaries: list[str] | None = None,
     ) -> None:
         self.routes = list(routes or [])
         self.coordinations = list(coordinations or [])
         self.chats = list(chats or [])
+        self.summaries = list(summaries or [])
         self.requests: list[Any] = []
 
     async def complete(self, request):
@@ -52,6 +55,8 @@ class FakeModel:
             content = self.coordinations.pop(0) if self.coordinations else ""
         elif CHAT_MARK in text:
             content = self.chats.pop(0) if self.chats else "我在。"
+        elif SUMMARY_MARK in text:
+            content = self.summaries.pop(0) if self.summaries else "摘要"
         else:  # pragma: no cover - unexpected prompt
             raise AssertionError(f"unexpected prompt: {text[:80]}")
         return ModelResponse(
@@ -1128,7 +1133,7 @@ async def test_risk_assessment_can_be_cleared_from_the_drawer(tmp_path):
     assert store.load().domain_state["financial"]["risk_assessment"] is None
 
 
-def test_long_session_keeps_recent_turns_and_digests_older():
+def test_history_text_keeps_the_whole_window_verbatim():
     from personal_agent.agents.steward.agent import _history_text
     from personal_agent.agents.steward.models import SessionState
 
@@ -1137,10 +1142,34 @@ def test_long_session_keeps_recent_turns_and_digests_older():
         session.remember("user", f"第 {index} 轮问题")
         session.remember("steward", f"第 {index} 轮回答")
 
-    assert len(session.messages) == 40
-    assert session.history_digest and "第 0 轮问题" in session.history_digest[0]
-
+    assert len(session.messages) == 90
+    assert not session.history_digest
     text = _history_text(session)
-    assert "[更早对话摘要]" in text
-    assert "第 44 轮问题" in text and "第 44 轮回答" in text
-    assert "第 0 轮问题" in text  # folded, not forgotten
+    assert "[更早对话摘要]" not in text
+    assert "第 0 轮问题" in text and "第 44 轮回答" in text
+
+
+async def test_one_hundred_messages_are_summarized_once_and_the_window_resets(tmp_path):
+    from personal_agent.agents.steward.models import SessionState
+
+    model = FakeModel(
+        routes=[{"intent": "chitchat"}], chats=["在。"],
+        summaries=["用户在做财务规划；已确认月收入 15000 元。"],
+    )
+    _, steward = build(tmp_path, model)
+    session = SessionState()
+    for index in range(50):
+        session.remember("user", f"第 {index} 轮问题")
+        session.remember("steward", f"第 {index} 轮回答")
+
+    result = await turn(steward, make_ctx(
+        "继续", model, constraints={"steward_session": session.model_dump(mode="json")},
+    ))
+    out = result.structured_output["session"]
+    assert out["history_summary"] == "用户在做财务规划；已确认月收入 15000 元。"
+    assert len(out["messages"]) == 2  # only the turn that triggered the summary remains
+
+    summaries = [r for r in model.requests if SUMMARY_MARK in r.messages[0].content]
+    assert len(summaries) == 1
+    route = next(r for r in model.requests if ROUTE_MARK in r.messages[0].content)
+    assert "用户在做财务规划" in route.messages[0].content
