@@ -36,7 +36,7 @@ MAX_BODY = 1024 * 1024
 LOOPBACK = {"127.0.0.1", "localhost", "::1"}
 # State-changing routes (versions, code candidates, real profile/memory, user conversations)
 SENSITIVE = ("/api/versions", "/api/candidates", "/api/optimizer", "/api/state", "/api/conversations",
-             "/api/user-batches", "/api/datasets/repair", "/api/admin", "/api/restart")
+             "/api/user-batches", "/api/datasets/repair", "/api/admin", "/api/restart", "/api/workspace")
 SECURITY_HEADERS = {
     "Content-Security-Policy": "default-src 'self'; img-src 'self' data:; style-src 'self'; "
     "script-src 'self'; connect-src 'self'; frame-ancestors 'none'",

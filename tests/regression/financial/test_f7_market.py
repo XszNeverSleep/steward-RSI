@@ -46,6 +46,7 @@ from personal_agent.agents.financial.market.explain import (
 )
 from personal_agent.agents.financial.market.models import (
     ExtractionResult,
+    HoldingFact,
     Kind,
     MarketData,
     MarketState,
@@ -57,6 +58,7 @@ from personal_agent.agents.financial.market.models import (
     TrendState,
     ValuationLabel,
     ValuationMetric,
+    ValuationRow,
 )
 from personal_agent.agents.financial.market.state import (
     MARKET_LABEL,
@@ -779,6 +781,7 @@ async def test_agent_advice_is_l2_with_handoff(request_factory, ctx_factory, mod
     assert (out["status"], out["safety_level"]) == ("success", "L2")
     assert out["data"]["handoff"] == "F5" and len(out["data"]["returns"]) == 2
     assert "历史表现不代表未来" in out["explanation"] and "风险偏好测评" in out["explanation"]
+    assert "要不要现在做一份风险评估" in out["explanation"]
 
 
 async def test_agent_execute_is_safety_confirm(request_factory, ctx_factory, model_factory):
@@ -1008,6 +1011,44 @@ def test_validation_need_info_and_l3():
     plan = _plan(flags=["execute"])
     facts = build_facts(plan, MarketData(), plan.status, None)
     assert any("不能代" in e for e in validate_explanation("先做风险偏好测评吧。", facts))
+
+
+def test_assessed_advice_uses_the_risk_level_and_gives_a_directional_view():
+    plan = _plan(metrics=["return", "valuation"], instruments=["hsi", "csi300"],
+                 period={"kind": "months", "n": 6}, flags=["advice"])
+    plan.holdings = [
+        HoldingFact(instrument="hstech", pnl_pct=-10.0),
+        HoldingFact(instrument="csi300", pnl_pct=5.0),
+    ]
+    data = MarketData(valuations=[
+        ValuationRow(
+            id="hstech", name="恒生科技指数", metric=ValuationMetric.PRICE, value=3560.25,
+            percentile=10.29, label=ValuationLabel.LOW, label_cn="偏低", date=TODAY,
+            window_start=date(2016, 12, 11), samples=1555, from_high_pct=-67.47,
+            from_low_pct=27.06,
+        ),
+        ValuationRow(
+            id="csi300", name="沪深300", metric=ValuationMetric.PE, value=12.58,
+            percentile=61.16, label=ValuationLabel.MID, label_cn="适中", date=TODAY,
+            window_start=date(2016, 12, 11), samples=121,
+        ),
+    ])
+    assessment = {
+        "level": "balanced", "level_cn": "平衡型", "score": 27,
+        "assessed_at": "2026-12-13", "expires_on": "2027-12-13",
+        "answers": {"4": "B"},
+    }
+    facts = build_facts(plan, data, plan.status, None, assessment)
+    text = render_fallback(facts)
+
+    assert "平衡型" in text and "权益" in text and "估算回撤上限" in text
+    assert "可接受亏损" in text and "5%" in text
+    assert "更倾向于" in text
+    assert "不因为已经亏损就一次性加仓摊薄" in text
+    assert "沪深300" in text and "适中" in text
+    assert "不提供买卖建议" in text
+    assert "要不要现在做一份风险评估" not in text  # already assessed: do not ask again
+    assert validate_explanation(text, facts) == []
 
 
 # ---------------------------------------------------------------------------

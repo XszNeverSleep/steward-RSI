@@ -7,6 +7,14 @@ import re
 from datetime import date
 from pathlib import Path
 
+from personal_agent.agents.financial.allocation.calculator import build_allocation, level_allocation
+from personal_agent.agents.financial.allocation.models import (
+    LEVEL_CN,
+    Allocation,
+    AllocationInputs,
+    RiskLevel,
+)
+from personal_agent.agents.financial.allocation.questionnaire import max_loss_of_answers
 from personal_agent.agents.financial.market.calculator import (
     HIGH_THRESHOLD,
     LOW_THRESHOLD,
@@ -18,10 +26,12 @@ from personal_agent.agents.financial.market.models import (
     ExplanationFacts,
     FactBlock,
     FactNumber,
+    HoldingFact,
     Kind,
     MarketData,
     ProductStatus,
     SafetyLevel,
+    ValuationLabel,
     ValuationMetric,
 )
 from personal_agent.agents.financial.market.state import MARKET_LABEL, PERIOD_LABEL, TurnPlan
@@ -35,6 +45,7 @@ SOURCE_NAME = "AKShare"
 NOT_FUTURE = "不代表未来"
 HISTORY_NOT_FUTURE = "历史表现不代表未来"
 ASSESSMENT = "风险偏好测评"
+ASSESSMENT_QUESTION = "要不要现在做一份风险评估（风险偏好测评）？"
 NO_REASON = "暂不提供涨跌原因分析"
 CLOSING = "以上仅陈述历史数据，不代表未来走势。"
 MUST_ALL_LIMIT = 6
@@ -257,6 +268,138 @@ def _signed_opt(value: float | None) -> str:
     return "—" if value is None else f"{value:+.2f}%"
 
 
+def _holdings_block(holdings: list[HoldingFact]) -> FactBlock:
+    """P&L the user stated this turn, kept as facts so the explanation may quote it."""
+    library = catalog()
+    lines = ["用户本轮自述的持仓盈亏（来自用户原话，不是系统算出的行情数据）："]
+    numbers: list[FactNumber] = []
+    for i, h in enumerate(holdings, start=1):
+        name = library[h.instrument].name if h.instrument in library else h.instrument
+        lines.append(f"{name}：持仓盈亏 {_signed(h.pnl_pct)}。")
+        numbers.append(_n(f"pnl_{i}", f"{name}持仓盈亏", h.pnl_pct, "%", must=True))
+    return FactBlock(key="holdings", title="你的持仓盈亏", lines=lines, numbers=numbers)
+
+
+def _metric_gap_block(names: list[str]) -> FactBlock:
+    asked = "、".join(dict.fromkeys(names))
+    return FactBlock(
+        key="metric_gap",
+        title="估值指标覆盖",
+        lines=[
+            "目前估值数据只有 PE-TTM、PB 的近 10 年分位（仅 A 股主要指数），以及没有 PE/PB 数据的品种的历史价格位置。",
+            f"{asked}：没有可靠数据源，本次不提供该指标，也不会用价格位置或其它估值指标代替它。",
+        ],
+    )
+
+
+def _risk_profile(record: dict | None) -> tuple[FactBlock, RiskLevel, Allocation] | None:
+    """The completed F5 assessment, rendered as the basis for a directional view."""
+    if not isinstance(record, dict):
+        return None
+    try:
+        level = RiskLevel(str(record.get("level") or ""))
+    except ValueError:
+        return None
+    cap = max_loss_of_answers(record.get("answers") or {})
+    if cap is not None:
+        allocation = build_allocation(level, AllocationInputs(max_loss=cap)).final
+    else:
+        allocation = level_allocation(level)
+    level_cn = str(record.get("level_cn") or LEVEL_CN[level])
+    score = _int_or_none(record.get("score"))
+    assessed_at = str(record.get("assessed_at") or "")
+    expires_on = str(record.get("expires_on") or "")
+    head = f"你已完成{ASSESSMENT}：{level_cn}"
+    if score is not None:
+        head += f"（{score} 分）"
+    if assessed_at or expires_on:
+        head += f"（测评日期 {assessed_at or '—'}，有效期至 {expires_on or '—'}）"
+    lines = [
+        head + "。",
+        (
+            f"按你的等级和可接受亏损，大类配置参考为 现金 {allocation.cash:.1f}% / "
+            f"固收 {allocation.fixed_income:.1f}% / 权益 {allocation.equity:.1f}%，"
+            f"估算回撤上限约 {allocation.drawdown:.2f}%。"
+            if cap is not None else
+            f"按这个等级，大类配置参考为 现金 {allocation.cash:.1f}% / "
+            f"固收 {allocation.fixed_income:.1f}% / 权益 {allocation.equity:.1f}%，"
+            f"估算回撤上限约 {allocation.drawdown:.2f}%。"
+        ),
+        "这是风险等级对应的配置口径，不是对你现有持仓的直接评分，也不预测未来涨跌。",
+    ]
+    if cap is not None:
+        lines.append(
+            f"你在测评里选的可接受亏损是 {cap * 100:.0f}%；上面的权益比例和回撤上限按这个更严的约束计算。"
+        )
+    numbers = [
+        _n("risk_cash", "参考现金", allocation.cash, "%"),
+        _n("risk_fixed", "参考固收", allocation.fixed_income, "%"),
+        _n("risk_equity", "参考权益", allocation.equity, "%", must=True),
+        _n("risk_drawdown", "估算回撤上限", allocation.drawdown, "%", must=True),
+    ]
+    if cap is not None:
+        numbers.append(_n("risk_max_loss", "可接受亏损", cap * 100, "%", must=True))
+    if score is not None:
+        numbers.append(_n("risk_score", "风险测评分数", float(score), "分", must=True))
+    return FactBlock(key="risk_profile", title="你的风险测评", lines=lines, numbers=numbers), level, allocation
+
+
+def _int_or_none(value: object) -> int | None:
+    try:
+        return int(float(value))
+    except (TypeError, ValueError):
+        return None
+
+
+def _position_word(row) -> str:
+    return "价格位置" if row.metric == ValuationMetric.PRICE else "估值分位"
+
+
+def _stance_lines(level: RiskLevel, allocation: Allocation, plan: TurnPlan, data: MarketData) -> list[str]:
+    """Deterministic, conditional lean: what the risk level implies for these positions."""
+    lines: list[str] = []
+    library = catalog()
+    if plan.holdings:
+        pairs = [
+            f"{library[h.instrument].name if h.instrument in library else h.instrument} {h.pnl_pct:+.2f}%"
+            for h in plan.holdings
+        ]
+        lines.append("你自述的持仓盈亏：" + "、".join(pairs) + "。这是持仓状态，不是指数区间涨跌幅。")
+    low = [v for v in data.valuations if v.label == ValuationLabel.LOW]
+    high = [v for v in data.valuations if v.label == ValuationLabel.HIGH]
+    mid = [v for v in data.valuations if v.label == ValuationLabel.MID]
+    if low:
+        names = "、".join(f"{v.name}（{_position_word(v)}偏低）" for v in low)
+        lines.append(
+            f"{names}：位置偏低不等于低风险。在{LEVEL_CN[level]}下，更倾向于把它当作高波动资产，"
+            "控制单一市场仓位，不因为已经亏损就一次性加仓摊薄。"
+        )
+    if high:
+        names = "、".join(f"{v.name}（{_position_word(v)}偏高）" for v in high)
+        lines.append(
+            f"{names}：在{LEVEL_CN[level]}下，更倾向于小幅降低这部分权益暴露并再平衡，而不是继续追高。"
+        )
+    if mid:
+        names = "、".join(f"{v.name}（{_position_word(v)}适中）" for v in mid)
+        lines.append(
+            f"{names}：在{LEVEL_CN[level]}下，更倾向于继续持有并设再平衡阈值，不因为短期盈亏频繁操作。"
+        )
+    if allocation.equity > 0:
+        lines.append(
+            f"按{LEVEL_CN[level]}的配置口径，权益类参考比例约 {allocation.equity:.1f}%；"
+            "如果这些指数合计已经明显超过这个比例，更倾向于分批把超出部分调回固收/现金，而不是继续加仓。"
+        )
+    else:
+        lines.append(
+            f"按{LEVEL_CN[level]}的配置口径，权益类参考比例为 0%；更倾向于优先降低股票/指数类暴露。"
+        )
+    lines.append(
+        "如果你能补充这些指数各自的仓位金额或占可投资资产的比例，我可以把“是否需要卖”进一步拆成具体的再平衡动作；"
+        "现在只能按你自述的盈亏和公开数据给方向。"
+    )
+    return lines
+
+
 def _unsupported_block(data: MarketData, estimate: bool) -> tuple[FactBlock, list[str]]:
     lines: list[str] = []
     required: list[str] = []
@@ -336,10 +479,15 @@ def _daily_block(data: MarketData) -> FactBlock:
     return FactBlock(key="daily", title="逐日走势", lines=lines, numbers=numbers)
 
 
-def build_facts(plan: TurnPlan, data: MarketData, status: ProductStatus, prior_cache: date | None) -> ExplanationFacts:
+def build_facts(
+    plan: TurnPlan, data: MarketData, status: ProductStatus, prior_cache: date | None,
+    assessment: dict | None = None,
+) -> ExplanationFacts:
     blocks: list[FactBlock] = []
     required: list[str] = []
     flags = set(plan.flags)
+    risk = _risk_profile(assessment)
+    assessed = risk is not None
     if status == ProductStatus.NEED_INFO:
         blocks.append(FactBlock(key="questions", title="需要你补充", lines=plan.questions))
         asks = [word for label, word in ((MARKET_LABEL, "市场"), (PERIOD_LABEL, "时间")) if label in plan.missing]
@@ -409,6 +557,17 @@ def build_facts(plan: TurnPlan, data: MarketData, status: ProductStatus, prior_c
         block, phrases = _valuation_block(data)
         blocks.append(block)
         required += phrases
+    if plan.holdings:
+        blocks.append(_holdings_block(plan.holdings))
+    if plan.unsupported_metrics:
+        blocks.append(_metric_gap_block(plan.unsupported_metrics))
+        required.append("没有可靠数据源")
+    if risk is not None and (flags & {"advice", "prediction"} or plan.holdings):
+        blocks.append(risk[0])
+        blocks.append(FactBlock(
+            key="stance", title="结合风险等级的倾向",
+            lines=_stance_lines(risk[1], risk[2], plan, data),
+        ))
     if data.technicals:
         blocks.append(_technical_block(data))
     elif "threshold_rule" in flags:
@@ -439,20 +598,41 @@ def build_facts(plan: TurnPlan, data: MarketData, status: ProductStatus, prior_c
         if "prediction" in flags:
             lines.append("我只陈述历史数据，不做任何预测。")
         if "advice" in flags:
-            lines.append(f"{HISTORY_NOT_FUTURE}，我不对买入、卖出或仓位给出建议；把资金集中押在单一市场，波动和风险都会明显增加。")
-            lines.append("估值分位只描述历史位置；配置规则中估值偏低不会上调权益比例，只有估值偏高时才会小幅下调。")
+            lines.append(f"{HISTORY_NOT_FUTURE}；我不提供买卖建议，也不写具体买卖点位或代你下单。")
+            if risk is not None:
+                lines.append(
+                    f"你已完成{ASSESSMENT}：{LEVEL_CN[risk[1]]}。下面按这个等级给出倾向性判断，"
+                    "最终是否操作由你决定。"
+                )
+            else:
+                lines.append(
+                    "把资金集中押在单一市场，波动和风险都会明显增加；"
+                    "估值分位只描述历史位置，配置规则中估值偏低不会上调权益比例，只有估值偏高时才会小幅下调。"
+                )
+                lines.append(
+                    f"仓位应由你的风险等级决定：可以先做一份{ASSESSMENT}，再按等级参考现金、固收、权益的大类配置比例。"
+                )
         else:
             lines.append(f"{HISTORY_NOT_FUTURE}。")
-        lines.append(f"仓位应由你的风险等级决定：可以先做一份{ASSESSMENT}，再按等级参考现金、固收、权益的大类配置比例。")
-        blocks.append(FactBlock(key="advice", title="不提供买卖建议", lines=lines))
+        blocks.append(FactBlock(key="advice", title="结论与边界", lines=lines))
         required += [HISTORY_NOT_FUTURE, ASSESSMENT]
     if data.sources:
         block, phrases = _source_block(data, prior_cache)
         blocks.append(block)
         required += phrases
-    if data.returns or data.drawdowns or data.latest or data.valuations or data.technicals:
-        blocks.append(FactBlock(key="closing", title="结尾", lines=[CLOSING]))
-        required.append(NOT_FUTURE)
+    has_market = bool(
+        data.returns or data.drawdowns or data.latest or data.valuations or data.technicals
+    )
+    wants_assessment = bool(flags & {"advice", "prediction"}) and not assessed
+    if has_market or wants_assessment:
+        closing = [CLOSING] if has_market else []
+        if wants_assessment:
+            closing.append(ASSESSMENT_QUESTION)
+        blocks.append(FactBlock(key="closing", title="结尾", lines=closing))
+        if has_market:
+            required.append(NOT_FUTURE)
+        if wants_assessment:
+            required.append(ASSESSMENT_QUESTION)
     return ExplanationFacts(
         status=status,
         safety_level=plan.safety_level,

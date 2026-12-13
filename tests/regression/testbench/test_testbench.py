@@ -542,7 +542,9 @@ async def test_run_thinking_reaches_agent_m0_and_judge(tmp_path, monkeypatch, en
     recorder = Recorder()
     judge = await manager._judge_fn(Judge(), recorder, thinking_enabled=enabled)
     await judge("system", "合成测试")
-    assert requests[0].params["reasoning_effort"] == ("high" if enabled else "no_think")
+    # The judge is deliberately decoupled from the Agent's thinking toggle: a high-reasoning
+    # judge spent its output budget on reasoning and returned empty JSON (inconclusive).
+    assert requests[0].params["reasoning_effort"] == "no_think"
 
 
 async def test_vision_m0_sends_local_image_and_records_only_hash(tmp_path, monkeypatch):

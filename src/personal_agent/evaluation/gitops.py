@@ -5,6 +5,7 @@ from __future__ import annotations
 import os
 import re
 import subprocess
+from datetime import UTC, datetime
 from pathlib import Path
 
 GIT_TIMEOUT_S = 120
@@ -63,6 +64,37 @@ def apply_code_diff(repo: Path, parent: str, version: str) -> list[str]:
         raise GitError(f"补丁与当前工作区冲突，未修改任何文件：{exc}") from exc
     git(repo, "apply", "-", input_text=patch)
     return files
+
+
+def switch_workspace_tree(repo: Path, commit: str) -> tuple[str, list[str]]:
+    """Replace the code paths with the version's tree, backing up the current workspace first.
+
+    Returns (backup_ref, files that differ between the backup and the target version). The backup
+    ref keeps the uncommitted work recoverable; the index is staged to mirror the target tree.
+    """
+    if not re.fullmatch(r"[0-9a-f]{7,40}", commit):
+        raise GitError("非法提交")
+    ref = f"refs/rsi/workspace-backup/{datetime.now(UTC).strftime('%Y%m%d-%H%M%S')}-{os.urandom(3).hex()}"
+    backup = snapshot_workspace(repo, f"workspace backup before switching to {commit[:8]}", ref)
+    version_roots = set(git(repo, "ls-tree", "--name-only", commit).splitlines()) & set(SNAPSHOT_PATHS)
+    paths = [path for path in SNAPSHOT_PATHS if (repo / path).exists() or path in version_roots]
+    if not paths:
+        return ref, []
+    version_files = set(git(repo, "ls-tree", "-r", "--name-only", commit, "--", *paths).splitlines())
+    current_files = set(git(repo, "ls-files", "--", *paths).splitlines())
+    removed = sorted(current_files - version_files)
+    checkout_roots = [path for path in paths if path in version_roots]
+    if checkout_roots:
+        git(repo, "checkout", commit, "--", *checkout_roots)
+    for path in removed:
+        target = repo / path
+        if target.is_file() or target.is_symlink():
+            target.unlink()
+    git(repo, "add", "-A", "--", *paths)
+    changed = sorted(set(
+        git(repo, "diff", "--name-only", backup, commit, "--", *paths).splitlines()
+    ))
+    return ref, changed
 
 
 def worktree_root(repo: Path) -> Path:

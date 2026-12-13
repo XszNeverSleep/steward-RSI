@@ -44,6 +44,7 @@ def _base_verdict(row: dict) -> str:
 def targeted_result(baseline_rows: list[dict], candidate_rows: list[dict]) -> dict:
     base, cand = _by_id(baseline_rows), _by_id(candidate_rows)
     shared = sorted(set(base) & set(cand))
+    failed_baseline = [i for i in shared if _base_verdict(base[i]) == "fail"]
     return {
         "cases": len(shared),
         "fixed": [i for i in shared if _base_verdict(base[i]) == "fail" and cand[i]["verdict"] == "pass"],
@@ -51,6 +52,8 @@ def targeted_result(baseline_rows: list[dict], candidate_rows: list[dict]) -> di
         "unusable": [i for i in shared if _base_verdict(base[i]) not in {"fail", "pass"}
                      or cand[i]["verdict"] not in {"fail", "pass"}],
         "regressed": [i for i in shared if _base_verdict(base[i]) == "pass" and cand[i]["verdict"] != "pass"],
+        "failed_baseline": failed_baseline,
+        "shared": shared,
     }
 
 
@@ -98,6 +101,16 @@ def evaluate(
             check("审定的对话已在新旧版本各重放一遍", replayed["cases"] > 0, f"可逐条对照 {replayed['cases']} 条")
             check("候选没有把原本通过的对话改坏", not replayed["regressed"],
                   "；".join(replayed["regressed"][:8]) or "无退化", cases=replayed["regressed"])
+            check("人工判定失败的对话至少修复一条", not replayed["failed_baseline"] or bool(replayed["fixed"]),
+                  f"人工失败 {len(replayed['failed_baseline'])} 条，修复 {len(replayed['fixed'])} 条",
+                  cases=replayed["still_failing"])
+            cand = _by_id(candidate_rows)
+            criteria_failed = sorted({
+                cid for cid in replayed["shared"] if cand.get(cid, {}).get("criteria_failed")
+            })
+            check("人工备注/目标作为重放验收项", not criteria_failed,
+                  "；".join(str(cand.get(cid, {}).get("criteria_failed"))[:120] for cid in criteria_failed[:5])
+                  or "无", cases=criteria_failed)
             check("重放对比（修复 / 退化 / 仍失败）", True,
                   f"修复 {len(replayed['fixed'])} 条，退化 {len(replayed['regressed'])} 条，"
                   f"仍失败 {len(replayed['still_failing'])} 条", level="info")

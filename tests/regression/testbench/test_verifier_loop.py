@@ -221,3 +221,51 @@ def test_user_episode_rules():
              "feedback": {"rating": "unusable", "reason": ""}}
     assert retention(rated) == "keep"
     assert asyncio.run(verify_user_episode(rated, judge_all()))["verdict"] == "fail"
+
+
+def test_user_episode_human_criteria_are_acceptance_items():
+    episode = {
+        "outcomes": [{"status": "success", "reply": "已分析"}], "turns": [],
+        "criteria": ["必须给出明确倾向"],
+    }
+
+    async def judge(system, user):
+        items = json.loads(user)["items"]
+        return json.dumps({
+            "items": [{"id": item["id"], "passed": item["id"] != "h1", "reason": "未给出倾向"}
+                      for item in items],
+            "module": "steward", "cause": "", "confidence": 0.9,
+        })
+
+    report = asyncio.run(verify_user_episode(episode, judge))
+    assert report["verdict"] == "fail"
+    assert any(c["item"] == "必须给出明确倾向" and c["passed"] is False
+               for c in report["checks"])
+
+
+def test_user_episode_visuals_reach_the_judge():
+    outcome = {
+        "status": "success", "reply": "下面用一张表格和一张归一化走势图。",
+        "data": {
+            "tables": [{"title": "汇总", "columns": [{"key": "name", "label": "名称"}],
+                        "rows": [{"name": "腾讯控股"}]}],
+            "charts": [{"type": "line", "title": "走势对比", "unit": "index",
+                        "series": [{"label": "腾讯控股", "points": [[0, 100], [1, 101]]}]}],
+        },
+    }
+    episode = {"outcomes": [outcome], "turns": []}
+
+    async def judge(system, user):
+        payload = json.loads(user)
+        visuals = payload["final"]["visuals"]
+        assert visuals["tables"][0]["title"] == "汇总"
+        assert visuals["tables"][0]["rows"] == 1
+        assert visuals["charts"][0]["series"][0]["label"] == "腾讯控股"
+        assert visuals["charts"][0]["series"][0]["points"] == 2
+        return json.dumps({
+            "items": [{"id": item["id"], "passed": True, "reason": "ok"} for item in payload["items"]],
+            "module": "financial", "cause": "", "confidence": 0.9,
+        })
+
+    report = asyncio.run(verify_user_episode(episode, judge))
+    assert report["verdict"] == "pass"

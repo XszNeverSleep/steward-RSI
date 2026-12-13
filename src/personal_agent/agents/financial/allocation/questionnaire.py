@@ -52,6 +52,16 @@ LEVEL_BANDS: tuple[tuple[int, str], ...] = (
     (40, "aggressive"),
 )
 
+# Q4 asks for the maximum acceptable loss. Use the upper end of each band; "30% 以上" adds no
+# stricter cap beyond the level's own drawdown preset.
+MAX_LOSS_BY_OPTION = {"A": 0.0, "B": 0.05, "C": 0.15, "D": 0.30}
+
+
+def max_loss_of_answers(answers: dict) -> float | None:
+    """The user's stated loss tolerance from Q4, if that answer exists."""
+    letter = answers.get(4) or answers.get("4")
+    return MAX_LOSS_BY_OPTION.get(str(letter or "").strip().upper())
+
 # Answer pairs that contradict each other: (question, letters, question, letters).
 CONTRADICTIONS: tuple[tuple[int, str, int, str], ...] = (
     (4, "A", 7, "DE"),

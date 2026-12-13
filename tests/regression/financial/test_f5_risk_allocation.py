@@ -30,6 +30,7 @@ from personal_agent.agents.financial.allocation.extraction import apply_override
 from personal_agent.agents.financial.allocation.models import (
     AllocationInputs,
     Assessment,
+    AssessmentResult,
     ExtractionResult,
     Intent,
     ProductStatus,
@@ -506,6 +507,25 @@ def test_product_advice_facts_give_ratios_instead_of_capability_boundary():
     assert "10.0%" in text and "71.3%" in text and "18.7%" in text and "9.99%" in text
     assert "只提供现金" not in text and "产品边界" not in text
     assert "具体产品需要自行判断" not in text
+    assert validate_explanation(text, facts) == [], text
+
+
+def test_product_advice_with_an_assessment_uses_the_users_level():
+    assessment = AssessmentResult(
+        level=RiskLevel.BALANCED, level_cn="平衡型", total_score=27, scores=[],
+        assessed_at=TODAY, expires_on=date(2027, 6, 1),
+    )
+    data = RiskData(
+        state=RiskState(assessment=Assessment(level="balanced", assessed_at=TODAY, answers={4: "B"})),
+        sub_functions=["F5.2"], assessment=assessment,
+    )
+    facts = build_facts(data, ProductStatus.SUCCESS, SafetyLevel.L2)
+    text = render_fallback(facts)
+    assert "按你的风险等级（平衡型）" in text
+    assert "可接受亏损是 5%" in text
+    assert "已按这个更严的上限" in text
+    assert "不需要再做一次风险测评" in text
+    assert "以平衡型为例" not in text
     assert validate_explanation(text, facts) == [], text
 
 

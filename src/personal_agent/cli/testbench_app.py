@@ -20,7 +20,13 @@ from pathlib import Path
 from personal_agent.cli.conversation_log import ConversationLog
 from personal_agent.cli.testbench_state import StateInspector
 from personal_agent.cli.testbench_wiring import steward_adapter
-from personal_agent.cli.wiring import REPO_ROOT, ensure_api_key, load_local_env
+from personal_agent.cli.wiring import (
+    REPO_ROOT,
+    build_health_store,
+    build_memory_store,
+    ensure_api_key,
+    load_local_env,
+)
 from personal_agent.evaluation.gitops import GitError
 from personal_agent.evaluation.testbench.admin_review import AdminReview
 from personal_agent.evaluation.testbench.conversations import ConversationManager
@@ -61,6 +67,7 @@ class TestbenchExtension:
         self.transcript = ConversationLog.open_default()
         self.admin = AdminReview(
             repo, self.transcript, self.manager.judge_factory, self._chat_adapter,
+            memory_loader=self._owner_memory,
         ) if self.transcript is not None else None
         if self.admin is not None:
             self.admin.recover()  # a restart must not leave a review stuck at "judging"
@@ -92,6 +99,16 @@ class TestbenchExtension:
     def _chat_adapter(self, version_id: str):
         return self.pool.adapter(version_id, agent="steward",
                                  options={"thinking_enabled": True, "media_mode": "simulated"})
+
+    def _owner_memory(self, owner: str) -> dict | None:
+        """Current long-term memory for an owner, for units logged before memory snapshots."""
+        try:
+            if getattr(self, "_health_store", None) is None:
+                self._health_store = build_health_store()
+            view = build_memory_store(self._health_store, owner=owner).view()
+        except Exception:  # noqa: BLE001 - replay must still run without long-term memory
+            return None
+        return view if (view.get("facts") or view.get("domain_state")) else None
 
     def _optimizer_backend(self):
         # PA_OPTIMIZER_COMMAND 可指向不在 PATH 里的 tclaude（例如 ~/.local/bin/tclaude）。
@@ -223,6 +240,22 @@ class TestbenchExtension:
             if self.optimizer.running:
                 raise ValueError("Optimizer 任务正在执行，完成后再应用")
             return self.versions.apply_to_workspace(m.group(1))
+        if route == "/api/workspace/switch":
+            if body.get("confirm") is not True:
+                raise ValueError("切换工作区版本需要在弹窗中确认")
+            if self.manager.active:
+                raise ValueError(f"还有 {len(self.manager.active)} 个评测在运行，完成或取消后再切换")
+            if self.optimizer.running:
+                raise ValueError("Optimizer 任务正在执行，完成后再切换")
+            return self.versions.switch_workspace(str(body.get("version_id") or ""))
+        if route == "/api/workspace/register":
+            if body.get("confirm") is not True:
+                raise ValueError("登记工作区版本需要在弹窗中确认")
+            if self.manager.active:
+                raise ValueError(f"还有 {len(self.manager.active)} 个评测在运行，完成或取消后再登记")
+            if self.optimizer.running:
+                raise ValueError("Optimizer 任务正在执行，完成后再登记")
+            return self.versions.register_workspace(str(body.get("summary") or ""))
         if route == "/api/state/calibrate":
             return self.inspector.calibrate(body)
         if route == "/api/conversations":

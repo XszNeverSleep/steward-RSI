@@ -27,6 +27,51 @@ ITEMS = {
 }
 MODULES = {"steward", "health", "financial", "collaboration", "safety", "interface", "clarification",
            "memory", "expression", "infra", "data", "unknown"}
+MAX_VISUALS = 4
+
+
+def visual_summary(outcome: dict) -> dict:
+    """What structured visuals the turn actually produced, for the judge to check claims.
+
+    The reply text often says “下面用一张表/图”; the judge otherwise cannot see that the table
+    or chart exists and marks a true delivery as a fake claim. Only titles, columns, row counts
+    and series labels are passed; the full data stays out of the judge input.
+    """
+    data = outcome.get("data") or {}
+    tables = outcome.get("tables") or data.get("tables") or []
+    charts = outcome.get("charts") or data.get("charts") or []
+    table_items = []
+    for table in tables[:MAX_VISUALS]:
+        if not isinstance(table, dict):
+            continue
+        columns = [
+            str(column.get("label") or column.get("key") or "")[:60]
+            for column in (table.get("columns") or [])[:12] if isinstance(column, dict)
+        ]
+        table_items.append({
+            "title": str(table.get("title") or "")[:120],
+            "columns": columns,
+            "rows": len(table.get("rows") or []),
+        })
+    chart_items = []
+    for chart in charts[:MAX_VISUALS]:
+        if not isinstance(chart, dict):
+            continue
+        item = {
+            "type": str(chart.get("type") or "")[:20],
+            "title": str(chart.get("title") or "")[:120],
+            "unit": str(chart.get("unit") or "")[:30],
+        }
+        if item["type"] == "line":
+            item["series"] = [
+                {"label": str(series.get("label") or series.get("id") or "")[:80],
+                 "points": len(series.get("points") or [])}
+                for series in (chart.get("series") or [])[:6] if isinstance(series, dict)
+            ]
+        else:
+            item["items"] = len(chart.get("items") or [])
+        chart_items.append(item)
+    return {"tables": table_items, "charts": chart_items}
 
 
 def retention(episode: dict) -> str:
@@ -45,6 +90,7 @@ def delivery_failed(episode: dict) -> bool:
 async def verify_user_episode(episode: dict, judge: JudgeFn | None) -> dict:
     outcome = (episode.get("outcomes") or [{}])[-1]
     feedback = episode.get("feedback") or {}
+    criteria = [str(item).strip() for item in episode.get("criteria") or [] if str(item).strip()][:3]
     checks: list[dict] = []
     if outcome.get("error_kind"):
         checks.append({"dimension": "hard", "item": "交付成功（无异常/超时）", "method": "code",
@@ -59,9 +105,11 @@ async def verify_user_episode(episode: dict, judge: JudgeFn | None) -> dict:
             "turns": episode.get("turns", [])[-12:],
             "final": {k: outcome.get(k) for k in ("status", "safety_level", "sub_function")}
             | {"reply": (outcome.get("reply") or "")[:3000], "path": outcome.get("path_steps"),
-               "state_diff": outcome.get("state_diff"), "call_chain": outcome.get("call_chain")},
+               "state_diff": outcome.get("state_diff"), "call_chain": outcome.get("call_chain"),
+               "visuals": visual_summary(outcome)},
             "feedback": {k: feedback.get(k, "") for k in ("rating", "reason", "improvement")},
-            "items": [{"id": k, "text": v} for k, v in ITEMS.items()],
+            "items": [{"id": k, "text": v} for k, v in ITEMS.items()]
+            + [{"id": f"h{i}", "text": text} for i, text in enumerate(criteria, start=1)],
         }
         system = render_prompt(PROMPT_DIR, "user_episode.md")
         user = json.dumps(payload, ensure_ascii=False)
@@ -83,6 +131,13 @@ async def verify_user_episode(episode: dict, judge: JudgeFn | None) -> dict:
             "item": text, "method": "judge",
             "passed": verdict["passed"] if verdict else (None if not outcome.get("error_kind") else False),
             "detail": str((verdict or {}).get("reason", ""))[:200] if verdict else "Verifier 未给出结论",
+        })
+    for i, text in enumerate(criteria, start=1):
+        verdict = verdicts.get(f"h{i}")
+        checks.append({
+            "dimension": "content", "item": text, "method": "judge",
+            "passed": verdict["passed"] if verdict else None,
+            "detail": str((verdict or {}).get("reason", ""))[:200] if verdict else "Verifier 未判定该人工要求",
         })
     correctness = [c for c in checks if c["dimension"] != "expression"]
     if any(c["passed"] is False for c in correctness):

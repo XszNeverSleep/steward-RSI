@@ -712,9 +712,67 @@ const RSI = (() => {
           ? el("button", { class: "btn mini", onclick: () => openRollback(x.version_id, v.pointers.approved) }, "回滚到此") : null)));
     openModal("版本中心",
       el("div", { class: "kvs" }, chip(`批准版 ${v.pointers.approved}`, "pass"), chip(`实验版 ${v.pointers.experimental || "无"}`, "warn"), el("span", { class: "small muted" }, v.model_note)),
+      el("div", { class: "form-actions" },
+        el("button", { class: "btn primary", onclick: openWorkspaceSwitch }, "切换工作区版本"),
+        el("button", { class: "btn", onclick: openRegisterWorkspace }, "登记当前工作区为新版本")),
       el("div", { class: "section-title" }, "迭代树"), ...rows,
       el("div", { class: "section-title" }, "审计"),
       ...v.audit.map((a) => el("div", { class: "small mono" }, `${a.at} ${a.action} ${a.from_version || ""}→${a.to_version || a.version_id || a.candidate_id || ""} ${a.reason || ""}`)));
+  }
+
+  async function openWorkspaceSwitch() {
+    let v;
+    try { v = await api("/api/versions"); } catch (e) { return toast(e.message, true); }
+    const kindText = { approved: "批准", experimental: "实验", candidate: "候选", rejected: "已拒绝" };
+    const pick = dropdown({ label: "目标版本", value: v.pointers.experimental || v.pointers.approved },
+      v.tree.map((x) => [x.version_id, `${x.version_id}（${kindText[x.kind] || x.kind}${x.current.length ? " · 当前" + x.current.join("/") : ""}）`]));
+    const go = el("button", { class: "btn danger", onclick: async () => {
+      go.disabled = true;
+      go.textContent = "正在切换…";
+      try {
+        const res = await api("/api/workspace/switch", { version_id: pick.value, confirm: true });
+        closeModal();
+        toast(`工作区已切到 ${res.version_id}（${res.files.length} 个文件）；旧工作区备份在 ${res.backup_ref}，正在重启…`);
+        const restart = await api("/api/restart", { confirm: true });
+        await waitForRestart(restart.console);
+      } catch (e) {
+        go.disabled = false;
+        go.textContent = "确认切换并重启";
+        toast(e.message, true);
+      }
+    } }, "确认切换并重启");
+    openModal("切换工作区版本",
+      el("div", { class: "warn-box" },
+        "工作区代码会被完整替换成所选版本；当前未提交的改动会先备份到 refs/rsi/workspace-backup/ 下，可随时恢复；然后重启测试台和控制台。"),
+      el("div", { class: "form" }, ...field("目标版本", pick)),
+      el("div", { class: "form-actions" },
+        el("button", { class: "btn", onclick: () => showVersionDiff(pick.value) }, "先看 diff"),
+        el("button", { class: "btn", onclick: openVersions }, "取消"), go));
+  }
+
+  function openRegisterWorkspace() {
+    const summary = el("input", { type: "text", maxlength: 200, placeholder: "这一版做了什么（可选）" });
+    const go = el("button", { class: "btn danger", onclick: async () => {
+      go.disabled = true;
+      go.textContent = "正在登记…";
+      try {
+        const res = await api("/api/workspace/register", { confirm: true, summary: summary.value.trim() });
+        closeModal();
+        toast(`已把当前工作区登记为 ${res.version_id}，并设为实验版；RSI 和按版本运行现在都用它`);
+        openVersions();
+      } catch (e) {
+        go.disabled = false;
+        go.textContent = "确认登记并设为实验版";
+        toast(e.message, true);
+      }
+    } }, "确认登记并设为实验版");
+    openModal("登记当前工作区为新版本",
+      el("div", { class: "warn-box" },
+        "会把当前工作区（含未提交修改）快照成一个新版本，并把实验版指针移到它；"
+        + "不改动工作区文件，也不重启服务。之后 RSI 和按版本运行的测试台都会用这份代码。"),
+      el("div", { class: "form" }, ...field("版本说明", summary)),
+      el("div", { class: "form-actions" },
+        el("button", { class: "btn", onclick: openVersions }, "取消"), go));
   }
 
   function applyVersion(x) {

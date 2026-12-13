@@ -101,12 +101,14 @@ class _AgentProbe:
 
 def case_goal(case: Case) -> tuple[str, str]:
     """(goal, media_mode). The leading state block becomes seed state; pictures stay descriptions."""
-    goal = parse_fixture(case.goal_text).goal
+    text = case.goal_text
     if not case.image_descriptions:
-        return goal, case.media_mode or ""
+        return parse_fixture(text).goal, case.media_mode or ""
+    # Replace before parse_fixture: the placeholder is a leading annotation, and leaving it in
+    # makes parse_fixture turn it into "(补充：用户上传了一张图片)" so the description is lost.
     for description in case.image_descriptions:
-        goal = goal.replace(IMAGE_PLACEHOLDER, f"（图片内容的文字描述：{description}）", 1)
-    return goal, "description_text"
+        text = text.replace(IMAGE_PLACEHOLDER, f"（图片内容的文字描述：{description}）", 1)
+    return parse_fixture(text).goal, "description_text"
 
 
 class StewardHarness:
@@ -207,10 +209,15 @@ class StewardAdapter:
 
     # ---------------------------------------------------------------- user conversations
     async def chat_turn(self, session_id: str, recorder: Recorder, *, text: str = "",
-                        answers: dict | None = None) -> AgentOutcome:
-        """One user turn in an isolated conversation (session-scoped stores, this code version)."""
+                        answers: dict | None = None, memory: dict | None = None,
+                        profile: dict | None = None) -> AgentOutcome:
+        """One user turn in an isolated conversation (session-scoped stores, this code version).
+
+        ``memory``/``profile`` seed a replay with the long-term state the user already had; they
+        are only applied when the conversation is created, never overwriting a live session.
+        """
         harness = self.chats.pop(session_id, None) or StewardHarness(
-            self.registry_factory, self.context_factory
+            self.registry_factory, self.context_factory, memory=memory, profile=profile
         )
         self.chats[session_id] = harness
         while len(self.chats) > 50:
@@ -262,8 +269,10 @@ class StewardAdapter:
         outcome.data = json.loads(
             json.dumps(
                 {"steps": so.get("steps") or [], "sections": so.get("sections") or [],
-                 "ask": so.get("ask"), "memory": {"saved": (so.get("memory") or {}).get("saved"),
-                                                  "used": (so.get("memory") or {}).get("used")}},
+                 "ask": so.get("ask"),
+                 "charts": so.get("charts") or [], "tables": so.get("tables") or [],
+                 "memory": {"saved": (so.get("memory") or {}).get("saved"),
+                            "used": (so.get("memory") or {}).get("used")}},
                 default=str,
             )
         )

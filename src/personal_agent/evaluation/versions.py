@@ -32,6 +32,7 @@ from personal_agent.evaluation.gitops import (
     ensure_worktree,
     git,
     snapshot_workspace,
+    switch_workspace_tree,
     worktree_root,
 )
 
@@ -105,6 +106,36 @@ class VersionCenter:
     def state(self) -> dict:
         state = self.ensure_baseline()
         return state | {"model_note": "HY4 服务模型及推理参数固定，不随版本变化"}
+
+    def register_workspace(self, summary: str = "") -> dict:
+        """Snapshot the current working tree as the new experimental version.
+
+        Used after a human edits prompts/harness code in the workspace: RSI and versioned runs
+        otherwise keep testing the last registered commit.
+        """
+        self.ensure_baseline()
+        with self._locked():
+            state = self._read()
+            parent = state["pointers"].get("experimental") or state["pointers"]["approved"]
+            version_id = self._next_version_id(state)
+            commit = snapshot_workspace(
+                self.repo, f"agent-system {version_id} (workspace snapshot)",
+                f"refs/rsi/versions/{version_id}",
+            )
+            state["versions"][version_id] = {
+                "version_id": version_id,
+                "name": f"agent-system-{version_id}",
+                "commit": commit,
+                "parent": parent,
+                "kind": "experimental",
+                "origin": "workspace_snapshot",
+                "created_at": now_iso(),
+                "summary": (summary or "当前工作区快照（含未提交修改）")[:400],
+            }
+            state["pointers"]["experimental"] = version_id
+            self._audit(state, "register_workspace", version_id=version_id, parent=parent, commit=commit)
+            self._write(state)
+            return {"version_id": version_id, "commit": commit, "pointers": state["pointers"]}
 
     def version(self, version_id: str) -> dict:
         if not VERSION_ID.match(version_id or ""):
@@ -285,6 +316,23 @@ class VersionCenter:
         if files:
             self._audit_safe("apply_workspace", version_id=version_id, parent=parent, files=len(files))
         return {"version_id": version_id, "parent": parent, "commit": info["commit"], "files": files}
+
+    def switch_workspace(self, version_id: str) -> dict:
+        """Replace the workspace with this version's tree, keeping a backup ref of the old one."""
+        info = self.version(version_id)
+        try:
+            backup_ref, changed = switch_workspace_tree(self.repo, info["commit"])
+        except GitError as exc:
+            raise VersionError(str(exc)) from exc
+        self._audit_safe("switch_workspace", version_id=version_id,
+                         commit=info["commit"], backup=backup_ref, files=len(changed))
+        return {
+            "version_id": version_id,
+            "commit": info["commit"],
+            "parent": info.get("parent"),
+            "files": changed,
+            "backup_ref": backup_ref,
+        }
 
     def _audit_safe(self, action: str, **detail) -> None:
         with self._locked():

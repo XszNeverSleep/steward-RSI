@@ -2,9 +2,35 @@
 
 from datetime import date
 
+from personal_agent.evaluation.testbench.dataset import Case
 from personal_agent.evaluation.testbench.fixtures import parse_fixture
+from personal_agent.evaluation.testbench.steward_adapter import case_goal
 
 DAY = date(2026, 12, 4)
+
+
+def test_image_description_survives_the_leading_placeholder():
+    case = Case(
+        case_id="M0-01", ability="M0", user_input="📷 微信支付成功页",
+        goal_text="[用户上传了一张图片] 中午的饭钱，帮我看看识别得对不对",
+        image_descriptions=["微信支付成功页：实付 ¥12.37，时间 12:47"],
+    )
+    goal, media_mode = case_goal(case)
+    assert "微信支付成功页：实付 ¥12.37，时间 12:47" in goal
+    assert "[用户上传了一张图片]" not in goal
+    assert media_mode == "description_text"
+
+
+def test_image_description_survives_after_a_history_annotation():
+    case = Case(
+        case_id="M0-01-D4", ability="M0", user_input="📷 午饭小票",
+        goal_text='[上文：用户刚说"午饭花了 40 多块"] [用户上传了一张图片] 就是这笔',
+        image_descriptions=["街角麻辣烫付款 ¥42.50，时间 12:31"],
+    )
+    goal, _ = case_goal(case)
+    assert "街角麻辣烫付款 ¥42.50" in goal
+    assert "午饭花了 40 多块" not in goal  # the history block is seeded separately
+
 
 
 def test_ledger_l1_matches_the_documented_fixture():

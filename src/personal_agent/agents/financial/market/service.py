@@ -12,6 +12,7 @@ from pydantic import ValidationError
 
 from personal_agent.agents.financial.market.calculator import (
     LINE_CHART_MAX,
+    SERIES_COLORS,
     Bar,
     bar_chart,
     daily_chart,
@@ -26,6 +27,7 @@ from personal_agent.agents.financial.market.calculator import (
     price_position,
     recovery,
     returns_table,
+    round2,
     slice_window,
     sort_returns,
     valuation,
@@ -416,6 +418,10 @@ def _emit(ctx: ExecutionContext, event: Any, payload: dict, stage: str) -> None:
 
 
 STOCK_RISK_NOTE = "以上为历史数据，不代表未来走势；不构成投资建议。"
+STOCK_COMPARE_INTRO = (
+    "这几只股票的关键区间指标已汇总到下面同一张表里；"
+    "同一张归一化走势图用不同颜色分别画出各股票（起点统一为 100，只比较涨跌幅度，不代替原始收盘价）。"
+)
 STOCK_DEFAULT_MONTHS = 3  # "最近走势" without a period: the last three months, not the whole history
 
 
@@ -503,10 +509,14 @@ async def _run_stocks(
             unique.append(stock)
 
     start = _stock_period(extraction, today) or minus_months(today, STOCK_DEFAULT_MONTHS)
+    # A comparison is answered with one shared table and one multi-series chart; otherwise every
+    # stock keeps its own close chart and per-day table.
+    compare = "compare" in flags
     explanations: list[str] = []
     charts: list[Chart] = []
     tables: list[dict] = []
     technicals: list[TechnicalRow] = []
+    compared: list[tuple[Stock, list[dict], dict]] = []
     loaded = 0
     for stock in unique:
         try:
@@ -519,9 +529,12 @@ async def _run_stocks(
         # trading calendars differ, so the window is cut by date, not by a number of trading days.
         window = [r for r in rows if r["date"] >= start.isoformat()] or rows[:1]
         explanations.append(_stock_explanation(stock, window, series, extraction, "", include_risk_note=False))
-        stock_charts, stock_tables = _stock_visuals(stock, window, series)
-        charts.extend(stock_charts)
-        tables.extend(stock_tables)
+        if compare:
+            compared.append((stock, window, series))
+        else:
+            stock_charts, stock_tables = _stock_visuals(stock, window, series)
+            charts.extend(stock_charts)
+            tables.extend(stock_tables)
         if wants_technical:
             unit = "港元" if stock.market == HK else "元"
             bars = [
@@ -548,6 +561,16 @@ async def _run_stocks(
             ctx, ErrorCode.MODEL_API_ERROR, "stock data unavailable",
             retryable=True, usage=_sum_usage(usages),
         )
+    if len(compared) >= 2:
+        tables.insert(0, _stock_comparison_table(compared))
+        charts.insert(0, _stock_comparison_chart(compared))
+        explanations.insert(0, STOCK_COMPARE_INTRO)
+    else:
+        # Only one stock was available: keep the ordinary single-stock visuals.
+        for stock, window, series in compared:
+            stock_charts, stock_tables = _stock_visuals(stock, window, series)
+            charts.extend(stock_charts)
+            tables.extend(stock_tables)
     if advice_note:
         explanations.append(advice_note)
     explanations.append(STOCK_RISK_NOTE)
@@ -586,6 +609,65 @@ def _stock_visuals(stock: Stock, window: list[dict], series: dict) -> tuple[list
         ],
     }
     return [chart], [table]
+
+
+def _stock_comparison_table(items: list[tuple[Stock, list[dict], dict]]) -> dict:
+    """One aligned row per stock: the same interval figures, side by side."""
+    names = "、".join(stock.name for stock, _, _ in items)
+    rows = []
+    for stock, bars, series in items:
+        first, last = bars[0], bars[-1]
+        change = (last["close"] / first["close"] - 1) * 100 if first["close"] else 0.0
+        peak = max(r["close"] for r in bars)
+        trough = min(r["close"] for r in bars)
+        rows.append({
+            "stock": stock.label,
+            "currency": "港元" if stock.market == HK else "元",
+            "start_date": first["date"],
+            "start_close": f"{first['close']:.2f}",
+            "end_date": last["date"],
+            "end_close": f"{last['close']:.2f}",
+            "return_pct": f"{change:+.2f}%",
+            "high_close": f"{peak:.2f}",
+            "low_close": f"{trough:.2f}",
+            "as_of": series["as_of"],
+        })
+    return {
+        "title": f"{names} 区间走势对比（各股票按本币计价）",
+        "columns": [
+            {"key": "stock", "label": "股票"},
+            {"key": "currency", "label": "计价单位"},
+            {"key": "start_date", "label": "起始日"},
+            {"key": "start_close", "label": "起始收盘"},
+            {"key": "end_date", "label": "结束日"},
+            {"key": "end_close", "label": "期末收盘"},
+            {"key": "return_pct", "label": "区间涨跌幅"},
+            {"key": "high_close", "label": "区间最高收盘"},
+            {"key": "low_close", "label": "区间最低收盘"},
+            {"key": "as_of", "label": "数据截至"},
+        ],
+        "rows": rows,
+    }
+
+
+def _stock_comparison_chart(items: list[tuple[Stock, list[dict], dict]]) -> Chart:
+    """Normalised closes overlaid in one chart; the console colors line series by position."""
+    names = "、".join(stock.name for stock, _, _ in items)
+    series = []
+    for idx, (stock, bars, _) in enumerate(items):
+        base = bars[0]["close"] or 1.0
+        series.append({
+            "id": stock.code,
+            "label": stock.name,
+            "color": SERIES_COLORS[idx % len(SERIES_COLORS)],
+            "points": [[r["date"], round2(r["close"] / base * 100)] for r in bars],
+        })
+    return Chart(
+        type="line",
+        title=f"{names} 走势对比（归一化，起点 = 100；不同颜色区分）",
+        unit="归一化指数",
+        series=series,
+    )
 
 
 def _stock_safety_confirm(ctx: ExecutionContext) -> AgentResult:
@@ -840,7 +922,10 @@ async def _run_f7(ctx: ExecutionContext, usages: list[Usage], evidence: list[str
 
     async with _span(ctx, "reflect") as span:
         evidence.append(span)
-        facts = build_facts(plan, data, status, state.cache_as_of if sources else None)
+        facts = build_facts(
+            plan, data, status, state.cache_as_of if sources else None,
+            request.constraints.get("risk_assessment"),
+        )
         _emit(
             ctx,
             EventType.REFLECTION_SUMMARY,

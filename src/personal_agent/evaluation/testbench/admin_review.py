@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import copy
 import hashlib
 import json
 import re
@@ -32,6 +33,7 @@ UNIT_ID = re.compile(r"^q-[a-f0-9]{12}$")
 REVIEW_ID = re.compile(r"^r-[a-f0-9]{10}$")
 MAX_UNITS = 60
 JUDGE_TIMEOUT_S = 180
+REPLAY_CONCURRENCY = 2  # tokenlink rate limits: two conversations at a time
 
 
 def _now() -> str:
@@ -41,14 +43,19 @@ def _now() -> str:
 class AdminReview:
     """``log`` is the console's ConversationLog (injected so evaluation never imports cli)."""
 
-    def __init__(self, repo, log, judge_factory, adapter_for) -> None:
+    def __init__(self, repo, log, judge_factory, adapter_for, memory_loader=None) -> None:
         self.repo = repo
         self.log = log
         self.judge_factory = judge_factory
         # version_id -> adapter with chat_turn / chat_close; used to replay questions on a version.
         self.adapter_for = adapter_for
+        # owner -> current long-term memory view, used only for units logged before the snapshot.
+        self.memory_loader = memory_loader
         self._active: set[str] = set()
         self._active_lock = threading.Lock()
+        # (review, version, review fingerprint) -> judged rows; the parent baseline is replayed
+        # once per review instead of on every candidate and retry.
+        self._replay_cache: dict[tuple[str, str, str], list[dict]] = {}
 
     # ------------------------------------------------------------ conversations
     def count(self) -> dict:
@@ -469,65 +476,132 @@ class AdminReview:
         This is the evaluation baseline for a candidate: the same questions, the same judge, so
         a fixed / regressed count means something. Runs in the optimizer's background thread.
         """
-        return asyncio.run(self._replay(review_id, version_id))
+        key = (review_id, version_id, self._fingerprint(self.get(review_id)))
+        if key in self._replay_cache:
+            return copy.deepcopy(self._replay_cache[key])
+        rows = asyncio.run(self._replay(review_id, version_id))
+        self._replay_cache[key] = copy.deepcopy(rows)
+        if len(self._replay_cache) > 32:
+            self._replay_cache.pop(next(iter(self._replay_cache)))
+        return rows
 
     async def _replay(self, review_id: str, version_id: str) -> list[dict]:
         record = self.get(review_id)
-        _summary, units = self._summary(record)
+        summary, units = self._summary(record)
         humans = {
             unit_id: ((record["units"].get(unit_id) or {}).get("human") or {})
             for unit_id in record["unit_ids"]
         }
         judge = self._judge()
         adapter = self.adapter_for(version_id)
-        rows = []
+        memories: dict[str, tuple[dict | None, str | None]] = {}
         for unit in units:
-            session_id = f"replay-{unit['unit_id']}-{secrets.token_hex(3)}"
-            recorder = Recorder()
-            outcome: dict = {}
+            if hasattr(self.log, "replay_memory"):
+                memories[unit["unit_id"]] = self.log.replay_memory(unit)
+            else:
+                memory = self.log.memory_before(unit) if hasattr(self.log, "memory_before") else None
+                memories[unit["unit_id"]] = (memory, "prior" if memory else None)
+        semaphore = asyncio.Semaphore(REPLAY_CONCURRENCY)
+
+        async def one(unit: dict) -> dict:
+            memory, source = memories.get(unit["unit_id"], (None, None))
+            async with semaphore:
+                return await self._replay_unit(
+                    unit, record, summary, humans, judge, adapter, memory, source
+                )
+
+        return list(await asyncio.gather(*(one(unit) for unit in units)))
+
+    async def _replay_unit(self, unit: dict, record: dict, summary: dict, humans: dict,
+                           judge, adapter, memory: dict | None,
+                           memory_source: str | None = None) -> dict:
+        if memory is None and self.memory_loader is not None:
+            # Units recorded before the snapshot have no per-turn memory; the live store is
+            # the closest available state, so replay at least sees the user's long-term facts.
             try:
-                for turn in unit["turns"]:
-                    if turn["role"] != "user":
-                        continue
-                    answers = turn.get("answers") or None
-                    result = await adapter.chat_turn(
-                        session_id, recorder, text=turn.get("text") or "", answers=answers,
-                    )
-                    outcome = result.model_dump() if hasattr(result, "model_dump") else dict(result)
-            except Exception as exc:  # noqa: BLE001 - one bad replay must not stop the rest
-                outcome = {"status": "fail", "error_kind": "infra", "error": f"{type(exc).__name__}: {exc}",
-                           "reply": "", "path_steps": []}
-            finally:
-                with contextlib.suppress(Exception):
-                    await adapter.chat_close(session_id)
-            turns = [{"role": t["role"], "text": t.get("text", "")} for t in unit["turns"] if t["role"] == "user"]
-            turns += [{"role": "steward", "text": outcome.get("explanation") or outcome.get("reply") or ""}]
-            episode = {"episode_id": unit["unit_id"], "turns": turns, "outcomes": [outcome], "feedback": None}
-            verification = await verify_user_episode(episode, judge)
-            human = humans.get(unit["unit_id"]) or {}
-            rows.append({
-                "case_id": unit["unit_id"],
-                "question": (turns[0]["text"] if turns else "")[:120],
-                "ability": (outcome.get("sub_function") or "user").split(".")[0],
-                "verdict": verification["verdict"],
-                # The reviewer's own verdict is the baseline: a human-failed conversation stays
-                # failed until the replay judge passes it, even if the original judge did not.
-                "human_verdict": human.get("verdict"),
-                "human_note": str(human.get("note") or "")[:200],
-                "is_safety": (outcome.get("safety_level") or "") == "L3",
-                "dimensions": verification.get("dimensions") or {},
-                # Long enough that the reviewer can read the whole answer in the comparison view.
-                "explanation": (outcome.get("reply") or outcome.get("explanation") or "")[:8000],
-                "tables": _replay_tables(outcome),
-                # The reviewer needs the judge's own words, not only fail/pass.
-                "cause": str(verification.get("cause") or "")[:300],
-                "checks": [
-                    {"item": str(c.get("item") or "")[:80], "passed": c.get("passed"),
-                     "detail": str(c.get("detail") or "")[:200]}
-                    for c in verification.get("checks") or []
-                ],
-            })
-        return rows
+                memory = self.memory_loader(str(unit.get("owner") or ""))
+            except Exception:  # noqa: BLE001 - missing memory must not stop the replay
+                memory = None
+            memory_source = "current" if memory else None
+        criteria = self._criteria(record, summary, unit)
+        session_id = f"replay-{unit['unit_id']}-{secrets.token_hex(3)}"
+        recorder = Recorder()
+        outcome: dict = {}
+        try:
+            for turn in unit["turns"]:
+                if turn["role"] != "user":
+                    continue
+                answers = turn.get("answers") or None
+                result = await adapter.chat_turn(
+                    session_id, recorder, text=turn.get("text") or "", answers=answers,
+                    memory=memory,
+                )
+                outcome = result.model_dump() if hasattr(result, "model_dump") else dict(result)
+        except Exception as exc:  # noqa: BLE001 - one bad replay must not stop the rest
+            outcome = {"status": "fail", "error_kind": "infra", "error": f"{type(exc).__name__}: {exc}",
+                       "reply": "", "path_steps": []}
+        finally:
+            with contextlib.suppress(Exception):
+                await adapter.chat_close(session_id)
+        if not (outcome.get("data") or {}).get("charts"):
+            # A replay of a turn recorded by an older console may only have the charts in the
+            # logged outcome; keep them so the judge can see the visuals were actually produced.
+            recorded = (unit.get("outcomes") or [{}])[-1].get("charts") or []
+            if recorded:
+                outcome.setdefault("data", {})["charts"] = recorded
+        turns = [{"role": t["role"], "text": t.get("text", "")} for t in unit["turns"] if t["role"] == "user"]
+        turns += [{"role": "steward", "text": outcome.get("explanation") or outcome.get("reply") or ""}]
+        episode = {
+            "episode_id": unit["unit_id"], "turns": turns, "outcomes": [outcome],
+            "feedback": None, "criteria": criteria,
+        }
+        verification = await verify_user_episode(episode, judge)
+        human = humans.get(unit["unit_id"]) or {}
+        criteria_failed = [
+            c["item"] for c in verification.get("checks") or []
+            if c.get("item") in criteria and c.get("passed") is False
+        ]
+        return {
+            "case_id": unit["unit_id"],
+            "question": (turns[0]["text"] if turns else "")[:120],
+            "ability": (outcome.get("sub_function") or "user").split(".")[0],
+            "verdict": verification["verdict"],
+            # The reviewer's own verdict is the baseline: a human-failed conversation stays
+            # failed until the replay judge passes it, even if the original judge did not.
+            "human_verdict": human.get("verdict"),
+            "human_note": str(human.get("note") or "")[:200],
+            "is_safety": (outcome.get("safety_level") or "") == "L3",
+            "dimensions": verification.get("dimensions") or {},
+            # Long enough that the reviewer can read the whole answer in the comparison view.
+            "explanation": (outcome.get("reply") or outcome.get("explanation") or "")[:8000],
+            "tables": _replay_tables(outcome),
+            # The reviewer needs the judge's own words, not only fail/pass.
+            "cause": str(verification.get("cause") or "")[:300],
+            "memory_restored": bool(memory),
+            "memory_source": memory_source,
+            "criteria": criteria,
+            "criteria_failed": criteria_failed[:5],
+            "checks": [
+                {"item": str(c.get("item") or "")[:80], "passed": c.get("passed"),
+                 "detail": str(c.get("detail") or "")[:200]}
+                for c in verification.get("checks") or []
+            ],
+        }
+
+    def _criteria(self, record: dict, summary: dict, unit: dict) -> list[str]:
+        """The reviewer's words that the replay must satisfy: the note plus the cluster goal."""
+        human = (record["units"].get(unit["unit_id"]) or {}).get("human") or {}
+        items: list[str] = []
+        note = str(human.get("note") or "").strip()
+        if note:
+            items.append(note)
+        goals = (record.get("target") or {}).get("goals") or {}
+        for cluster in summary.get("clusters") or []:
+            if unit["unit_id"] in (cluster.get("case_ids") or []):
+                goal = str(goals.get(cluster["cluster_id"]) or "").strip()
+                if goal:
+                    items.append(goal)
+        return list(dict.fromkeys(items))[:3]
 
 
 # The reviewer picks from the same module list the Verifier and the Optimizer use, so a human

@@ -41,6 +41,12 @@ class FakeSteward:
             "sections": [{"domain": "health", "text": "共 5 项指标", "status": "success", "safety_level": "L1"}],
             "tables": [{"title": "行情明细", "columns": [{"key": "name", "label": "指数"}],
                         "rows": [{"name": "KOSPI"}]}],
+            "memory": {
+                "saved": [], "used": [],
+                "view": {"version": 1, "owner": "u1", "facts": {}, "preferences": [], "declined": [],
+                         "domain_state": {"financial": {"risk_assessment": {
+                             "level": "balanced", "score": 27, "assessed_at": "2026-12-13"}}}},
+            },
         }
         return AgentResult(status=AgentStatus.SUCCESS, trace_id=ctx.request.trace_id,
                            structured_output=output, summary=output["explanation"])
@@ -129,6 +135,21 @@ def _review(tmp_path, monkeypatch):
             break
         time.sleep(0.05)
     return admin, review_id, unit_id
+
+
+def test_replay_criteria_include_the_human_note_and_cluster_goal(tmp_path, monkeypatch):
+    admin, review_id, unit_id = _review(tmp_path, monkeypatch)
+    admin.set_unit(review_id, unit_id, {"verdict": "fail", "module": "steward",
+                                        "note": "必须给出明确倾向"})
+    clusters = admin.target(review_id, {})["clusters"]
+    cluster_id = clusters[0]["cluster_id"]
+    admin.target(review_id, {"clusters": [cluster_id], "goals": {cluster_id: "先给结论再给依据"}})
+
+    record = admin.get(review_id)
+    summary, units = admin._summary(record)
+    criteria = admin._criteria(record, summary, units[0])
+    assert "必须给出明确倾向" in criteria
+    assert "先给结论再给依据" in criteria
 
 
 def test_human_verdict_overrules_the_judge_and_reaches_the_evidence(tmp_path, monkeypatch):
@@ -281,6 +302,23 @@ def test_human_review_gate_needs_a_replay_baseline_and_never_releases():
     )
     assert not regressed["experimental_ok"], "改坏了原本通过的对话要拦住"
 
+    still_failing = candidate_gate.evaluate(
+        guard=GUARD, tests=TESTS,
+        baseline_rows=_rows({"q-1": "fail"}),
+        candidate_rows=_rows({"q-1": "fail"}),
+        candidate_summary={}, human_review=True,
+    )
+    assert not still_failing["experimental_ok"], "人工判失败的问题没有修好就不能更新实验版"
+
+    criteria_failed = candidate_gate.evaluate(
+        guard=GUARD, tests=TESTS,
+        baseline_rows=_rows({"q-1": "fail"}),
+        candidate_rows=[{"case_id": "q-1", "ability": "user", "verdict": "pass",
+                         "dimensions": {}, "criteria_failed": ["要给出明确倾向"]}],
+        candidate_summary={}, human_review=True,
+    )
+    assert not criteria_failed["experimental_ok"], "人工写的验收要求没有满足就不能更新实验版"
+
     failed_tests = candidate_gate.evaluate(
         guard=GUARD, tests={"regression": {"ok": False}},
         baseline_rows=_rows({"q-1": "fail"}), candidate_rows=_rows({"q-1": "pass"}),
@@ -410,8 +448,18 @@ def test_replay_rows_keep_the_judge_reasons(tmp_path, monkeypatch):
     _turn(_runtime(log), text="帮我看看这份化验单")
 
     class Adapter:
-        async def chat_turn(self, session_id, recorder, *, text="", answers=None):
-            return AgentOutcome(status="success", explanation="已为你解读报告。", sub_function="K1")
+        async def chat_turn(self, session_id, recorder, *, text="", answers=None, memory=None,
+                            profile=None):
+            return AgentOutcome(
+                status="success", explanation="已为你解读报告。", sub_function="K1",
+                data={
+                    "charts": [{"type": "line", "title": "走势", "unit": "index",
+                                "series": [{"id": "csi300", "label": "沪深300",
+                                            "points": [["2026-01-01", 100], ["2026-01-02", 102]]}]}],
+                    "tables": [{"title": "明细", "columns": [{"key": "name", "label": "名称"}],
+                                "rows": [{"name": "沪深300"}]}],
+                },
+            )
 
         async def chat_close(self, session_id):
             return None
@@ -427,6 +475,57 @@ def test_replay_rows_keep_the_judge_reasons(tmp_path, monkeypatch):
     assert rows[0]["question"].startswith("帮我看看")
     assert rows[0]["checks"] and rows[0]["checks"][0]["item"], "重放行要带上 judge 的逐项检查"
     assert "cause" in rows[0]
+    assert rows[0]["tables"][0]["rows"][0]["name"] == "沪深300"
+
+
+def test_replay_seeds_the_long_term_memory_from_the_previous_question(tmp_path, monkeypatch):
+    log = _log(tmp_path, monkeypatch)
+    runtime = _runtime(log)
+    _turn(runtime, text="帮我看看这份化验单")
+    _turn(runtime, text="那我现在做风险测评")
+
+    seen: dict = {}
+
+    class Adapter:
+        async def chat_turn(self, session_id, recorder, *, text="", answers=None, memory=None,
+                            profile=None):
+            seen["memory"] = memory
+            return AgentOutcome(status="success", explanation="已按你的风险等级分析。", sub_function="F7")
+
+        async def chat_close(self, session_id):
+            return None
+
+    second = next(u for u in log.units() if u["turns"][0]["text"] == "那我现在做风险测评")
+    admin = AdminReview(tmp_path, log, lambda: (FakeJudge(), {}), lambda _v: Adapter())
+    review_id = admin.create([second["unit_id"]])["review_id"]
+    for _ in range(100):
+        if admin.get(review_id)["state"] != "judging":
+            break
+        time.sleep(0.05)
+    rows = admin.replay(review_id, "v0")
+    assert rows[0]["memory_restored"] is True
+    assert rows[0]["memory_source"] == "prior"
+    assert seen["memory"]["domain_state"]["financial"]["risk_assessment"]["level"] == "balanced"
+
+
+def test_replay_memory_recovers_the_risk_line_from_an_old_unit(tmp_path, monkeypatch):
+    log = _log(tmp_path, monkeypatch)
+    _turn(_runtime(log), text="我买了恒生科技指数")
+    unit = log.units()[0]
+
+    def make_old(record: dict) -> dict:
+        for outcome in record["outcomes"]:
+            outcome.pop("memory", None)
+            outcome["call_chain"] = [{
+                "kind": "memory", "view": {},
+                "risk_assessment": "风险测评：平衡型（2026-12-13，有效期至 2027-12-13）",
+            }]
+        return record
+
+    log.mutate(unit["owner"], "unit", make_old, record_id=unit["unit_id"])
+    memory, source = log.replay_memory(log.unit(unit["unit_id"]))
+    assert source == "turn"
+    assert memory["domain_state"]["financial"]["risk_assessment"]["level"] == "balanced"
 
 
 def test_record_uses_the_capability_that_actually_ran():

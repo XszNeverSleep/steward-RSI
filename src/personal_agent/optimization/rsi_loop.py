@@ -40,37 +40,52 @@ BATCH = 64
 CONCURRENCY = 8  # tokenlink returned HTTP 429 for 16-22 of 64 samples at 16; 8 leaves headroom
 JUDGE_CONCURRENCY = 2
 RUN_TIMEOUT_S = 6 * 3600
-MAX_CLUSTERS = 6
+# One tclaude run should target one or two clusters; six at once dilutes the edit and makes
+# regressions more likely. The remaining clusters stay in the summary for the next round.
+MAX_CLUSTERS = 2
+SEVERITY_ORDER = {"high": 0, "medium": 1, "low": 2}
 # Abilities the product does not implement, so no code change can pass their cases. Sampling them
 # wastes a batch slot and teaches the Optimizer nothing (R1 = 定时触发/提醒).
 EXCLUDED_ABILITIES = frozenset({"R1"})
 
 
 def top_clusters(clusters: list[dict], limit: int = MAX_CLUSTERS) -> list[dict]:
-    """Biggest failure clusters first: one round fixes what affects the most cases."""
-    return sorted(clusters, key=lambda c: (-int(c.get("count") or 0), c["cluster_id"]))[:limit]
+    """Most severe / widest failure clusters first, not merely the largest raw count."""
+    return sorted(
+        clusters,
+        key=lambda c: (SEVERITY_ORDER.get(str(c.get("severity")), 9),
+                       -int(c.get("families") or 0), -int(c.get("count") or 0), c["cluster_id"]),
+    )[:limit]
 
 
 def compact_evidence(clusters: list[dict], summary: dict, budget: int) -> dict:
-    """Evidence the tclaude brief can afford: trim examples, then narrative, until it fits."""
+    """Evidence the tclaude brief can afford: trim examples last, never to zero first."""
     pack = evidence_pack(clusters, summary)
-    while len(json.dumps(pack, ensure_ascii=False).encode()) > budget:
-        if any(c.get("examples") for c in pack["clusters"]):
-            for cluster in pack["clusters"]:
-                cluster["examples"] = cluster.get("examples", [])[:1]
-            if len(json.dumps(pack, ensure_ascii=False).encode()) > budget:
-                for cluster in pack["clusters"]:
-                    cluster["examples"] = []
-            continue
-        if pack.get("narrative"):
-            pack["narrative"] = []
-            continue
-        pack["contrast"] = []
-        pack["clusters"] = [
-            {k: c.get(k) for k in ("cluster_id", "module_label", "dimension", "ability", "count")}
-            for c in pack["clusters"]
-        ]
-        break
+
+    def size() -> int:
+        return len(json.dumps(pack, ensure_ascii=False).encode())
+
+    if size() <= budget:
+        return pack
+    for cluster in pack["clusters"]:
+        cluster["examples"] = cluster.get("examples", [])[:1]
+    if size() <= budget:
+        return pack
+    pack["narrative"] = []
+    if size() <= budget:
+        return pack
+    pack["contrast"] = []
+    if size() <= budget:
+        return pack
+    # Last resort: keep one example only on the first cluster, then drop the narrative fields.
+    for index, cluster in enumerate(pack["clusters"]):
+        if index:
+            cluster["examples"] = []
+        cluster["top_checks"] = (cluster.get("top_checks") or [])[:3]
+    if size() <= budget:
+        return pack
+    for cluster in pack["clusters"]:
+        cluster["examples"] = []
     return pack
 
 
@@ -188,31 +203,51 @@ class RSILoop:
         _, cand_verdicts = pass_counts(self.manager.get_run(cand_run)["rows"])
         result = compare(base_verdicts, cand_verdicts)
         base_pass, cand_pass = result["base_pass"], result["candidate_pass"]
+        target_ids = {cid for cluster in clusters for cid in (cluster.get("failed_case_ids") or [])}
+        fixed_targets = [cid for cid in result["fixed"] if cid in target_ids]
+        gate_checks = [
+            {"gate": "目标问题簇至少修复一条", "passed": bool(fixed_targets),
+             "detail": f"目标 {len(target_ids)} 条，修复 {len(fixed_targets)} 条", "cases": fixed_targets[:50]},
+            {"gate": "同批样本没有退化", "passed": not result["regressed"],
+             "detail": f"退化 {len(result['regressed'])} 条", "cases": result["regressed"][:50]},
+        ]
         record.update(candidate_run=cand_run, candidate_pass=cand_pass, compared=len(result["shared"]),
-                      excluded=result["excluded"], fixed=result["fixed"], regressed=result["regressed"])
+                      excluded=result["excluded"], fixed=result["fixed"], regressed=result["regressed"],
+                      fixed_targets=fixed_targets)
         progress(f"候选：{cand_pass}/{len(result['shared'])} 通过（修复 {len(result['fixed'])}，"
-                 f"退化 {len(result['regressed'])}，排除 {len(result['excluded'])} 条无有效判定）")
+                 f"目标簇修复 {len(fixed_targets)}，退化 {len(result['regressed'])}，"
+                 f"排除 {len(result['excluded'])} 条无有效判定）")
         if not result["shared"]:
             self.versions.update_candidate(candidate["candidate_id"], state="failed", reason="两边都没有有效判定")
             record.update(decision="no_data", reason="两边都没有有效判定（模型调用持续失败）")
             return self._finish(record, progress)
 
-        if cand_pass > base_pass:
+        improved = cand_pass > base_pass and bool(fixed_targets) and not result["regressed"]
+        if improved:
             self.versions.update_candidate(
                 candidate["candidate_id"], state="evaluated", commit=commit, version_id=version_id,
-                gate={"experimental_ok": True, "release_ok": False, "checks": []})
+                gate={"experimental_ok": True, "release_ok": False, "checks": gate_checks})
             self.versions.decide(candidate["candidate_id"], action="update", mode="experimental",
-                                 evaluated_commit=commit, reason=f"{base_pass}→{cand_pass}")
+                                 evaluated_commit=commit,
+                                 reason=f"{base_pass}→{cand_pass}，目标簇修复 {len(fixed_targets)}")
             git(self.repo, "update-ref", f"refs/heads/{branch}", commit)
             record.update(decision="committed", commit=commit, base_pass=base_pass)
-            progress(f"提升 {base_pass}→{cand_pass}，已提交到 {branch}：{commit[:10]}")
+            progress(f"提升 {base_pass}→{cand_pass}（目标簇修复 {len(fixed_targets)}），"
+                     f"已提交到 {branch}：{commit[:10]}")
         else:
+            if result["regressed"]:
+                reason = f"弄坏了原本通过的样本：{', '.join(result['regressed'][:5])}"
+            elif not fixed_targets:
+                reason = "通过数变化不来自目标问题簇"
+            else:
+                reason = f"通过数没有增加（{base_pass}→{cand_pass}）"
             self.versions.update_candidate(candidate["candidate_id"], state="evaluated", commit=commit,
                                            version_id=version_id,
-                                           gate={"experimental_ok": False, "release_ok": False, "checks": []})
-            self.versions.decide(candidate["candidate_id"], action="discard", reason="未提升")
-            record["reason"] = f"通过数没有增加（{base_pass}→{cand_pass}）"
-            progress(f"未提升（{base_pass}→{cand_pass}），不提交")
+                                           gate={"experimental_ok": False, "release_ok": False,
+                                                 "checks": gate_checks})
+            self.versions.decide(candidate["candidate_id"], action="discard", reason=reason[:300])
+            record["reason"] = reason
+            progress(f"不提交：{reason}")
         return self._finish(record, progress)
 
     # ------------------------------------------------------------------ steps

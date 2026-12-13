@@ -105,7 +105,23 @@ class Intent(StrEnum):
     OTHER = "other"
 
 
-FLAGS = ("advice", "prediction", "execute", "realtime", "intraday", "estimate", "reason", "threshold_rule")
+# "compare" asks for several named stocks to be presented together, not one view per stock.
+FLAGS = (
+    "advice", "prediction", "execute", "realtime", "intraday", "estimate", "reason",
+    "threshold_rule", "compare",
+)
+
+
+class HoldingFact(BaseModel):
+    """A holding gain/loss the user stated in this turn, not a computed market figure."""
+
+    instrument: str  # catalog id, or the name as the user wrote it
+    pnl_pct: float  # negative for a loss, positive for a gain
+
+    @field_validator("pnl_pct", mode="before")
+    @classmethod
+    def _percent(cls, value: object) -> object:
+        return value.strip().removesuffix("%") if isinstance(value, str) else value
 
 
 class ExtractionResult(BaseModel):
@@ -123,6 +139,8 @@ class ExtractionResult(BaseModel):
     sort: str = Field(default="desc", pattern="^(desc|asc)$")
     valuation_metric: ValuationMetric = ValuationMetric.PE
     flags: list[str] = Field(default_factory=list)
+    holdings: list[HoldingFact] = Field(default_factory=list)
+    unsupported_metrics: list[str] = Field(default_factory=list)
 
     @field_validator("period", mode="before")
     @classmethod
