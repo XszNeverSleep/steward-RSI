@@ -57,13 +57,15 @@ def test_empty_ledger_is_seeded_empty_not_guessed():
     assert fixture.goal == "这个月有结余吗？"
 
 
-def test_profile_facts_and_risk_assessment_are_seeded():
+def test_profile_and_risk_assessment_are_seeded_and_words_stay():
     health = parse_fixture("[档案：高血压] 怎么吃？", day=DAY)
     assert health.profile["conditions"] == ["高血压"]
     assert health.goal == "（补充：高血压） 怎么吃？"
 
-    money = parse_fixture("[档案：月收入 15000，月支出 9800] 我想一年半攒 12 万", day=DAY)
-    assert money.facts == {"monthly_income": 15000.0, "monthly_expense": 9800.0}
+    # Financial numbers are read by the model from the words, not parsed here ("12 万" ≠ 12).
+    money = parse_fixture("[档案：活期存款 12 万] 我想 4 年后有 40 万，每月存多少？", day=DAY)
+    assert money.goal == "（补充：活期存款 12 万） 我想 4 年后有 40 万，每月存多少？"
+    assert money.memory() is None
 
     risk = parse_fixture("[档案：2026-03-02 测评 稳健型（有效期内）] 帮我配置", day=DAY)
     assert risk.assessment == {"level": "moderate", "assessed_at": "2026-03-02"}
@@ -97,4 +99,4 @@ def test_unknown_annotations_stay_in_the_goal_as_plain_text():
 def test_goal_without_annotations_is_untouched():
     fixture = parse_fixture("月收入 7200，房租 4100，帮我做个预算", day=DAY)
     assert fixture.goal == "月收入 7200，房租 4100，帮我做个预算"
-    assert fixture.ledger is None and not fixture.profile and not fixture.facts
+    assert fixture.ledger is None and not fixture.profile and fixture.memory() is None

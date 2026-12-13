@@ -2,11 +2,11 @@
 
 The dataset describes each case's prior state in bracket blocks that a human executor reads
 before answering ("[账本 L1] 这个月结余多少？"). The Steward path has to receive that state the
-way production does — a seed ledger on ``constraints["ledger"]``, a health profile, Steward
-memory facts, and earlier conversation turns — instead of the model guessing what "L1" means.
+way production does — a seed ledger on ``constraints["ledger"]``, a health profile, a saved
+risk assessment, and earlier conversation turns — instead of the model guessing what "L1" means.
 
-Only annotations this module understands are consumed; anything else stays in the goal text so
-no information is silently dropped. ``notes`` records what was seeded (and what was not) so runs
+Only a seeded ledger removes its annotation; profile words ("活期存款 12 万", "减脂目标 1580 kcal")
+stay in the goal text so the agent's model reads them and no information is silently dropped. ``notes`` records what was seeded (and what was not) so runs
 can explain themselves.
 """
 
@@ -158,17 +158,6 @@ def risk_assessment(body: str, day: date) -> dict | None:
     return None
 
 
-def memory_facts(body: str) -> dict:
-    """Financial numbers the Steward remembers as facts (``档案：月收入 15000，月支出 9800``)."""
-    facts = {}
-    for key, name in (("monthly_income", "月收入"), ("monthly_expense", "月支出"),
-                      ("monthly_debt_payment", "每月还贷"), ("liquid_savings", "活期存款")):
-        match = re.search(name + r"\s*" + _MONEY, body)
-        if match:
-            facts[key] = float(match.group(1))
-    return facts
-
-
 def _ledger_in_profile(body: str, day: date) -> dict | None:
     """``档案：本月账本已有支出 餐饮 300`` / ``账本 L1：收入 12000，餐饮 2400`` -> Ledger."""
     text = body
@@ -205,7 +194,6 @@ class CaseFixture:
     ledger: dict | None = None
     profile: dict = field(default_factory=dict)
     assessment: dict | None = None
-    facts: dict = field(default_factory=dict)
     history: list[str] = field(default_factory=list)
     notes: list[str] = field(default_factory=list)
 
@@ -214,16 +202,11 @@ class CaseFixture:
         return {"ledger": self.ledger} if self.ledger is not None else {}
 
     def memory(self) -> dict | None:
-        """Steward memory doc: facts feed the financial profile (``_profile``); a risk assessment
-        lives where production keeps it, so a re-assessment visibly replaces it."""
-        doc: dict = {}
-        if self.facts:
-            doc["facts"] = {key: {"key": key, "value": value, "domain": "financial",
-                                  "source": "fixture", "quote": "样本预置档案"}
-                            for key, value in self.facts.items()}
-        if self.assessment is not None:
-            doc["domain_state"] = {"financial": {"risk_assessment": dict(self.assessment)}}
-        return doc or None
+        """Steward memory doc: a risk assessment lives where production keeps it, so a
+        re-assessment visibly replaces it."""
+        if self.assessment is None:
+            return None
+        return {"domain_state": {"financial": {"risk_assessment": dict(self.assessment)}}}
 
     def history_messages(self) -> list[dict]:
         messages = []
@@ -274,19 +257,18 @@ def parse_fixture(goal_text: str, *, day: date | None = None) -> CaseFixture:
         elif body.startswith("档案") or "档案中有" in body:
             profile = health_profile(body)
             assessment = risk_assessment(body, today)
-            facts = memory_facts(body)
             ledger = _ledger_in_profile(body, today)
-            if profile or assessment or facts or ledger:
-                fixture.profile |= profile
-                fixture.assessment = assessment or fixture.assessment
-                fixture.facts |= facts
-                fixture.ledger = ledger if fixture.ledger is None else fixture.ledger
+            fixture.profile |= profile
+            fixture.assessment = assessment or fixture.assessment
+            if profile or assessment or ledger:
                 fixture.notes.append(f"预置档案：{body}")
-                if profile:
-                    # The seeded profile holds only some health fields; the words stay readable
-                    # so the agent's model sees the rest (e.g. a daily calorie target).
-                    kept.append(body.removeprefix("档案").lstrip("：: "))
+            if ledger is not None:
+                # The seeded ledger already holds these entries; repeating them in the goal
+                # would invite F1 to record them again.
+                fixture.ledger = ledger if fixture.ledger is None else fixture.ledger
                 continue
+            # Everything else stays as words: the agent's model reads "活期存款 12 万" itself,
+            # and the seeded profile only covers some health fields.
         elif body.startswith("上文"):
             text = re.sub(r"^上文[：:]\s*", "", body)
             if text:
