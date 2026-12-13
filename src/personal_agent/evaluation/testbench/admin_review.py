@@ -545,7 +545,7 @@ class AdminReview:
                 await adapter.chat_close(session_id)
         if not (outcome.get("data") or {}).get("charts"):
             # A replay of a turn recorded by an older console may only have the charts in the
-            # logged outcome; keep them so the comparison can render the same visual.
+            # logged outcome; keep them so the judge can see the visuals were actually produced.
             recorded = (unit.get("outcomes") or [{}])[-1].get("charts") or []
             if recorded:
                 outcome.setdefault("data", {})["charts"] = recorded
@@ -575,7 +575,6 @@ class AdminReview:
             # Long enough that the reviewer can read the whole answer in the comparison view.
             "explanation": (outcome.get("reply") or outcome.get("explanation") or "")[:8000],
             "tables": _replay_tables(outcome),
-            "charts": _replay_charts(outcome),
             # The reviewer needs the judge's own words, not only fail/pass.
             "cause": str(verification.get("cause") or "")[:300],
             "memory_restored": bool(memory),
@@ -682,56 +681,6 @@ def _replay_tables(outcome: dict) -> list[dict]:
             for row in (table.get("rows") or [])[:120]
         ]
         trimmed.append({"title": str(table.get("title") or "")[:120], "columns": columns, "rows": rows})
-    return trimmed
-
-
-MAX_REPLAY_CHARTS = 4
-MAX_CHART_POINTS = 400
-
-
-def _chart_points(points) -> list:
-    pts = [p for p in (points or []) if isinstance(p, (list, tuple)) and len(p) >= 2]
-    if len(pts) <= MAX_CHART_POINTS:
-        return [list(p) for p in pts]
-    step = len(pts) / MAX_CHART_POINTS
-    sampled = [list(pts[int(i * step)]) for i in range(MAX_CHART_POINTS)]
-    if sampled[-1] != list(pts[-1]):
-        sampled.append(list(pts[-1]))
-    return sampled
-
-
-def _replay_charts(outcome: dict) -> list[dict]:
-    """The charts the Agent returned, in the shape the replay compare modal renders."""
-    charts = (outcome.get("data") or {}).get("charts") or []
-    trimmed = []
-    for chart in charts[:MAX_REPLAY_CHARTS]:
-        if not isinstance(chart, dict):
-            continue
-        kind = str(chart.get("type") or "")
-        item = {"type": kind, "title": str(chart.get("title") or "")[:120],
-                "unit": str(chart.get("unit") or "")[:30]}
-        if kind == "line":
-            series = []
-            for line in (chart.get("series") or [])[:5]:
-                if not isinstance(line, dict):
-                    continue
-                series.append({
-                    "id": str(line.get("id") or "")[:60],
-                    "label": str(line.get("label") or "")[:80],
-                    "color": str(line.get("color") or "")[:20],
-                    "points": _chart_points(line.get("points")),
-                })
-            if series:
-                item["series"] = series
-        else:
-            items = [
-                {key: value.get(key) for key in ("id", "label", "value", "start_date", "end_date")}
-                for value in (chart.get("items") or [])[:30] if isinstance(value, dict)
-            ]
-            if items:
-                item["items"] = items
-        if item.get("series") or item.get("items"):
-            trimmed.append(item)
     return trimmed
 
 

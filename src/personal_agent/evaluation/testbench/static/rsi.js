@@ -637,100 +637,10 @@ const RSI = (() => {
           ...columns.map((c) => el("td", {}, String(row[c.key] ?? "")))))))));
   }
 
-  const REPLAY_COLORS = ["#4f8ef7", "#43d6b5", "#f5a623", "#b678ff", "#ff6b6b"];
-
-  function replayChart(chart) {
-    if (!chart || (!chart.series?.length && !chart.items?.length)) return null;
-    const box = el("div", { class: "replay-chart" },
-      el("div", { class: "sub-label" }, `${chart.title || ""}${chart.unit ? `（${chart.unit}）` : ""}`));
-    if (chart.type === "line" && chart.series?.length) {
-      const svg = replayLineSvg(chart);
-      if (svg) box.append(svg);
-      if (chart.series.length >= 2) {
-        box.append(el("div", { class: "replay-legend" }, ...chart.series.map((s, i) =>
-          el("span", { class: "replay-legend-item" },
-            el("span", { class: "replay-swatch", style: `background:${REPLAY_COLORS[i % REPLAY_COLORS.length]}` }),
-            el("span", {}, s.label || s.id || "")))));
-      }
-    } else if (chart.type === "bar" && chart.items?.length) {
-      box.append(replayBars(chart));
-    } else {
-      return null;
-    }
-    return box;
-  }
-
-  function replayLineSvg(chart) {
-    const W = 640, H = 220, L = 52, R = 12, T = 12, B = 26;
-    const series = (chart.series || []).map((s) => ({
-      ...s, points: (s.points || []).filter((p) => Array.isArray(p) && p.length >= 2),
-    })).filter((s) => s.points.length);
-    const values = series.flatMap((s) => s.points.map((p) => Number(p[1])));
-    if (!values.length) return null;
-    const min = Math.min(...values), max = Math.max(...values), span = max - min || 1;
-    const x = (i, n) => L + (n <= 1 ? 0 : (i / (n - 1)) * (W - L - R));
-    const y = (v) => T + (1 - (v - min) / span) * (H - T - B);
-    const ns = "http://www.w3.org/2000/svg";
-    const svg = document.createElementNS(ns, "svg");
-    svg.setAttribute("viewBox", `0 0 ${W} ${H}`);
-    svg.setAttribute("class", "replay-chart-svg");
-    const grid = (value, label) => {
-      const line = document.createElementNS(ns, "line");
-      line.setAttribute("x1", L); line.setAttribute("x2", W - R);
-      line.setAttribute("y1", y(value)); line.setAttribute("y2", y(value));
-      line.style.stroke = "var(--line)"; line.setAttribute("stroke-width", "1");
-      svg.appendChild(line);
-      const text = document.createElementNS(ns, "text");
-      text.setAttribute("x", 4); text.setAttribute("y", y(value) + 4);
-      text.style.fill = "var(--muted)"; text.setAttribute("font-size", "10");
-      text.textContent = label;
-      svg.appendChild(text);
-    };
-    grid(max, max.toLocaleString());
-    grid(min, min.toLocaleString());
-    series.forEach((s, idx) => {
-      const color = REPLAY_COLORS[idx % REPLAY_COLORS.length];
-      const path = document.createElementNS(ns, "polyline");
-      path.setAttribute("fill", "none");
-      path.style.stroke = color;
-      path.setAttribute("stroke-width", "1.8");
-      path.setAttribute("points", s.points.map((p, i) => `${x(i, s.points.length)},${y(Number(p[1]))}`).join(" "));
-      svg.appendChild(path);
-    });
-    const first = series[0].points[0], last = series[0].points[series[0].points.length - 1];
-    const xText = (text, anchor) => {
-      const t = document.createElementNS(ns, "text");
-      t.setAttribute("x", anchor === "start" ? L : W - R);
-      t.setAttribute("y", H - 6);
-      t.style.fill = "var(--muted)"; t.setAttribute("font-size", "10");
-      t.setAttribute("text-anchor", anchor);
-      t.textContent = text;
-      svg.appendChild(t);
-    };
-    xText(String(first[0]), "start");
-    xText(String(last[0]), "end");
-    return svg;
-  }
-
-  function replayBars(chart) {
-    const items = (chart.items || []).slice(0, 30);
-    const max = Math.max(...items.map((i) => Math.abs(Number(i.value) || 0)), 1);
-    return el("div", { class: "replay-bars" }, ...items.map((item) => {
-      const value = Number(item.value) || 0;
-      const pct = Math.abs(value) / max * 100;
-      return el("div", { class: "replay-bar-row" },
-        el("span", { class: "replay-bar-name" }, item.label || item.id || ""),
-        el("span", { class: "replay-bar-track" },
-          el("span", { class: "replay-bar-fill", style: `width:${pct}%;background:${value >= 0 ? "#43d6b5" : "#ff6b6b"}` })),
-        el("span", { class: "replay-bar-val" }, `${item.value}${chart.unit || ""}`));
-    }));
-  }
-
   function openReplayCase(id, base, cand, replay) {
     const panel = (title, row, human) => el("div", { class: "replay-panel" },
       el("div", { class: "kvs" }, chip(title, "muted"), replayVerdict(row, human)),
       el("pre", { class: "summary-text replay-answer" }, (row?.explanation || "（没有回答）")),
-      ...(row?.charts || []).map(replayChart).filter(Boolean),
       ...(row?.tables || []).map(replayTable));
     openModal(`重放对比 · ${id}`,
       el("div", { class: "small" }, base?.question || cand?.question || ""),
