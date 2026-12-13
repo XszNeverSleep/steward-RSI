@@ -18,7 +18,7 @@ from personal_agent.agents.health.model_adapter import TokenlinkHealthClient
 from personal_agent.agents.health.schemas import HealthAbilityResult, HealthAction, MediaExtraction
 from personal_agent.agents.health.service import HealthService, combine
 from personal_agent.agents.health.storage import SQLiteHealthStore
-from personal_agent.contracts.agent import AgentRequest, AgentStatus, Usage
+from personal_agent.contracts.agent import AgentRequest, AgentStatus, Budget, Usage
 from personal_agent.contracts.media import MediaRef
 from personal_agent.runtime.context.execution_context import ExecutionContext
 from personal_agent.runtime.models.client import ModelResponse
@@ -99,6 +99,42 @@ async def test_multi_question_plan_returns_all_completed_results(context):
     assert len(result.data["steps"]) == 2
     assert result.data["steps"][0]["data"]["bmi"] == 26.1
     assert result.data["unprocessed_tasks"] == 0
+
+
+async def test_null_confirmation_id_from_a_plan_is_not_a_forgery(context):
+    context.allow_model_data = True
+    context.model = Model({
+        "tool": "health.manage_profile",
+        "arguments": {"operation": "read", "confirmation_id": None},
+    })
+    result = await HealthService().run_goal(context, "查看我的健康档案")
+    assert result.data["operation"] == "read"
+
+
+async def test_multi_plan_drops_another_domains_out_of_scope_action(context):
+    context.allow_model_data = True
+    context.model = Model({"actions": [
+        {"tool": "health.out_of_scope", "arguments": {"reason": "理财不属于健康"}},
+        {"tool": "health.calculate_body_metrics", "arguments": {
+            "metrics": ["bmi"], "height_cm": 175, "weight_kg": 80}},
+    ]})
+
+    result = await HealthService().run_goal(
+        context, "算BMI\n[用户原话：帮我算储蓄率；算BMI]"
+    )
+    assert result.data["bmi"] == 26.1
+
+
+async def test_combination_action_can_share_a_multi_task_plan(context):
+    context.allow_model_data = True
+    context.model = Model({"actions": [
+        {"tool": "health.k4", "arguments": {"symptoms": "头痛", "duration": "两天"}},
+        {"tool": "health.calculate_body_metrics", "arguments": {
+            "metrics": ["bmi"], "height_cm": 175, "weight_kg": 80}},
+    ]})
+
+    result = await HealthService().run_goal(context, "头痛两天，顺便算BMI")
+    assert result.data["steps"][0]["sub_function"] == "K4"
 
 
 async def test_multi_plan_stops_at_missing_fields_and_preserves_resume(context):
@@ -251,6 +287,31 @@ async def test_auto_profile_identical_values_do_not_bump_version(context):
     assert result.status == "success"
     assert result.data["already_saved"] is True
     assert context.store.read_profile(context.owner)[1] == 1
+
+
+async def test_readonly_summary_never_writes_the_profile(context):
+    context.allow_model_data = True
+    context.readonly = True
+    context.model = Model({
+        "tool": "health.manage_profile",
+        "arguments": {"operation": "auto", "patch": {"height_cm": 168, "weight_kg": 60}},
+    })
+    result = await HealthService().run_goal(context, "[只读汇总] 汇总健康记忆")
+    assert result.status == "success"
+    assert context.store.read_profile(context.owner) == ({}, 0)
+
+
+async def test_readonly_profile_tool_rejects_writes(context):
+    context.readonly = True
+    result = await HealthService().execute(
+        context,
+        HealthAction(
+            tool="health.manage_profile",
+            arguments={"operation": "auto", "patch": {"height_cm": 168}},
+        ),
+    )
+    assert result.status == "fail"
+    assert context.store.read_profile(context.owner) == ({}, 0)
 
 
 async def test_auto_profile_asks_only_for_values_still_missing(context):
@@ -504,6 +565,51 @@ async def test_runtime_profile_read_gets_a_user_facing_reply(context):
     assert "仅返回当前用户的档案" not in result.structured_output["explanation"]
 
 
+async def test_runtime_readonly_summary_gets_reply_and_never_writes(context):
+    context.store.save_profile(
+        context.owner, {"height_cm": 168.0, "weight_kg": 60.0}, 0, context.generation()
+    )
+
+    class SummaryModel(ScreeningModel):
+        async def complete_inner(self, request):
+            system = request.messages[0].content
+            if system.startswith("你是健康顾问的规划器"):
+                return json.dumps({"actions": [
+                    {"tool": "health.phone_data_unavailable", "arguments": {"reason": "未接入手机数据"}},
+                    {"tool": "health.manage_profile", "arguments": {
+                        "operation": "auto", "patch": {"weight_kg": 70},
+                    }},
+                ]}, ensure_ascii=False)
+            payload = json.loads(request.messages[1].content)
+            assert payload["result"]["data"]["profile"]["weight_kg"] == 60.0
+            return "档案里有身高 168 cm、体重 60 kg，没有写入任何新内容。"
+
+    request = AgentRequest(
+        task_id="task",
+        trace_id="trace",
+        invocation_id="inv",
+        goal="[只读汇总] 汇总健康记忆",
+        constraints={"readonly": True},
+        budget=Budget(max_steps=8, timeout_s=30),
+    )
+    runtime = ExecutionContext(
+        request=request,
+        models=SummaryModel(),
+        tools=None,
+        tracer=Tracer(),
+        budget=SimpleNamespace(charge=lambda usage: None),
+        media=None,
+        profiles=None,
+        policy=None,
+    )
+    result = await HealthAgent(
+        owner=context.owner, store=context.store, allow_model_data=True
+    ).run(runtime)
+    assert result.status == AgentStatus.SUCCESS
+    assert "身高" in result.structured_output["explanation"]
+    assert context.store.read_profile(context.owner)[0]["weight_kg"] == 60.0
+
+
 async def test_runtime_empty_profile_read_says_no_saved_content(context):
     class EmptyReplyModel(ScreeningModel):
         async def complete_inner(self, request):
@@ -723,6 +829,41 @@ async def test_model_cannot_bypass_media_gate(context):
     assert sanitized["dropped"] == ["text"]
     call = next(e for e in events if e["type"] == "tool_call")
     assert "text" not in call["arguments"] or not call["arguments"]["text"]
+
+
+async def test_unrelated_image_does_not_block_body_metrics(context):
+    context.allow_model_data = True
+    context.media_scope = frozenset({"poster"})
+    context.media_kinds = {"poster": "other"}
+    context.model = Model({"tool": "health.calculate_body_metrics", "arguments": {
+        "metrics": ["bmi"], "height_cm": 168, "weight_kg": 60,
+    }})
+
+    result = await HealthService().run_goal(context, "算BMI")
+    assert result.data["bmi"] == 21.3
+
+
+async def test_unclassified_image_does_not_block_body_metrics(context):
+    context.allow_model_data = True
+    context.media_scope = frozenset({"poster"})
+    context.model = Model({"tool": "health.calculate_body_metrics", "arguments": {
+        "metrics": ["bmi"], "height_cm": 168, "weight_kg": 60,
+    }})
+
+    result = await HealthService().run_goal(context, "算BMI")
+    assert result.data["bmi"] == 21.3
+
+
+async def test_medical_image_still_blocks_body_metrics(context):
+    context.allow_model_data = True
+    context.media_scope = frozenset({"report"})
+    context.media_kinds = {"report": "report"}
+    context.model = Model({"tool": "health.calculate_body_metrics", "arguments": {
+        "metrics": ["bmi"], "height_cm": 168, "weight_kg": 60,
+    }})
+
+    with pytest.raises(HealthError):
+        await HealthService().run_goal(context, "按图片算BMI")
 
 
 async def test_saved_safety_constraints_not_overridden(context):

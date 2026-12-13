@@ -287,6 +287,48 @@ async def _explain(
     return render_fallback_explanation(facts), True
 
 
+def _savings_goal_note(state: FinancialState, budget_inputs: Any) -> str | None:
+    """Deterministic affordability check against a user-stated savings goal."""
+    if not isinstance(budget_inputs, dict):
+        return None
+    amount = budget_inputs.get("savings_amount")
+    percent = budget_inputs.get("savings_percent")
+    tolerance = budget_inputs.get("savings_tolerance_percent") or 0
+    income = state.monthly_income
+    expense = state.monthly_expense
+    if income is None or expense is None:
+        return None
+    goal: float | None = None
+    basis = ""
+    if isinstance(amount, int | float) and amount > 0:
+        goal = float(amount)
+        basis = f"每月储蓄目标 {goal:g} 元"
+    elif isinstance(percent, int | float) and percent > 0:
+        goal = income * float(percent) / 100
+        basis = f"每月储蓄比例 {percent:g}%（约 {goal:g} 元）"
+    if goal is None:
+        return None
+    surplus = income - expense
+    if tolerance:
+        low, high = goal * (1 - tolerance / 100), goal * (1 + tolerance / 100)
+        span = f"（可上下浮动 {tolerance:g}%，即 {low:g}–{high:g} 元）"
+        if surplus < low:
+            verdict = f"低于目标区间下限 {low:g} 元，需要压缩其他支出或调整目标。"
+        elif surplus > high:
+            verdict = f"高于目标区间上限 {high:g} 元，目标有余量。"
+        else:
+            verdict = "仍在目标区间内。"
+    else:
+        span = ""
+        if surplus < goal:
+            verdict = f"比目标少 {goal - surplus:g} 元。"
+        elif surplus > goal:
+            verdict = f"比目标多 {surplus - goal:g} 元。"
+        else:
+            verdict = "正好达到目标。"
+    return f"按{basis}{span}计算，当前每月结余为 {surplus:g} 元，{verdict}"
+
+
 def _build_facts(
     state: FinancialState,
     metrics: dict[str, Metric],
@@ -509,6 +551,9 @@ async def _run_f2(
         missing = missing_fields_for_clarification(state, status, metrics)
         short = short_board(metrics)
         notes = notes_for_state(state, metrics)
+        goal_note = _savings_goal_note(state, request.constraints.get("budget_user_inputs"))
+        if goal_note:
+            notes.append(goal_note)
         if status == ProductStatus.NEED_INFO and missing:
             notes.append("缺少以下信息，诊断暂不完整：" + "、".join(missing))
         safety_level = (

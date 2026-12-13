@@ -18,8 +18,10 @@ from personal_agent.contracts.agent import (
 )
 from personal_agent.contracts.capability import CapabilitySpec
 from personal_agent.contracts.errors import ErrorCode, Issue
+from personal_agent.contracts.media import MediaPart
 from personal_agent.runtime.context.budget import BudgetTracker
 from personal_agent.runtime.context.execution_context import ExecutionContext
+from personal_agent.runtime.media.store import InMemoryMediaStore
 from personal_agent.runtime.models.client import ModelResponse
 from personal_agent.runtime.tracing.tracer import EventTracer
 
@@ -27,6 +29,7 @@ ROUTE_MARK = "路由器"
 COORD_MARK = "跨领域的关系"
 CHAT_MARK = "日常闲聊"
 SUMMARY_MARK = "对话摘要器"
+MEMORY_SUMMARY_MARK = "长期记忆用简体中文总结"
 
 
 # -- fakes ---------------------------------------------------------------
@@ -39,11 +42,13 @@ class FakeModel:
         coordinations: list[str] | None = None,
         chats: list[str] | None = None,
         summaries: list[str] | None = None,
+        memory_summaries: list[str] | None = None,
     ) -> None:
         self.routes = list(routes or [])
         self.coordinations = list(coordinations or [])
         self.chats = list(chats or [])
         self.summaries = list(summaries or [])
+        self.memory_summaries = list(memory_summaries or [])
         self.requests: list[Any] = []
 
     async def complete(self, request):
@@ -51,8 +56,11 @@ class FakeModel:
         text = request.messages[0].content if request.messages else ""
         if ROUTE_MARK in text:
             content = json.dumps(self.routes.pop(0), ensure_ascii=False)
+        elif MEMORY_SUMMARY_MARK in text:
+            content = self.memory_summaries.pop(0) if self.memory_summaries else "记忆总结。"
         elif COORD_MARK in text:
-            content = self.coordinations.pop(0) if self.coordinations else ""
+            note = self.coordinations.pop(0) if self.coordinations else ""
+            content = json.dumps({"note": note}, ensure_ascii=False)
         elif CHAT_MARK in text:
             content = self.chats.pop(0) if self.chats else "我在。"
         elif SUMMARY_MARK in text:
@@ -93,6 +101,14 @@ class FakeAgent:
         if not self.responses:
             raise AssertionError(f"{self.agent_id}: no scripted response left")
         return self.responses.pop(0)
+
+
+class RecordingSink:
+    def __init__(self) -> None:
+        self.events: list[tuple[Any, Any]] = []
+
+    def write(self, event, payload=None) -> None:
+        self.events.append((event, payload))
 
 
 def product(
@@ -157,13 +173,19 @@ def make_ctx(
     *,
     constraints: dict | None = None,
     answers: dict | None = None,
+    sinks: list[Any] | None = None,
+    inputs: list[Any] | None = None,
+    media_scope: list[str] | None = None,
+    media=None,
 ) -> ExecutionContext:
     request = AgentRequest(
         task_id="parent",
         trace_id="trace",
         invocation_id="inv",
         goal=goal,
+        inputs=inputs or [],
         constraints=constraints or {},
+        media_scope=media_scope or [],
         budget=Budget(max_steps=20, timeout_s=30),
         clarification_answers=answers or {},
     )
@@ -171,9 +193,9 @@ def make_ctx(
         request=request,
         models=model,
         tools=None,
-        tracer=EventTracer("trace"),
+        tracer=EventTracer("trace", sinks=sinks),
         budget=BudgetTracker(request.budget),
-        media=None,
+        media=media,
         profiles=None,
         policy=None,
     )
@@ -303,6 +325,88 @@ async def test_multi_domain_plan_runs_in_parallel(tmp_path):
     assert set(timeline[:2]) == {"financial:start", "health:start"}
     assert "餐饮预算 900 元。" in result.structured_output["explanation"]
     assert "建议自己做饭。" in result.structured_output["explanation"]
+
+
+async def test_parallel_wave_is_visible_in_the_trace(tmp_path):
+    sink = RecordingSink()
+    model = FakeModel(routes=[plan(
+        step("s1", "financial", "算预算"),
+        step("s2", "health", "给饮食方案"),
+    )])
+    _, steward = build(
+        tmp_path, model,
+        FakeAgent("financial", [product(explanation="餐饮预算 900 元。")]),
+        FakeAgent("health", [product(explanation="建议自己做饭。")]),
+    )
+
+    await turn(steward, make_ctx("预算 900，想减脂", model, sinks=[sink]))
+    _, wave = next(
+        (event, payload) for event, payload in sink.events if event.event_type == "steward_wave"
+    )
+    assert wave["parallel"] is True
+    assert wave["domains"] == ["financial", "health"]
+
+
+async def test_health_handoff_uses_only_its_own_clause(tmp_path):
+    financial_text = "帮我算下储蓄率"
+    health_text = "另外最近血压有点高，饮食要注意什么"
+    user_text = f"我月收入 2 万，{financial_text}；{health_text}"
+    model = FakeModel(routes=[plan(
+        step("s1", "financial", "算储蓄率", user_text=financial_text),
+        step("s2", "health", "给血压偏高者的饮食建议", user_text=health_text),
+    )], coordinations=[""])
+    financial = FakeAgent("financial", [product(explanation="储蓄率 40%。")])
+    health = FakeAgent("health", [product(explanation="少盐少油。")])
+    _, steward = build(tmp_path, model, financial, health)
+
+    await turn(steward, make_ctx(user_text, model))
+    goal = health.requests[0].goal
+    assert f"[用户原话：{health_text}]" in goal
+    assert financial_text not in goal
+
+
+async def test_media_reaches_only_the_step_that_requests_it(tmp_path):
+    model = FakeModel(routes=[plan(
+        step("s1", "financial", "判断私教课是否买得起", media=True),
+        step("s2", "health", "评估身体状态是否适合课程"),
+    )], coordinations=[""])
+    financial = FakeAgent("financial", [product(explanation="可以负担。")])
+    health = FakeAgent("health", [product(explanation="身体状态适合。")])
+    _, steward = build(tmp_path, model, financial, health)
+    store = InMemoryMediaStore()
+    ref = store.put(b"poster-bytes", "image/png", source="user")
+    store.policy.grant("steward", [ref.media_id])
+    poster = MediaPart(kind="media", media=ref)
+
+    await turn(
+        steward,
+        make_ctx(
+            "这个课适不适合买？顺便看下我的身体状态",
+            model,
+            inputs=[poster],
+            media_scope=[ref.media_id],
+            media=store,
+        ),
+    )
+    assert financial.requests[0].media_scope == [ref.media_id]
+    assert financial.requests[0].inputs
+    assert health.requests[0].media_scope == []
+    assert health.requests[0].inputs == []
+
+
+async def test_mixed_plan_without_quote_falls_back_to_the_health_goal(tmp_path):
+    model = FakeModel(routes=[plan(
+        step("s1", "financial", "算储蓄率"),
+        step("s2", "health", "给血压偏高者的饮食建议"),
+    )], coordinations=[""])
+    financial = FakeAgent("financial", [product(explanation="储蓄率 40%。")])
+    health = FakeAgent("health", [product(explanation="少盐少油。")])
+    _, steward = build(tmp_path, model, financial, health)
+
+    await turn(steward, make_ctx("帮我算储蓄率；另外血压有点高，饮食要注意什么", model))
+    goal = health.requests[0].goal
+    assert "帮我算储蓄率" not in goal
+    assert "[用户原话：给血压偏高者的饮食建议]" in goal
 
 
 async def test_multi_domain_sections_and_coordination(tmp_path):
@@ -700,6 +804,27 @@ async def test_memory_autofill_answers_once_without_asking(tmp_path):
     assert [card["key"] for card in result.structured_output["memory"]["used"]] == ["monthly_income"]
 
 
+async def test_memory_used_is_scoped_to_the_domain_that_ran(tmp_path):
+    store = JsonMemoryStore(tmp_path, owner="tester")
+    store.remember([MemoryFact(key="monthly_income", value=20000, quote="月收入 2 万")])
+    store.set_domain_state(
+        "health", {"fields": {"height_cm": 168, "weight_kg": 60}, "updated_at": "2026-12-01"}
+    )
+    model = FakeModel(routes=[
+        plan(step("s1", "financial", "算储蓄率")),
+        plan(step("s1", "health", "算 BMI")),
+    ])
+    financial = FakeAgent("financial", [product(explanation="储蓄率 40%。")])
+    health = FakeAgent("health", [product(explanation="BMI 21.3。")])
+    _, steward = build(tmp_path, model, financial, health)
+
+    first = await turn(steward, make_ctx("算储蓄率", model))
+    assert {card["key"] for card in first.structured_output["memory"]["used"]} == {"monthly_income"}
+
+    second = await turn(steward, make_ctx("算 BMI", model))
+    assert {card["key"] for card in second.structured_output["memory"]["used"]} == {"height_cm", "weight_kg"}
+
+
 async def test_router_memories_become_chinese_events(tmp_path):
     model = FakeModel(
         routes=[{
@@ -748,19 +873,73 @@ def test_memory_text_labels_events_in_chinese():
 async def test_memory_view_and_forget(tmp_path):
     store = JsonMemoryStore(tmp_path, owner="tester")
     store.remember([MemoryFact(key="monthly_income", value=20000, quote="月收入 2 万")])
-    model = FakeModel(routes=[
-        {"intent": "memory", "memory_op": "view"},
-        {"intent": "memory", "memory_op": "forget", "memory_key": "monthly_income"},
-    ])
+    model = FakeModel(
+        routes=[
+            {"intent": "memory", "memory_op": "view"},
+            {"intent": "memory", "memory_op": "forget", "memory_key": "monthly_income"},
+        ],
+        memory_summaries=["你记住的收入是月收入 2 万元。更多历史可以在记忆面板查看。"],
+    )
     _, steward = build(tmp_path, model)
     steward.memory = store
 
     viewed = await turn(steward, make_ctx("你记住了什么", model))
-    assert viewed.structured_output["memory"]["action"] == "view"
-    assert "月收入" not in viewed.structured_output["explanation"]  # the drawer shows it, not the chat
+    assert viewed.structured_output["memory"].get("action") is None
+    assert "月收入" in viewed.structured_output["explanation"]
     forgotten = await turn(steward, make_ctx("别记我的收入", model))
     assert "已删除" in forgotten.structured_output["explanation"]
     assert store.load().facts == {}
+
+
+async def test_memory_summary_reads_health_without_writing(tmp_path):
+    store = JsonMemoryStore(tmp_path, owner="tester")
+    store.remember([MemoryFact(key="monthly_income", value=20000, quote="月收入 2 万")])
+    store.remember_events([MemoryEvent(
+        domain="health", kind="fact", text="用户身高 168cm、体重 60kg",
+        fields={"height_cm": 168, "weight_kg": 60}, at="2026-12-14T09:00:00+08:00",
+    )])
+    model = FakeModel(
+        routes=[{"intent": "memory", "memory_op": "view", "memory_scope": "all"}],
+        memory_summaries=["金融：月收入 2 万元。健康：身高 168cm，最近有步数记录。更多历史可以在记忆面板查看。"],
+    )
+    health = FakeAgent("health", [product(explanation="健康记录：身高 168cm，最近步数 8000。")])
+    _, steward = build(tmp_path, model, health=health)
+    steward.memory = store
+
+    result = await turn(steward, make_ctx("把记忆总结一下发给我", model))
+
+    assert result.status == AgentStatus.SUCCESS
+    assert "月收入" in result.structured_output["explanation"]
+    assert result.structured_output["memory"].get("action") is None
+    assert health.requests[0].constraints["readonly"] is True
+    assert "[只读汇总]" in health.requests[0].goal
+    assert "步数 8000" in model.requests[-1].messages[1].content
+    # a summary never writes
+    assert set(store.load().facts) == {"monthly_income"}
+    assert len(store.load().events) == 1
+
+
+async def test_health_scoped_memory_summary_omits_financial(tmp_path):
+    store = JsonMemoryStore(tmp_path, owner="tester")
+    store.remember([MemoryFact(key="monthly_income", value=20000, quote="月收入 2 万")])
+    store.remember_events([MemoryEvent(
+        domain="health", kind="fact", text="用户身高 168cm、体重 60kg",
+        fields={"height_cm": 168, "weight_kg": 60}, at="2026-12-14T09:00:00+08:00",
+    )])
+    model = FakeModel(
+        routes=[{"intent": "memory", "memory_op": "view", "memory_scope": "health"}],
+        memory_summaries=["健康：身高 168cm、体重 60kg。更多历史可以在记忆面板查看。"],
+    )
+    health = FakeAgent("health", [product(explanation="健康记录：身高 168cm。")])
+    _, steward = build(tmp_path, model, health=health)
+    steward.memory = store
+
+    await turn(steward, make_ctx("帮我补上健康的记忆", model))
+
+    payload = json.loads(model.requests[-1].messages[1].content)
+    assert payload["scope"] == "health"
+    assert "月收入" not in payload["memory"]
+    assert "身高 168" in payload["memory"]
 
 
 async def test_declined_facts_are_not_offered_again(tmp_path):
@@ -1278,3 +1457,190 @@ async def test_chitchat_sees_the_long_term_memory(tmp_path):
     assert result.structured_output["memory"]["risk_assessment"] == (
         "风险测评：平衡型（2026-12-08，有效期至 2027-12-08）"
     )
+
+
+def test_health_ask_uses_field_specs_from_the_health_agent():
+    from personal_agent.agents.steward import adapters
+    from personal_agent.agents.steward.models import PendingAsk, PlanStep
+    from personal_agent.contracts.agent import ClarificationRequest
+
+    result = AgentResult(
+        status=AgentStatus.NEEDS_INPUT,
+        trace_id="t",
+        structured_output={"data": {"field_specs": {
+            "venue": {"label": "运动场地", "kind": "single_choice", "options": [
+                {"value": "home", "label": "居家"}, {"value": "gym", "label": "健身房"}]},
+            "sessions_per_week": {"label": "每周运动次数", "kind": "number", "unit": "次/周"},
+        }}},
+        clarification=ClarificationRequest(
+            question="q", missing_fields=["venue", "sessions_per_week"], resume_token="tok"
+        ),
+    )
+    step = PlanStep(id="s1", domain="health", goal="g")
+    pending, ask = adapters.classify_needs_input("health", result, step, "task")
+    venue, sessions = ask.questions
+    assert venue.label == "运动场地" and venue.kind == "single_choice"
+    assert [o.label for o in venue.options] == ["居家", "健身房"]
+    assert sessions.kind == "number" and sessions.unit == "次/周"
+    _, clar = adapters.answers_to_resume(pending, {venue.id: "gym", sessions.id: "3"})
+    assert clar["venue"] == "gym" and clar["sessions_per_week"] == 3
+    assert isinstance(pending, PendingAsk)
+
+
+def _events_store(tmp_path: Path) -> JsonMemoryStore:
+    store = JsonMemoryStore(tmp_path, owner="tester")
+    store.remember_events([
+        MemoryEvent(id="ev-goal", domain="financial", kind="goal", text="现金储蓄目标每月8000元，可上下浮动10%",
+                    quote="储蓄目标每月8000", at="2026-12-01T10:00:00"),
+        MemoryEvent(id="ev-kid", domain="life", kind="event", text="孩子明年上小学",
+                    quote="孩子明年上小学", at="2026-12-02T10:00:00"),
+        MemoryEvent(id="ev-bp", domain="health", kind="event", text="用户最近血压有点高",
+                    quote="血压有点高", at="2026-12-03T10:00:00"),
+    ])
+    return store
+
+
+async def test_steward_hands_over_remembered_events_not_router_copies(tmp_path):
+    _events_store(tmp_path)
+    model = FakeModel(routes=[plan(
+        step("s1", "financial", "判断能否负担课程", memory_refs=["ev-kid", "ev-missing"]),
+        step("s2", "health", "评估是否适合课程", user_text="适合上课吗"),
+    )], coordinations=[""])
+    financial = FakeAgent("financial", [product(explanation="可以负担。")])
+    health = FakeAgent("health", [product(explanation="适合。")])
+    _, steward = build(tmp_path, model, financial, health)
+
+    result = await turn(steward, make_ctx("按我的计划买得起吗？适合上课吗", model))
+    fin_goal, health_goal = financial.requests[0].goal, health.requests[0].goal
+    assert "现金储蓄目标每月8000元" in fin_goal  # same-domain baseline, no ref needed
+    assert "孩子明年上小学" in fin_goal  # cross-domain via ref
+    assert "血压" not in fin_goal  # health never crosses without consent
+    assert "用户最近血压有点高" in health_goal and "储蓄目标" not in health_goal
+    used = {card["key"] for card in result.structured_output["memory"]["used"]}
+    assert {"ev-goal", "ev-kid", "ev-bp"} <= used
+    route_prompt = model.requests[0].messages[0].content
+    assert "#ev-goal" in route_prompt
+
+
+async def test_referencing_a_health_event_from_finance_needs_consent(tmp_path):
+    _events_store(tmp_path)
+    model = FakeModel(routes=[plan(step("s1", "financial", "配保险预算", memory_refs=["ev-bp"]))])
+    financial = FakeAgent("financial", [product(explanation="预算建议。")])
+    _, steward = build(tmp_path, model, financial)
+
+    first = await turn(steward, make_ctx("按我的身体情况配保险预算", model))
+    assert ask_kind(first) == "cross_domain_consent" and financial.requests == []
+    await turn(steward, make_ctx(
+        "", model,
+        constraints={"steward_session": first.structured_output["session"]},
+        answers={"ask_id": first.structured_output["ask"]["ask_id"], "answers": {"confirm": "确认"}},
+    ))
+    assert "用户最近血压有点高" in financial.requests[0].goal
+
+
+async def test_resumed_task_keeps_its_memory(tmp_path):
+    _events_store(tmp_path)
+    model = FakeModel(routes=[plan(step("s1", "financial", "判断能否负担", memory_refs=["ev-kid"]))])
+    financial = FakeAgent("financial", [
+        needs_input([{"id": "q1", "field": "monthly_income", "label": "月收入", "kind": "number"}]),
+        product(explanation="可以负担。"),
+    ])
+    _, steward = build(tmp_path, model, financial)
+
+    first = await turn(steward, make_ctx("买得起吗", model))
+    await turn(steward, make_ctx(
+        "", model,
+        constraints={"steward_session": first.structured_output["session"]},
+        answers={"ask_id": first.structured_output["ask"]["ask_id"], "answers": {"q1": 20000}},
+    ))
+    assert "孩子明年上小学" in financial.requests[1].goal
+    assert "现金储蓄目标每月8000元" in financial.requests[1].goal
+
+
+async def test_router_retries_when_a_quote_is_not_in_the_message(tmp_path):
+    model = FakeModel(routes=[
+        plan(step("s1", "financial", "算储蓄率", user_text="帮我算储蓄率吧"),
+             step("s2", "health", "血压饮食", user_text="血压高吃什么")),
+        plan(step("s1", "financial", "算储蓄率", user_text="算下储蓄率"),
+             step("s2", "health", "血压饮食", user_text="血压高吃什么")),
+    ], coordinations=[""])
+    financial = FakeAgent("financial", [product(explanation="储蓄率 40%。")])
+    health = FakeAgent("health", [product(explanation="少盐。")])
+    _, steward = build(tmp_path, model, financial, health)
+
+    await turn(steward, make_ctx("算下储蓄率，血压高吃什么", model))
+    routes = [r for r in model.requests if ROUTE_MARK in r.messages[0].content]
+    assert len(routes) == 2
+    assert "user_text" in routes[1].messages[-1].content
+    assert "[用户原话：血压高吃什么]" in health.requests[0].goal
+
+
+async def test_unassigned_image_goes_to_every_step(tmp_path):
+    model = FakeModel(routes=[plan(
+        step("s1", "financial", "判断能否负担"),
+        step("s2", "health", "评估是否适合"),
+    )], coordinations=[""])
+    financial = FakeAgent("financial", [product(explanation="可以负担。")])
+    health = FakeAgent("health", [product(explanation="适合。")])
+    _, steward = build(tmp_path, model, financial, health)
+    store = InMemoryMediaStore()
+    ref = store.put(b"poster-bytes", "image/png", source="user")
+    store.policy.grant("steward", [ref.media_id])
+
+    await turn(steward, make_ctx(
+        "这个课怎么样", model, inputs=[MediaPart(kind="media", media=ref)],
+        media_scope=[ref.media_id], media=store,
+    ))
+    assert financial.requests[0].media_scope == [ref.media_id]
+    assert health.requests[0].media_scope == [ref.media_id]
+
+
+async def test_a_field_is_never_asked_on_a_third_card(tmp_path):
+    model = FakeModel(routes=[plan(step("s1", "health", "做运动计划"))])
+    venue = [{"id": "h1", "field": "venue"}]
+    health = FakeAgent("health", [needs_input(venue, token="t1"), needs_input(venue, token="t2"),
+                                  needs_input(venue, token="t3")])
+    _, steward = build(tmp_path, model, health=health)
+
+    result = await turn(steward, make_ctx("给我做个运动计划", model))
+    for _ in range(2):
+        assert result.structured_output["ask"] is not None
+        result = await turn(steward, make_ctx(
+            "", model,
+            constraints={"steward_session": result.structured_output["session"]},
+            answers={"ask_id": result.structured_output["ask"]["ask_id"],
+                     "answers": {result.structured_output["ask"]["questions"][0]["id"]: "随便"}},
+        ))
+    assert result.structured_output["ask"] is None
+    assert "不再追问" in result.structured_output["explanation"]
+
+
+async def test_coordination_prose_outside_the_json_never_reaches_the_user(tmp_path):
+    class ProseModel(FakeModel):
+        async def complete(self, request):
+            if COORD_MARK in (request.messages[0].content if request.messages else ""):
+                self.requests.append(request)
+                return ModelResponse(content="两段结果互不相关，按要求只输出空字符串。", model="fake",
+                                     usage=Usage(model_calls=1))
+            return await super().complete(request)
+
+    model = ProseModel(routes=[plan(step("s1", "financial", "算储蓄率"), step("s2", "health", "算 BMI"))])
+    financial = FakeAgent("financial", [product(explanation="储蓄率 40%。")])
+    health = FakeAgent("health", [product(explanation="BMI 21.3。")])
+    _, steward = build(tmp_path, model, financial, health)
+
+    result = await turn(steward, make_ctx("算储蓄率和 BMI", model))
+    assert "空字符串" not in result.structured_output["explanation"]
+
+
+async def test_multi_domain_output_keeps_the_note_apart_for_columns(tmp_path):
+    model = FakeModel(routes=[plan(step("s1", "financial", "算预算"), step("s2", "health", "饮食建议"))],
+                      coordinations=["预算 900 元和饮食方案可以一起执行。"])
+    financial = FakeAgent("financial", [product(explanation="预算 900 元。")])
+    health = FakeAgent("health", [product(explanation="少油少盐。")])
+    _, steward = build(tmp_path, model, financial, health)
+
+    out = (await turn(steward, make_ctx("预算和饮食", model))).structured_output
+    assert [s["title"] for s in out["sections"]] == ["金融", "健康"]
+    assert out["note"] == "预算 900 元和饮食方案可以一起执行。"
+    assert "预算 900 元。" in out["explanation"] and "少油少盐。" in out["explanation"]

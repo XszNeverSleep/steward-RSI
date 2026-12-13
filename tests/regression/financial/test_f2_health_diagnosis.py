@@ -23,6 +23,7 @@ from personal_agent.agents.financial.diagnosis.models import (
     ProductStatus,
     Rating,
 )
+from personal_agent.agents.financial.diagnosis.service import _savings_goal_note
 from personal_agent.agents.financial.diagnosis.state import decide_status, merge_extraction
 from personal_agent.contracts.agent import AgentStatus, Usage
 from personal_agent.contracts.errors import ErrorCode
@@ -318,6 +319,26 @@ def test_multi_turn_merge():
     assert metrics["savings_rate"].value == pytest.approx(11.1, abs=0.1)
     assert metrics["debt_to_income"].value == pytest.approx(33.3, abs=0.1)
     assert metrics["emergency_months"].value == pytest.approx(5.6, abs=0.1)
+
+    merged = merge_extraction(
+        FinancialState(monthly_income=20000, monthly_expense=12000),
+        ExtractionResult(
+            intent=Intent.DIAGNOSE,
+            set_values={"monthly_expense": 12000},
+            add_values={"monthly_expense": 600},
+        ),
+    )
+    assert merged.monthly_expense == 12600
+
+
+def test_savings_goal_note_compares_surplus_with_tolerance():
+    note = _savings_goal_note(
+        FinancialState(monthly_income=20000, monthly_expense=12600),
+        {"savings_amount": 8000, "savings_tolerance_percent": 10},
+    )
+    assert note is not None
+    assert "7400" in note and "7200" in note and "8800" in note
+    assert "仍在目标区间内" in note
 
     asset_prior = FinancialState(total_assets=2_000_000, total_debt=1_200_000)
     merged = merge_extraction(

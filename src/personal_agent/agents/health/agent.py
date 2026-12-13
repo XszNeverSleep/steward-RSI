@@ -10,7 +10,7 @@ from personal_agent.agents.health.context import (
     HealthError,
 )
 from personal_agent.agents.health.schemas import HealthAbilityResult, HealthAction
-from personal_agent.agents.health.service import ABILITIES, HealthService
+from personal_agent.agents.health.service import ABILITIES, HealthService, clarification_specs
 from personal_agent.contracts.agent import AgentResult, AgentStatus, ClarificationRequest, Usage
 from personal_agent.contracts.capability import CapabilitySpec, StageSpec
 from personal_agent.runtime.context.execution_context import ExecutionContext
@@ -126,6 +126,7 @@ class HealthAgent:
             clarifications=self.clarifications,
             model=ctx.models,
             allow_model_data=self.allow_model_data,
+            readonly=bool(request.constraints.get("readonly")),
             health_data=self.health_data,
             phone_metrics=self.phone_metrics,
             allow_phone_sync=self.allow_phone_sync,
@@ -211,6 +212,10 @@ class HealthAgent:
             }[result.status]
             if token and status == AgentStatus.SUCCESS:
                 status = AgentStatus.NEEDS_INPUT
+            if status == AgentStatus.NEEDS_INPUT and result.data.get("resume_token"):
+                # Every need_info path (single, multi-action, combination) exits here, so the
+                # card specs are attached once from the clarification the user will answer.
+                result.data["field_specs"] = clarification_specs(health, result.data["resume_token"])
             # A pending question the user still has to answer. Only the step that owns it is kept
             # verbatim — appending the whole explanation duplicated the report interpretation.
             pending_question = ""
@@ -224,12 +229,17 @@ class HealthAgent:
             profile_read = (
                 result.sub_function == "H1" and result.data.get("operation") == "read"
             )
+            readonly_summary = status == AgentStatus.SUCCESS and getattr(health, "readonly", False)
             wants_reply = (
                 status == AgentStatus.SUCCESS
-                and (result.sub_function in REPLY_SUBFUNCTIONS or profile_read)
+                and (
+                    result.sub_function in REPLY_SUBFUNCTIONS
+                    or profile_read
+                    or bool(result.data.get("suitability_question"))
+                )
             ) or (
                 status == AgentStatus.NEEDS_INPUT and result.sub_function == "K1" and token
-            )
+            ) or readonly_summary
             if wants_reply:
                 # The result is computed deterministically; the finalize stage writes it out in
                 # detail (prompt: reply.md, plus reply_exercise.md for a plan). Without it a
@@ -238,7 +248,12 @@ class HealthAgent:
                 try:
                     async with asyncio.timeout(REPLY_TIMEOUT_S):
                         text = await service.compose_reply(health, request.goal, result)
-                except (HealthError, TimeoutError):
+                except Exception as exc:  # noqa: BLE001 - a reply failure must not fail the ability
+                    ctx.tracer.emit(
+                        "health_reply_error",
+                        {"error": f"{type(exc).__name__}: {exc}"[:300]},
+                        agent_id="health",
+                    )
                     text = ""
                 if text:
                     # The model often restates the pending save question in its own words; only

@@ -106,6 +106,9 @@ class BodyMetricsRequest(HealthModel):
     sex: Literal["male", "female"] | None = None
     activity: Activity | None = None
     goal: Literal["fat_loss", "muscle_gain", "maintain"] = "maintain"
+    # Suitability questions ("is losing 5 kg in six months reasonable?") need BMI only; do not
+    # expand to BMR/TDEE and demand age/sex/activity the user did not provide.
+    no_energy: bool = False
     pregnant: bool = False
     requested_intake_kcal: float | None = Field(default=None, ge=0, le=10000)
     goal_weight_loss_kg: float | None = Field(default=None, gt=0, le=300)

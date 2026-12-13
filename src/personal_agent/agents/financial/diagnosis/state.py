@@ -27,11 +27,11 @@ def merge_extraction(prior: FinancialState, extraction: ExtractionResult) -> Fin
     """Apply semantic patches deterministically; the LLM never does arithmetic."""
     data = prior.model_dump()
 
+    for key, value in extraction.set_values.items():
+        data[key] = value
     for key, amount in extraction.add_values.items():
         current = data.get(key)
         data[key] = (current if current is not None else 0) + amount
-    for key, value in extraction.set_values.items():
-        data[key] = value
     for key in extraction.clear_values:
         data[key] = None
 

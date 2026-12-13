@@ -36,7 +36,7 @@ uv run python -m personal_agent.cli.account_console --help   # 账号控制台 /
 uv run python -m personal_agent.agents.financial.devtools.server --port 8767 --open  # 旧金融测试台（8765 已给 RSI 测试台）
 ```
 
-- CI 目前只跑 `uv run lint-imports`；`pytest` / `ruff` 需要本地跑。确定性测试 1416 条，跑完约 60s；live 测试 24 条。
+- CI 目前只跑 `uv run lint-imports`；`pytest` / `ruff` 需要本地跑。确定性测试 1450 条，跑完约 60s；live 测试 24 条。
 - `live` 测试从 `.env` 的 `TOKENLINK_API_KEY` 读取凭证；`.env` 已被 gitignore。
 - tokenlink 与模型绑定在 `configs/models.yaml`：`sub_agent` → `hy4-flash`；`steward` / `judge` / `verifier` → `hy4`。Optimizer 不走 tokenlink，而是调用本机已登录的 `tclaude`，模型固定为 tclaude 网关的 `claude-hy4[1m]`（`configs/models.yaml` 里的 `optimizer` 角色已不再使用）。各 provider 的 key 由 `cli/wiring._load_provider_keys` 从 `.env` 补进进程，不会静默降级到别的 key。
 - 控制台和测试台都只绑 `127.0.0.1`；局域网入口（`cli/lan*.py`、`cli/console/account_server.py`）是另外启动的 HTTPS 服务，只放行私网段，凭证用 `STEWARD_LAN_PASSWORD` 和账号密码；注册不再需要邀请码，管理员/审核员由命令授予。
@@ -182,7 +182,7 @@ artifacts/traces/<trace_id>.calls.jsonl  每次模型调用的完整 prompt 与�
 
 ## 当前开发状态（2026-12-08，基线版本）
 
-**当前开发分支是 `steward/dev`**（从 `steward/tclaude-optimizer` 继续；该分支已合入 `main` 的 `82b844c`，`jollyFin` 于 12-08 把 `steward/fenhe` 与本分支合并进 `main`）。它包含 `steward/fenhe` 的全部内容，再加上 tclaude(HY4) Optimizer、RSI 自动迭代、样本预置状态、`cases_v5`、模型判断的请求审核、个股行情、控制台图片上传和化验单逐项解读。全量确定性测试 1416 条通过，ruff 与 import-linter 干净。
+**当前开发分支是 `steward/dev`**（从 `steward/tclaude-optimizer` 继续；该分支已合入 `main` 的 `82b844c`，`jollyFin` 于 12-08 把 `steward/fenhe` 与本分支合并进 `main`）。它包含 `steward/fenhe` 的全部内容，再加上 tclaude(HY4) Optimizer、RSI 自动迭代、样本预置状态、`cases_v5`、模型判断的请求审核、个股行情、控制台图片上传和化验单逐项解读。全量确定性测试 1450 条通过，ruff 与 import-linter 干净。
 
 分支关系：`main` 已合并 `fin/sub-agent`、`health/sub-agent`、`steward/fenhe` 与 `steward/tclaude-optimizer`；**本分支已快进到 `steward/fenhe` 的 `4b7c05b`（含 `main` 的 `82b844c`），之后的修补提交继续在分支上，没有开 MR。** 金融后续开发仍走 `fin/sub-agent`，健康走 `health/sub-agent`。新 session 先读这张表 + `git status`，再决定从哪个能力继续。
 
@@ -339,7 +339,16 @@ artifacts/traces/<trace_id>.calls.jsonl  每次模型调用的完整 prompt 与�
 - 路由一次 LLM（`steward` 角色 / hy4）：输出 `steps`（1–3 个，`after` 表示一层依赖）、`answers`（回答待答问题）、`mentioned_facts`（这轮明说的持久事实，`quote` 必须出现在原话里）。解析失败时退化成单个金融步骤，由金融自己的闲聊/越界兜底。路由与跨域协调都带 `reasoning_effort="none"`（hy4 默认推理会让单步从 ~1–2s 拖到几十秒），子 Agent 的 plan/reflect/summary 仍保留推理。
 - 闲聊与简单创作（写诗/笑话/寒暄/问能做什么）走 `chitchat`：Steward 用 `prompts/chat.md` 再调一次 hy4 直接回答，不调子 Agent，status=success；法律、医疗诊断或用药等专业越界仍是 `out_of_scope`，回固定拒答并标 fail。`chat.md` 明确禁止虚构用户数据、声称已执行操作、给专业意见。
 - `out_of_scope` 只收金融/健康之外的专业请求（法律、医疗诊断/用药、编程等）；理财规划、资产配置、行情估值一律 `financial`。“我有 20 万闲钱怎么理财”是路由回归样例，不能判成越界。
-- 互不依赖的步骤并行（`asyncio.gather`），预算用 `ctx.child()` 各自 carve；健康绑定 `policy=None` 且不传 `max_cost_usd`（否则它拒绝调用模型），hy4-flash 的 key 缺失时 wiring 复用 `TOKENLINK_API_KEY`，不改 `configs/`。
+- 互不依赖的步骤并行（`asyncio.gather`），预算用 `ctx.child()` 各自 carve；健康绑定 `policy=None` 且不传 `max_cost_usd`（否则它拒绝调用模型），hy4-flash 的 key 缺失时 wiring 复用 `TOKENLINK_API_KEY`，不改 `configs/`。每个 wave 发 `steward_wave` 事件，控制台调用链显示「并行执行 · 金融 + 健康」。
+- 跨域交接：路由器为每个步骤输出逐字 `user_text`，健康只看到本步对应的原话片段；混合问题不会再因为原话里的理财内容触发 `health.out_of_scope`。健康组合计划里混入的 `out_of_scope`/`clarify` 控制动作会被丢弃；`k1`–`k4` 组合动作可以和普通动作同批执行。
+- 图片按步骤分派：`PlanStep.media` 只让需要看图的那一步拿到 `inputs`/`media_scope`；课程海报、报价单不会再被当成医疗图片送进健康。路由器多步都没标 `media` 时图片交给所有步骤（不再丢弃），健康侧对分类为 `other` 的无关图片不拦截文字/档案计算。
+- 记忆交接走 id，不靠路由器抄文字：路由 prompt 里的事件带 `#ev-…` id，`PlanStep.memory_refs` 只填 id；`_step_events` 确定性地选出「同领域最近 8 条 + refs（不存在的 id 丢弃）」，健康事件未经同意不进金融步骤（`cross_domain_health_pass` 同时看 refs，会触发同意卡）。选中的事件由代码写成 `[已记住：日期 领域类型：原文]` 追加到 goal；`PendingAsk.memory_refs` 让续跑时重新带上。右侧「本轮用到的记忆」就是实际交出的这些事件 + 该领域的 facts/风险测评/身体字段。
+- 路由校验：JSON 不合法或多步时某步 `user_text` 不是原话逐字片段，把问题回喂给路由器重试一次（`ROUTE_ATTEMPTS=2`），仍不合格才走原有降级。
+- 答题卡不产生“非法值”：健康 need_info 带 `data.field_specs`（由能力 schema 推导：中文标签、枚举→中文单选、bool→是/否、数字带上下限/整数），Steward 按它出卡，控制台提交前校验范围；健康续跑先用 `fit_answers` 按字段类型转换，转不了的值视为没填，不再返回 `invalid_fields`。`test_every_askable_field_and_enum_value_has_chinese_name` 守住所有可追问字段和枚举值都有中文名。同一字段连续两张卡仍没拿到就不再弹（`MAX_FIELD_ASKS`），先给已有结果并说明。
+- 可负担性：F2 收到 `budget_user_inputs` 时按储蓄目标和容忍度做确定性对照，把“每月结余 X 元、是否在目标区间内”写进结果；“买不买得起某笔月度支出”走 F2 而不是 F1 记账或 F4 人生大事。健康问“某减重目标/课程是否适合”时用 BMI only（`no_energy=true`），不追问年龄、性别、活动量。
+- 多域展示：`StewardOutput.sections` 每项带 `title`，`note` 单独放跨域协调结论；`explanation` 仍是完整拼接文本（会话历史、对话日志、Verifier 都读它）。控制台在 sections ≥2 时把健康/金融并排成两栏、协调结论放在下方，会话快照保存 sections/note，刷新后仍是两栏。协调输出是 JSON `{"note": …}`，空串表示无需补充。
+- 适合性问题：健康 H2 收到减重总量+期限时标 `suitability_question`，走回复模型（`reply.md` 的评估题规则）直接回答适不适合、结合 `[已记住]` 健康事件和课程项目给建议；路由把海报里与身体相关的课程信息（频次、项目、强度）写进健康步骤 goal，价格只给金融。
+- 记忆展示：回答气泡不塞记忆；右侧「本轮用到的记忆」只列本轮传给对应子 Agent 的金融事实/风险测评或健康档案字段，未运行领域的记忆不出现；完整记忆仍只在「记忆」面板。
 - **路由器的 `goal` 是转述，不是原话**。转述可能改变请求的性质（把“给我确诊一下”写成“说明不能确诊”），也可能把一件事写成两件事（“先评估是否适合运动并给出计划”），后者会让健康规划器返回多个动作而整单被拒。约定：给健康 Agent 的交接带 `[用户原话：…]`（`adapters.health_goal` 的 `user_text`），审核以它为准；每个 health 步骤的 goal 只写一件事，安全提醒和红旗检查由健康能力自己做。
 - 调用方已有的状态（账本、风险测评结果等）通过 `constraints` 透传给金融 Agent，键名见 `adapters.SEED_KEYS`，与 `profile` 同一套约定；Steward 自己不保存账本，只负责往返传递。
 - 追问：金融直接用它的 `clarification.questions`；健康四种情况（补字段 / 确认 / L3 / 规划器追问）分别映射成 `resume_token`、`confirmation_id+approved`、直达、新任务。确认只认界面点击或明确肯定。
@@ -348,6 +357,7 @@ artifacts/traces/<trace_id>.calls.jsonl  每次模型调用的完整 prompt 与�
 - 长期事件记忆：路由模型还输出 `memories`（domain / kind / text / fields / quote / confidence），覆盖健康、金融、生活事件、偏好、目标和关注点。Steward 校验 `quote` 是否逐字出现在用户原话里，过滤密码/验证码/证件/银行卡等敏感字段，写入 `MemoryDoc.events`（加密，最多 200 条，面板可逐条删除）；`text` 和展示标签一律用简体中文，只有系统已有的结构化键（如 height_cm、monthly_income）保留英文，必要时在 UI 翻成中文。
 - 健康档案自动写入：用户在对话里陈述身高、体重、年龄、性别、活动量、目标、过敏、疾病、用药、运动限制或化验指标时，健康规划器调用 `manage_profile(operation=auto)` 直接写**新字段**；如果要覆盖已有不同值或删除，仍返回确认草稿。图片/化验单识别出的指标仍走 K1 核对草稿，避免 OCR 误读直接入档。面向用户的档案文案和字段名用中文（如“身高 168cm”），不暴露内部英文键名。
 - 档案与长期记忆整合：`记住我的身高体重` 这类请求不再由 Steward 用正则短路，统一交给路由器判成 health 任务；`manage_profile` 收到 `requested_fields` 时先用已存档案补齐，档案已有相同值就直接回复“档案里已有”，只有真正缺的字段才追问。档案保存成功后 Steward 把身高/体重/年龄/性别/活动量/目标回写 `domain_state.health`；健康交接的 `[用户提供]` 同时合并最新健康事件字段，避免档案与记忆里出现两个不同的数字。
+- 记忆总结：`总结记忆/把记忆发给我/补上健康的记忆` 由路由器判成 `memory`（`memory_scope=all|health`），Steward 直接生成聊天总结并回复，不再返回 `memory.action="view"`、不再自动打开记忆面板，也不写入任何内容。总结覆盖金融事实与风险测评、健康档案基础字段、健康事件，以及通过 `[只读汇总]` 让健康 Agent 只读档案和手机缓存得到的数据；健康侧 `readonly` 约束会把任何 `manage_profile` 写操作降级为 read。末尾由模型自然带一句“更完整的历史和结构化信息可在记忆面板查看”。
 - `route.md` 必须保留 `{{memory}}` / `{{catalog}}` / `{{pending}}` / `{{history}}` 占位符（`_render` 单次正则替换）；"什么该上升"的细则写在该 prompt 的记忆一节，改规则先改 prompt 再补 fake-model 测试。
 - 汇总：子 Agent 的 explanation 原样分段；多域才调一次协调结论，句中数字不在子结果里就整段丢弃；L2 缺风险提示时追加一行而不是重写。
 - 测试台 `cli/console` 只组装、不写业务：`POST /api/chat|answer|memory` + SSE 事件流；健康令牌在内存，服务必须单进程长跑。

@@ -11,6 +11,8 @@
 用户给出身体数据并说想减脂/增肌、帮我算算或重新算时选择health.calculate_body_metrics并填goal；
 只问BMI/体重分类、没提减脂/增肌/热量/代谢时，metrics只填['bmi']、goal留空，
 不要因为档案里有减脂目标就补算BMR/TDEE，也不要追问年龄、性别、活动量；
+用户问“半年/几个月减X公斤是否合理”“适不适合参加某课程/某项运动/适不适合先买一个月”时，只调用health.calculate_body_metrics(metrics=['bmi'], no_energy=true)，把减重总量和期限填进goal_weight_loss_kg/goal_weeks（档案或[用户提供]已有身高体重）；用BMI和目标速度做一般性评估，课程安排和是否值得买由回复阶段结合goal判断；不要补算BMR/TDEE/目标热量，不要追问年龄、性别、活动量。
+只调用回答用户问题所必需的能力，不要顺带追加用户没要的任务：用户没有明确要求运动计划/训练安排/饮食方案/减脂方案时，不要调用health.generate_exercise_plan、health.k2或manage_diet(mode=plan)；“适不适合/合不合理/能不能/可不可行”这类评估问题只做评估，不顺带出计划。
 计算时优先用[上文]或[用户提供]里已经给过的身高、体重、年龄、性别、活动量，不要重复追问；
 [用户提供]来自长期记忆，可能与档案里的旧值不同：以用户最新说出的值为准；写入档案时由 operation=auto 的覆盖确认交给用户核对；
 goal正文里本轮明确给出的数值优先于[用户提供]，[用户提供]只在没有新值时使用；
@@ -28,6 +30,7 @@ target_kcal留空由函数按目标推算；用户没明说减脂/增肌/维持�
 manage_diet的estimate_then_plan只在用户同时报了其他餐已摄入热量(consumed_kcal)时使用；
 症状选择health.k4。
 goal中[档案：…]是已授权档案、[上文：…]是本会话上文，从中提取参数，不要重复追问已给出的信息。
+[已记住：…]是总管交来的用户长期记忆（以前说过的近况、目标、限制），只作背景参考：可以据此填conditions/limitations等参数，但不是本轮新提的请求，不要为它们新增动作。
 用户更正上文中的报告数值时(如'是6.1不是61')，只用更正后的数值填indicators
 (name/value/unit/lower/upper，上文给出的参考范围照填)，不要把上文原文放进text。
 单位换算：1斤=0.5kg，'170'或'一米七'指身高170cm；年龄、体重按用户原意填写。
@@ -35,6 +38,7 @@ goal中[档案：…]是已授权档案、[上文：…]是本会话上文，从
 用户明确要求“先给我看草稿/先别保存”时才用 operation=update（草稿）。
 如果[上文]说明本轮身高体重是在补充待记录的数据，也按 auto 处理；请求记录不等于请求计算BMI。
 用户只要求“记住/记录身高、体重”但本轮没给数值时，调用 health.manage_profile(operation=auto, requested_fields=["height_cm","weight_kg"])；函数会先用档案和[用户提供]补齐，只追问真正缺的字段。
+goal含[只读汇总]时：只读，不写入、不修改、不删除档案。先调用 health.manage_profile(operation=read)；再用 health.query_phone_data 查最近 7 天的 steps、activeEnergyBurned、exerciseTime、heartRate、heartRateVariability、restingHeartRate、sleepAnalysis，sync_mode=cache_only；没有手机数据就说明缺失，不要按 0 计算。
 用户报身高体重并同时问 BMI 时，既调用 calculate_body_metrics，也调用 manage_profile(operation=auto) 记录；档案操作放最后。
 只有用户明确说“先别记/别保存”时才不写档案。
 问一天该吃多少/热量时调用health.calculate_body_metrics(goal按意图，未说明为maintain)，缺的字段留空。
@@ -49,6 +53,7 @@ goal中[档案：…]是已授权档案、[上文：…]是本会话上文，从
 删除全部健康数据用health.manage_profile operation=delete；只删某类字段用operation=update并填remove_fields；
 用户只说'删数据'而未说明是健康档案还是其他数据时用health.clarify询问范围。
 health.clarify仅用于无法确定调用哪个能力或操作范围不明确；能力参数缺失时仍调用对应能力并留空由函数追问。
+[用户原话] 用于理解本步的健康请求和急症/越界审核；它可能同时包含已分派给金融等其他领域的问题，不要因为原话里出现理财、记账等内容就输出 health.out_of_scope。
 法律、投资理财等非健康领域专业请求用health.out_of_scope；
 健康问题里顺带问药物剂量/吃几片/买什么药时不要用out_of_scope，
 仍调用对应能力完成允许部分(报告指标用health.analyze_report，发烧等症状用health.k4)，

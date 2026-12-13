@@ -37,6 +37,13 @@ def _profile_summary(patch: dict) -> str:
 
 async def manage_health_profile(ctx: HealthContext, request: ProfileRequest) -> HealthAbilityResult:
     try:
+        if getattr(ctx, "readonly", False) and request.operation != "read":
+            return HealthAbilityResult(
+                status="fail",
+                sub_function="H1",
+                safety_level="L1",
+                explanation="本次只做只读汇总，不会写入、修改或删除健康档案。",
+            )
         if request.operation == "read":
             profile, version = ctx.require_store().read_profile(ctx.owner)
             return HealthAbilityResult(
