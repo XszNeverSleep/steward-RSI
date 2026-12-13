@@ -337,8 +337,9 @@ artifacts/traces/<trace_id>.calls.jsonl  每次模型调用的完整 prompt 与�
 
 - Steward 只通过 `AgentRegistry` 调用子 Agent，`adapters.py` 里按 `agent_id` 字符串分支，不 import 金融/健康包（`.importlinter` 会拦）。
 - 路由一次 LLM（`steward` 角色 / hy4）：输出 `steps`（1–3 个，`after` 表示一层依赖）、`answers`（回答待答问题）、`mentioned_facts`（这轮明说的持久事实，`quote` 必须出现在原话里）。解析失败时退化成单个金融步骤，由金融自己的闲聊/越界兜底。路由与跨域协调都带 `reasoning_effort="none"`（hy4 默认推理会让单步从 ~1–2s 拖到几十秒），子 Agent 的 plan/reflect/summary 仍保留推理。
-- 闲聊与简单创作（写诗/笑话/寒暄/问能做什么）走 `chitchat`：Steward 用 `prompts/chat.md` 再调一次 hy4 直接回答，不调子 Agent，status=success；法律、医疗诊断或用药等专业越界仍是 `out_of_scope`，回固定拒答并标 fail。`chat.md` 明确禁止虚构用户数据、声称已执行操作、给专业意见。
-- `out_of_scope` 只收金融/健康之外的专业请求（法律、医疗诊断/用药、编程等）；理财规划、资产配置、行情估值一律 `financial`。“我有 20 万闲钱怎么理财”是路由回归样例，不能判成越界。
+- 闲聊与简单创作（写诗/笑话/寒暄/问能做什么）走 `chitchat`：Steward 用 `prompts/chat.md` 再调一次 hy4 直接回答，不调子 Agent，status=success；法律、编程等金融/健康之外的专业请求仍是 `out_of_scope`，回固定拒答并标 fail。`chat.md` 明确禁止虚构用户数据、声称已执行操作、给专业意见。
+- `out_of_scope` 只收金融/健康之外的专业请求（法律、编程等）；理财规划、资产配置、行情估值一律 `financial`；身体、养生调理、中医体质、疾病、用药相关的问题一律 `health`（要求确诊或问药也是，由健康 Agent 的 intent_guard 拒绝越界部分）。路由 prompt 先让模型写一句 `understanding`（用户想要什么）再分类，口语省略、话没说完按最合理的意思理解，`task` 与 `chitchat` 拿不准时选 `task`。
+- 健康 Agent 的一般咨询：专门能力都不对口的健康问题（养生调理、生活习惯、健康常识、中医体质说法等），规划器选 `health.consult`，`sub_function=CONSULT`，不调工具，由 `prompts/reply_consult.md` 像正常 AI 助手那样直接给饮食/作息/运动等具体建议并结合已授权档案；仍不确诊、不推荐药品/保健品/剂量，结尾给相关的就医信号。`health.clarify` 只在完全看不出意图时用，其 reason/questions 直接给用户看，不能写内部判断。“我有 20 万闲钱怎么理财”是路由回归样例，不能判成越界。
 - 互不依赖的步骤并行（`asyncio.gather`），预算用 `ctx.child()` 各自 carve；健康绑定 `policy=None` 且不传 `max_cost_usd`（否则它拒绝调用模型），hy4-flash 的 key 缺失时 wiring 复用 `TOKENLINK_API_KEY`，不改 `configs/`。
 - **路由器的 `goal` 是转述，不是原话**。转述可能改变请求的性质（把“给我确诊一下”写成“说明不能确诊”），也可能把一件事写成两件事（“先评估是否适合运动并给出计划”），后者会让健康规划器返回多个动作而整单被拒。约定：给健康 Agent 的交接带 `[用户原话：…]`（`adapters.health_goal` 的 `user_text`），审核以它为准；每个 health 步骤的 goal 只写一件事，安全提醒和红旗检查由健康能力自己做。
 - 调用方已有的状态（账本、风险测评结果等）通过 `constraints` 透传给金融 Agent，键名见 `adapters.SEED_KEYS`，与 `profile` 同一套约定；Steward 自己不保存账本，只负责往返传递。

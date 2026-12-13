@@ -65,3 +65,18 @@ async def test_live_steward_chitchat():
     assert result.status == AgentStatus.SUCCESS
     assert result.structured_output["explanation"].strip()
     assert result.usage.model_calls >= 2  # route + self-answer
+
+
+@pytest.mark.parametrize("text, domain", [("最近两天我的步数是", "health"), ("这个月我花了", "financial")])
+async def test_live_router_reads_unfinished_questions_about_own_data(text, domain):
+    """A colloquial question that trails off is still a request to look at the user's own data."""
+    from personal_agent.agents.steward.models import MemoryDoc, SessionState
+    from personal_agent.runtime.models.client import Message
+
+    models, registry = _runtime()
+    ctx = build_context(_request(text), models=models)
+    decision, _ = await registry.get("steward")._route(
+        ctx, text, SessionState(), MemoryDoc(), message=Message(role="user", content=text)
+    )
+    assert decision.intent == "task", decision.understanding
+    assert [s.domain for s in decision.steps] == [domain]

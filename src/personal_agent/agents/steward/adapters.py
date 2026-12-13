@@ -50,6 +50,10 @@ HEALTH_FIELD_LABELS = {
     "exercise_limits": "运动限制",
     "limitations": "身体限制 / 伤病",
     "observations": "指标记录",
+    "symptoms": "哪里不舒服",
+    "duration": "持续多久",
+    "severity": "严重程度",
+    "accompanying": "其他伴随症状",
 }
 
 

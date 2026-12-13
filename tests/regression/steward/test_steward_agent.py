@@ -1173,3 +1173,10 @@ async def test_one_hundred_messages_are_summarized_once_and_the_window_resets(tm
     assert len(summaries) == 1
     route = next(r for r in model.requests if ROUTE_MARK in r.messages[0].content)
     assert "用户在做财务规划" in route.messages[0].content
+
+
+def test_health_symptom_fields_are_asked_in_chinese():
+    from personal_agent.agents.steward.adapters import _health_question
+
+    labels = [_health_question(f"h{i}", f).label for i, f in enumerate(["symptoms", "duration", "accompanying"])]
+    assert labels == ["哪里不舒服", "持续多久", "其他伴随症状"]

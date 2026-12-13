@@ -316,9 +316,16 @@ class OutOfScopeRequest(HealthModel):
     reason: str = Field(default="", max_length=300)
 
 
+class ConsultRequest(HealthModel):
+    """一般健康咨询：用户想要健康方面的建议、解释或知识，而专门能力都不对口时使用，由回复环节直接回答。"""
+
+    topic: str = Field(default="", max_length=300, description="用户想问的问题，用一句话概括")
+
+
 class HealthAction(HealthModel):
     tool: Literal[
         "health.clarify",
+        "health.consult",
         "health.out_of_scope",
         "health.phone_data_unavailable",
         "health.manage_profile",

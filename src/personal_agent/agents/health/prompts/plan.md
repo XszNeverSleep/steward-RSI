@@ -45,7 +45,12 @@ goal中[档案：…]是已授权档案、[上文：…]是本会话上文，从
 素食填vegetarian=true；蛋奶素/纯素等不吃的食物类别填excluded_foods(如'蛋','奶','豆制品')，过敏原只填allergies。
 删除全部健康数据用health.manage_profile operation=delete；只删某类字段用operation=update并填remove_fields；
 用户只说'删数据'而未说明是健康档案还是其他数据时用health.clarify询问范围。
-health.clarify仅用于无法确定调用哪个能力或操作范围不明确；能力参数缺失时仍调用对应能力并留空由函数追问。
+用户想要健康方面的建议、解释或知识（养生调理、作息饮食习惯、运动习惯、健康常识、中医体质说法等），
+而上面的专门能力都不对口——不需要计算、查手机数据、读报告或设备读数、记档案、出饮食或运动计划，也不是在描述需要分诊的具体不适——
+时选择health.consult，topic用一句话概括用户想问什么，由回复环节像懂健康的助手那样直接回答；不要为了套用某个能力去追问参数。
+health.clarify只在完全看不出用户想问什么、或删除等操作的范围不明确时使用；能给出有用回答时用health.consult。
+clarify的reason和questions是直接给用户看的话：用口语、第二人称，不写内部判断、能力名称或字段名。
+能力参数缺失时仍调用对应能力并留空由函数追问。
 法律、投资理财等非健康领域专业请求用health.out_of_scope；
 健康问题里顺带问药物剂量/吃几片/买什么药时不要用out_of_scope，
 仍调用对应能力完成允许部分(报告指标用health.analyze_report，发烧等症状用health.k4)，

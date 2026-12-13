@@ -19,7 +19,8 @@ REPLY_TIMEOUT_S = 45
 # Sub-functions whose raw tool explanation is unfit to show the user: a report's per-item reading,
 # an exercise plan's week, and phone-data queries (whose explanation is an internal note, not an
 # answer). The finalize stage rewrites them into a direct, human reply via reply.md/reply_phone.md.
-REPLY_SUBFUNCTIONS = {"H6", "H3.2", "K1", "HEALTH_DATA"}
+# A general consultation has no tool output at all: its answer is written by reply_consult.md.
+REPLY_SUBFUNCTIONS = {"H6", "H3.2", "K1", "HEALTH_DATA", "CONSULT"}
 
 
 class HealthAgent:
@@ -223,7 +224,7 @@ class HealthAgent:
                 pending_question = (owner or {}).get("explanation") or ("" if token else result.explanation)
             wants_reply = (status == AgentStatus.SUCCESS and result.sub_function in REPLY_SUBFUNCTIONS) or (
                 status == AgentStatus.NEEDS_INPUT and result.sub_function == "K1" and token
-            )
+            ) or result.sub_function == "CONSULT"  # also after a refused part: the rest is still answered
             if wants_reply:
                 # The result is computed deterministically; the finalize stage writes it out in
                 # detail (prompt: reply.md, plus reply_exercise.md for a plan). Without it a

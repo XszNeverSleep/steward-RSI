@@ -30,6 +30,7 @@ from personal_agent.agents.health.phone_sharing import (
 from personal_agent.agents.health.schemas import (
     BodyMetricsRequest,
     ClarifyRequest,
+    ConsultRequest,
     DeviceReadingRequest,
     DietCorrectionRequest,
     DietRequest,
@@ -117,8 +118,12 @@ COMBINATIONS = {
     "health.k3": DietCorrectionRequest,
     "health.k4": TriageRequest,
 }
+CONSULT_TOOL = "health.consult"
+CONSULT_SUBFUNCTION = "CONSULT"
+CONSULT_FALLBACK = "这次没能生成建议，请稍后再问一次。"
 CONTROL = {
     "health.clarify": ClarifyRequest,
+    CONSULT_TOOL: ConsultRequest,
     "health.out_of_scope": OutOfScopeRequest,
     "health.phone_data_unavailable": OutOfScopeRequest,
 }
@@ -211,6 +216,10 @@ CLARIFY_LABELS = {
     "medications": "用药",
     "exercise_limits": "运动限制",
     "observations": "指标记录",
+    "symptoms": "哪里不舒服",
+    "duration": "持续多久",
+    "severity": "严重程度",
+    "accompanying": "其他伴随症状",
 }
 
 
@@ -258,7 +267,9 @@ def with_boundary(inner: HealthAbilityResult, category: str, refusal: str) -> He
             "status": "safety_confirm",
             "safety_level": "L3",
             "data": data,
-            "explanation": refusal + "以下是可以提供的部分：" + inner.explanation,
+            # A consultation has no tool output yet; its allowed part is written by the reply stage.
+            "explanation": refusal if inner.sub_function == CONSULT_SUBFUNCTION
+            else refusal + "以下是可以提供的部分：" + inner.explanation,
         }
     )
 
@@ -1059,6 +1070,8 @@ class HealthService:
                 data={"phone_cache_unavailable": True},
                 explanation=PHONE_UNAVAILABLE_EXPLANATION,
             )
+        if action.tool == CONSULT_TOOL:
+            return self._consult(ctx, action)
         if action.tool in CONTROL:
             return self._control(action)
         if ctx.media_scope and action.tool in MEDIA_TOOLS:
@@ -1096,6 +1109,36 @@ class HealthService:
             }:
                 raise HealthError("图片不能作为身体计算或其他医疗判断的直接依据")
         return await self.execute(ctx, action)
+
+    def _consult(self, ctx: HealthContext, action: HealthAction) -> HealthAbilityResult:
+        """A general health question no specialised ability fits: the reply stage answers it."""
+        request = ConsultRequest.model_validate(action.arguments)
+        profile, _ = ctx.profile()
+        result = HealthAbilityResult(
+            sub_function=CONSULT_SUBFUNCTION,
+            data={
+                "consult": True,
+                "topic": request.topic,
+                # Same authorised view the planner sees; medication lists and raw records stay out.
+                "profile": {
+                    k: v for k, v in profile.items()
+                    if k not in {"medications", "observations", "daily_records"}
+                },
+            },
+            explanation=CONSULT_FALLBACK,
+        )
+        self._emit(
+            {
+                "type": "tool_result",
+                "tool": action.tool,
+                "product_id": CONSULT_SUBFUNCTION,
+                "depth": 1,
+                "arguments": action.arguments,
+                "result": result.model_dump(mode="json"),
+                "latency_ms": 0,
+            }
+        )
+        return result
 
     def _control(self, action: HealthAction) -> HealthAbilityResult:
         request = CONTROL[action.tool].model_validate(action.arguments)
@@ -1163,7 +1206,8 @@ class HealthService:
                         role="sub_agent",
                         messages=[
                             Message(role="system", content=health_prompt(
-                                "reply_phone.md" if (
+                                "reply_consult.md" if result.sub_function == CONSULT_SUBFUNCTION
+                                else "reply_phone.md" if (
                                     result.sub_function == "HEALTH_DATA"
                                     and result.safety_level in {"L0", "L1"}
                                 ) else "reply.md"

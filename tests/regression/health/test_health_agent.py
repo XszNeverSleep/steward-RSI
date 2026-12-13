@@ -651,3 +651,58 @@ async def test_phone_query_is_rewritten_into_a_human_reply_with_values(tmp_path)
         assert jargon not in done.summary
     # Values were authorised by default, so the writer actually received measurements.
     assert "phone_measurements_authorized" in Writer.seen[-1]
+
+
+class Consultant(ScreeningModel):
+    """Planner picks health.consult; the reply stage writes the advice."""
+
+    verdicts: ClassVar[dict[str, dict]] = {"帮我确诊": {"boundary": "diagnosis"}}
+    seen: ClassVar[list] = []
+
+    async def complete_inner(self, request):
+        system = request.messages[0].content
+        type(self).seen.append((system, request.messages[-1].content))
+        if system.startswith("你是健康顾问的规划器"):
+            return json.dumps({"tool": "health.consult", "arguments": {"topic": "脾虚怎么调理"}}, ensure_ascii=False)
+        assert system.startswith("你是健康助手，正在回答用户的一般健康问题"), system[:40]
+        return "脾虚多和饮食不规律有关：\n1. **规律三餐**：少吃生冷。"
+
+
+def _consult_runtime(goal):
+    return ExecutionContext(
+        request=AgentRequest(task_id="t", trace_id="tr", invocation_id="i", goal=goal),
+        models=Consultant(), tools=None, tracer=Tracer(),
+        budget=SimpleNamespace(charge=lambda usage: None), media=None, profiles=None, policy=None,
+    )
+
+
+async def test_general_health_question_is_answered_not_asked_back(tmp_path):
+    """A question no specialised ability fits gets advice, not a form or an internal note."""
+    Consultant.seen.clear()
+    store = SQLiteHealthStore(tmp_path / "h.db", os.urandom(32))
+    store.save_profile("o", {"allergies": ["山药"], "medications": ["某药"]}, 0, store.generation("o"))
+    done = await HealthAgent(owner="o", store=store, allow_model_data=True).run(_consult_runtime("我比较脾虚，有什么建议"))
+    assert done.status == AgentStatus.SUCCESS
+    assert done.clarification is None
+    assert done.summary.startswith("脾虚多和饮食不规律有关")
+    assert done.structured_output["sub_function"] == "CONSULT"
+    reply_payload = json.loads(Consultant.seen[-1][1])
+    assert reply_payload["result"]["data"]["profile"]["allergies"] == ["山药"]  # advice can respect the profile
+    assert "medications" not in reply_payload["result"]["data"]["profile"]
+
+
+async def test_consult_after_a_refused_part_still_answers_the_rest(tmp_path):
+    Consultant.seen.clear()
+    agent = HealthAgent(owner="o", store=SQLiteHealthStore(tmp_path / "h.db", os.urandom(32)), allow_model_data=True)
+    done = await agent.run(_consult_runtime("我是不是脾虚，帮我确诊"))
+    assert "规律三餐" in done.summary
+    assert "这次没能生成建议" not in done.summary
+    assert json.loads(Consultant.seen[-1][1])["result"]["data"]["refused"] is True
+
+
+def test_planner_offers_consult_and_keeps_clarify_user_facing():
+    from personal_agent.agents.health.service import health_prompt
+
+    plan = health_prompt("plan.md", catalog="{}", today="2026-12-13")
+    assert "health.consult" in plan
+    assert "不写内部判断" in plan

@@ -103,6 +103,7 @@ class MentionedFact(BaseModel):
 
 
 class RouteDecision(BaseModel):
+    understanding: str = ""  # the router's one-line reading of what the user wants, written before it classifies
     intent: Literal["task", "chitchat", "out_of_scope", "memory", "answer", "cancel"] = "task"
     memory_op: Literal["view", "forget", "set"] | None = None
     memory_key: str | None = None
