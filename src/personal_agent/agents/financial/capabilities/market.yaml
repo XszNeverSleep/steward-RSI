@@ -5,7 +5,9 @@ status: active
 version: "0.1"
 description: >
   F7 市场行情与估值：F7.1 用 AKShare 日频数据统计全球主要股指、汇率和黄金的区间涨跌幅（排序 + 柱状图 /
-  归一化走势图数据）、最大回撤、修复情况和最近收盘；F7.2 给出 A 股主要指数 PE-TTM / PB 的近 10 年分位和
+  归一化走势图数据）、最大回撤、修复情况和最近收盘；也支持个股行情（沪深北 A 股、港股）和走势分析，
+  技术指标（MA5/10/20/60、MACD、RSI、乖离率、近 60 个交易日支撑/压力）全部由 Python 计算，只描述
+  当前技术状态，不预测涨跌；F7.2 给出 A 股主要指数 PE-TTM / PB 的近 10 年分位和
   偏低 / 适中 / 偏高标签。数据源失败时用本地缓存兜底并标注截止日；目录外品种和非 A 股估值标“暂不支持”，
   不编造。不预测后市、不给买卖建议（L2，引导风险测评），不代为下单（L3）。
 input_modalities: [text]
@@ -46,6 +48,7 @@ output_schema:
         recoveries: {type: array}
         latest: {type: array}
         valuations: {type: array, description: "label uses F5 valuation_label enum: low / mid / high"}
+        technicals: {type: array, description: "MA / MACD / RSI / BIAS / support-resistance, computed in Python"}
         unsupported: {type: array}
         charts: {type: array}
         sources: {type: array}
@@ -72,3 +75,6 @@ test_ids:
   - tests/regression/financial/test_f7_market.py::test_agent_execute_is_safety_confirm
   - tests/regression/financial/test_f7_market.py::test_agent_emits_stage_spans_and_redacts_trace
   - tests/regression/financial/test_f7_market.py::test_agent_daily_series_returns_table_and_chart
+  - tests/regression/financial/test_f7_market.py::test_technical_indicators_on_rising_and_falling_series
+  - tests/regression/financial/test_f7_market.py::test_agent_technical_analysis_returns_computed_indicators
+  - tests/regression/financial/test_f7_market.py::test_stock_technical_analysis_is_computed_and_disclaims

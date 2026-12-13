@@ -36,7 +36,7 @@ MAX_BODY = 1024 * 1024
 LOOPBACK = {"127.0.0.1", "localhost", "::1"}
 # State-changing routes (versions, code candidates, real profile/memory, user conversations)
 SENSITIVE = ("/api/versions", "/api/candidates", "/api/optimizer", "/api/state", "/api/conversations",
-             "/api/user-batches", "/api/datasets/repair", "/api/admin")
+             "/api/user-batches", "/api/datasets/repair", "/api/admin", "/api/restart")
 SECURITY_HEADERS = {
     "Content-Security-Policy": "default-src 'self'; img-src 'self' data:; style-src 'self'; "
     "script-src 'self'; connect-src 'self'; frame-ancestors 'none'",
@@ -56,7 +56,7 @@ class ApiError(Exception):
 
 def make_handler(
     manager: RunManager, port: int, chat_manager: ChatManager | None = None, extension=None,
-    *, enable_chat: bool = True,
+    *, enable_chat: bool = True, restart=None,
 ):
     """``extension`` (injected by the cli composition root) serves version center, Optimizer,
     user conversations and memory/profile routes: ``get(route, query)`` / ``post(route, body)``
@@ -225,6 +225,11 @@ def make_handler(
                     raise ApiError(HTTPStatus.FORBIDDEN, "缺少有效聊天会话凭据")
                 self._json(chat.clear(token) if route.endswith("/clear") else chat.turn(token, body))
                 return
+            if route == "/api/restart":
+                if restart is None:
+                    raise ApiError(HTTPStatus.NOT_FOUND, "当前入口不支持重启服务")
+                self._json(restart(body))
+                return
             if route == "/api/runs":
                 run_id = manager.start(RunConfig.model_validate(body))
                 self._json({"run_id": run_id}, HTTPStatus.CREATED)
@@ -276,10 +281,12 @@ def make_handler(
     return Handler
 
 
-def serve(manager: RunManager, host: str = "127.0.0.1", port: int = 8765, extension=None) -> None:
+def serve(manager: RunManager, host: str = "127.0.0.1", port: int = 8765, extension=None,
+          restart=None) -> None:
     if host not in LOOPBACK:
         raise ValueError("测试台只允许绑定本机回环地址")
-    server = ThreadingHTTPServer((host, port), make_handler(manager, port, extension=extension, enable_chat=False))
+    server = ThreadingHTTPServer((host, port), make_handler(
+        manager, port, extension=extension, enable_chat=False, restart=restart))
     print(f"测试台已启动：http://127.0.0.1:{port}  （Ctrl+C 退出）")
     try:
         server.serve_forever()

@@ -61,10 +61,13 @@ class Metric(StrEnum):
     LATEST = "latest"
     VALUATION = "valuation"
     DAILY = "daily"  # day-by-day closes inside the window (one chart + table per instrument)
+    TECHNICAL = "technical"  # moving averages, MACD, RSI, BIAS and support/resistance
 
 
 PERIOD_METRICS = (Metric.RETURN, Metric.MAX_DRAWDOWN, Metric.RECOVERY)
-HISTORY_METRICS = (Metric.RETURN, Metric.MAX_DRAWDOWN, Metric.RECOVERY, Metric.LATEST, Metric.DAILY)
+HISTORY_METRICS = (
+    Metric.RETURN, Metric.MAX_DRAWDOWN, Metric.RECOVERY, Metric.LATEST, Metric.DAILY, Metric.TECHNICAL,
+)
 
 
 class PeriodKind(StrEnum):
@@ -228,6 +231,43 @@ class ValuationRow(BaseModel):
     from_low_pct: float | None = None
 
 
+class TrendState(StrEnum):
+    BULL = "bull"
+    BEAR = "bear"
+    MIXED = "mixed"
+
+    @property
+    def cn(self) -> str:
+        return {"bull": "多头排列", "bear": "空头排列", "mixed": "均线交织"}[self.value]
+
+
+class TechnicalRow(BaseModel):
+    """Deterministic technical indicators computed from daily closes."""
+
+    id: str
+    name: str
+    date: date
+    close: float
+    samples: int
+    trend: TrendState
+    ma5: float | None = None
+    ma10: float | None = None
+    ma20: float | None = None
+    ma60: float | None = None
+    bias5: float | None = None
+    bias10: float | None = None
+    bias20: float | None = None
+    macd_dif: float | None = None
+    macd_dea: float | None = None
+    macd_hist: float | None = None
+    macd_cross: str | None = None  # golden | death, only when it happened in the last few bars
+    rsi6: float | None = None
+    rsi12: float | None = None
+    rsi24: float | None = None
+    support: float | None = None  # lowest close in the recent lookback
+    resistance: float | None = None  # highest close in the recent lookback
+
+
 class Unsupported(BaseModel):
     name: str
     reason: str  # not_covered | no_data
@@ -257,6 +297,7 @@ class MarketData(BaseModel):
     recoveries: list[RecoveryRow] = Field(default_factory=list)
     latest: list[LatestRow] = Field(default_factory=list)
     valuations: list[ValuationRow] = Field(default_factory=list)
+    technicals: list[TechnicalRow] = Field(default_factory=list)
     daily: list[DailyRow] = Field(default_factory=list)
     tables: list[dict] = Field(default_factory=list)  # {title, columns[{key,label}], rows[{key: cell}]} for the UI
     unsupported: list[Unsupported] = Field(default_factory=list)

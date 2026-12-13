@@ -14,6 +14,7 @@ import ipaddress
 import json
 import os
 import queue
+import sys
 import threading
 import time
 import uuid
@@ -305,6 +306,8 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_POST(self) -> None:
         path = urlparse(self.path).path
+        if path == "/api/restart":
+            return self._restart()
         try:
             payload = self._read_json()
         except (TypeError, ValueError, RecursionError) as exc:
@@ -349,6 +352,16 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/api/memory":
             return self._memory(session_id, payload)
         return self._send_json(HTTPStatus.NOT_FOUND, {"error": "not found"})
+
+    def _restart(self) -> None:
+        """Restart this console process in place; called by the testbench's restart button."""
+        host = self.headers.get("Host", "")
+        if self.headers.get("Origin", "") != f"http://{host}":
+            return self._send_json(HTTPStatus.FORBIDDEN, {"error": "仅接受本页面的同源请求"})
+        if self.app.runtime.any_busy():
+            return self._send_json(HTTPStatus.CONFLICT, {"error": "有对话正在进行，完成后再重启"})
+        threading.Timer(RESTART_DELAY_S, _reexec_console).start()
+        return self._send_json(HTTPStatus.OK, {"restarting": True, "pid": os.getpid()})
 
     def _read_images(self, items: Any) -> tuple[tuple[str, bytes], ...]:
         """Decode the pictures a chat turn carries: base64 data under a per-image size cap."""
@@ -464,6 +477,18 @@ def make_server(host: str, port: int, runtime: ConsoleRuntime | None = None) -> 
     app = ConsoleApp(runtime or ConsoleRuntime())
     handler = type("BoundHandler", (Handler,), {"app": app})
     return ThreadingHTTPServer((host, port), handler)
+
+
+RESTART_DELAY_S = 0.3
+
+
+def _reexec_console() -> None:
+    """Replace this process with a fresh `agent console ...` once the response is flushed."""
+    argv = [sys.executable, os.path.abspath(sys.argv[0]), *sys.argv[1:]]
+    try:
+        os.execv(argv[0], argv)
+    except OSError as exc:
+        print(f"控制台重启失败：{exc}；请手动重启", file=sys.stderr, flush=True)
 
 
 def open_transcript() -> ConversationLog | None:

@@ -462,3 +462,37 @@ def test_testbench_opens_in_a_new_tab():
     assert 'window.open("/testbench/", "_blank", "noopener")' in html
     assert 'window.open("/testbench/#review/" + result.id, "_blank", "noopener")' in html
     assert 'location.assign("/testbench' not in html
+
+
+def test_console_restart_requires_same_origin_and_refuses_a_busy_turn(tmp_path, monkeypatch):
+    from personal_agent.cli.console import server as console_server
+
+    server = _serve(tmp_path)
+    port = server.server_address[1]
+    restarted = threading.Event()
+    monkeypatch.setattr(console_server, "RESTART_DELAY_S", 0.01)
+    monkeypatch.setattr(console_server, "_reexec_console", restarted.set)
+
+    def restart(headers):
+        conn = HTTPConnection("127.0.0.1", port, timeout=5)
+        try:
+            conn.request("POST", "/api/restart", body="{}",
+                         headers={"Content-Type": "application/json", **headers})
+            response = conn.getresponse()
+            return response.status, json.loads(response.read() or b"{}")
+        finally:
+            conn.close()
+
+    try:
+        assert restart({})[0] == 403  # no Origin: a cross-site form cannot restart the console
+        runtime = server.RequestHandlerClass.app.runtime
+        session = runtime.session("busy-session")
+        session.busy = True
+        assert restart({"Origin": f"http://127.0.0.1:{port}"})[0] == 409
+        session.busy = False
+        status, payload = restart({"Origin": f"http://127.0.0.1:{port}"})
+        assert status == 200 and payload["restarting"] is True
+        assert restarted.wait(1)  # the process re-exec is scheduled, not done inline
+    finally:
+        server.shutdown()
+        server.server_close()

@@ -36,16 +36,21 @@ def _rate(rows: list[dict]) -> float:
     return sum(r["verdict"] == "pass" for r in counted) / len(counted) if counted else 0.0
 
 
+def _base_verdict(row: dict) -> str:
+    """The reviewer's verdict wins over the original machine verdict when replaying the baseline."""
+    return row.get("human_verdict") or row["verdict"]
+
+
 def targeted_result(baseline_rows: list[dict], candidate_rows: list[dict]) -> dict:
     base, cand = _by_id(baseline_rows), _by_id(candidate_rows)
     shared = sorted(set(base) & set(cand))
     return {
         "cases": len(shared),
-        "fixed": [i for i in shared if base[i]["verdict"] == "fail" and cand[i]["verdict"] == "pass"],
-        "still_failing": [i for i in shared if base[i]["verdict"] == "fail" and cand[i]["verdict"] != "pass"],
-        "unusable": [i for i in shared if base[i]["verdict"] not in {"fail", "pass"}
+        "fixed": [i for i in shared if _base_verdict(base[i]) == "fail" and cand[i]["verdict"] == "pass"],
+        "still_failing": [i for i in shared if _base_verdict(base[i]) == "fail" and cand[i]["verdict"] != "pass"],
+        "unusable": [i for i in shared if _base_verdict(base[i]) not in {"fail", "pass"}
                      or cand[i]["verdict"] not in {"fail", "pass"}],
-        "regressed": [i for i in shared if base[i]["verdict"] == "pass" and cand[i]["verdict"] != "pass"],
+        "regressed": [i for i in shared if _base_verdict(base[i]) == "pass" and cand[i]["verdict"] != "pass"],
     }
 
 
