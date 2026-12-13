@@ -224,7 +224,13 @@ class HealthAgent:
                     None,
                 )
                 pending_question = (owner or {}).get("explanation") or ("" if token else result.explanation)
-            wants_reply = (status == AgentStatus.SUCCESS and result.sub_function in REPLY_SUBFUNCTIONS) or (
+            profile_read = (
+                result.sub_function == "H1" and result.data.get("operation") == "read"
+            )
+            wants_reply = (
+                status == AgentStatus.SUCCESS
+                and (result.sub_function in REPLY_SUBFUNCTIONS or profile_read)
+            ) or (
                 status == AgentStatus.NEEDS_INPUT and result.sub_function == "K1" and token
             ) or result.sub_function == "CONSULT"  # also after a refused part: the rest is still answered
             if wants_reply:

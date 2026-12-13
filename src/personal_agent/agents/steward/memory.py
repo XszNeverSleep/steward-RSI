@@ -7,12 +7,14 @@ import os
 import tempfile
 import threading
 from collections.abc import Callable
-from datetime import date
+from datetime import date, datetime
 from pathlib import Path
 from typing import Any, Protocol, runtime_checkable
 
-from personal_agent.agents.steward.models import STORED_FIELDS, MemoryDoc, MemoryFact
+from personal_agent.agents.steward.models import STORED_FIELDS, MemoryDoc, MemoryEvent, MemoryFact
 from personal_agent.runtime.storage.encrypted import EncryptedJsonStore
+
+MAX_EVENTS = 200
 
 
 def default_root() -> Path:
@@ -28,6 +30,8 @@ class MemoryStore(Protocol):
     def save(self, doc: MemoryDoc) -> None: ...
     def remember(self, facts: list[MemoryFact]) -> list[MemoryFact]: ...
     def forget(self, key: str) -> bool: ...
+    def remember_events(self, events: list[MemoryEvent]) -> list[MemoryEvent]: ...
+    def forget_event(self, event_id: str) -> bool: ...
     def view(self) -> dict[str, Any]: ...
     def set_domain_state(self, domain: str, values: dict[str, Any]) -> None: ...
 
@@ -91,6 +95,40 @@ class BaseMemoryStore:
 
         self._update(apply)
         return existed
+
+    def remember_events(self, events: list[MemoryEvent]) -> list[MemoryEvent]:
+        """Append model-judged events, deduplicating by domain/kind/text and keeping a cap."""
+        stored: list[MemoryEvent] = []
+
+        def apply(doc: MemoryDoc) -> bool:
+            seen = {(event.domain, event.kind, event.text.strip()) for event in doc.events}
+            for event in events:
+                key = (event.domain, event.kind, event.text.strip())
+                if not event.text.strip() or key in seen:
+                    continue
+                event.at = event.at or datetime.now().astimezone().isoformat(timespec="seconds")
+                doc.events.append(event)
+                stored.append(event)
+                seen.add(key)
+            if len(doc.events) > MAX_EVENTS:
+                doc.events = doc.events[-MAX_EVENTS:]
+            return bool(stored)
+
+        self._update(apply)
+        return stored
+
+    def forget_event(self, event_id: str) -> bool:
+        removed = False
+
+        def apply(doc: MemoryDoc) -> bool:
+            nonlocal removed
+            before = len(doc.events)
+            doc.events = [event for event in doc.events if event.id != event_id]
+            removed = len(doc.events) != before
+            return removed
+
+        self._update(apply)
+        return removed
 
     def view(self) -> dict[str, Any]:
         return self.load().model_dump(mode="json")
@@ -224,6 +262,12 @@ class UnavailableMemoryStore(BaseMemoryStore):
         return []
 
     def forget(self, key: str) -> bool:
+        return False
+
+    def remember_events(self, events: list[MemoryEvent]) -> list[MemoryEvent]:
+        return []
+
+    def forget_event(self, event_id: str) -> bool:
         return False
 
     def set_domain_state(self, domain: str, values: dict[str, Any]) -> None:

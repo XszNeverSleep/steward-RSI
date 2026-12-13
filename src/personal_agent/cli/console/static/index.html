@@ -1077,6 +1077,13 @@ const HEALTH_MEMORY_META = {
   goal: ["目标", ""],
 };
 
+const MEMORY_FIELD_CN = {
+  height_cm: "身高", weight_kg: "体重", age: "年龄", sex: "性别", activity: "活动水平",
+  goal: "目标", monthly_income: "月收入", monthly_expense: "月支出",
+  monthly_debt_payment: "每月还贷", liquid_savings: "可动用存款",
+  total_assets: "总资产", total_debt: "总负债",
+};
+
 function fmtMetric(m) {
   const n = Number(m.value);
   const value = m.unit === "percent" ? `${n.toFixed(1)}%` : `${n.toFixed(1)} 个月`;
@@ -1094,6 +1101,22 @@ function renderMemorySheet(doc, health, text) {
       <button class="small" data-key="${esc(key)}">删除</button>
     </div>`).join("");
   const last = ((doc.domain_state || {}).financial || {}).last_diagnosis;
+  const events = doc.events || [];
+  const DOMAIN_CN = { health: "健康", financial: "财务", life: "生活", other: "其他" };
+  const KIND_CN = { fact: "事实", event: "事件", preference: "偏好", goal: "目标", concern: "关注" };
+  const eventRows = events.slice().reverse().map((e) => {
+    const fields = Object.entries(e.fields || {}).map(([k, v]) =>
+      `${esc(MEMORY_FIELD_CN[k] || k)}：${esc(Array.isArray(v) ? v.join("、") : v)}`).join("；");
+    return `<div class="fact">
+      <span class="k">${esc((e.at || "").slice(0, 10))} · ${esc(DOMAIN_CN[e.domain] || e.domain)} · ${esc(KIND_CN[e.kind] || e.kind)}</span>
+      <span class="v">${esc(e.text || "")}${fields ? `<br><span class="sub">${fields}</span>` : ""}</span>
+      <button class="small" data-event="${esc(e.id)}">删除</button>
+    </div>`;
+  }).join("");
+  const eventsBlock = events.length ? `
+    <div class="group">记住的事件 · 加密</div>
+    ${eventRows}
+    <div class="sub">由模型判断值得长期记住的事实和事件；这里只展示中文摘要，可逐条删除。</div>` : "";
   const healthMemory = ((doc.domain_state || {}).health || {}).fields || {};
   const healthMemoryRows = Object.entries(healthMemory).map(([key, value]) => {
     const [label, unit] = HEALTH_MEMORY_META[key] || [key, ""];
@@ -1140,14 +1163,18 @@ function renderMemorySheet(doc, health, text) {
   $("memorySheet").innerHTML = `
     <button class="ghost small close" type="button" data-close-drawer>关闭</button>
     <h2>记忆</h2>
-    <div class="sub" style="margin-bottom:12px">只保存你明确说过的财务数字和完成过的风险测评；健康档案由健康助手管理，同一加密库、按域分开。</div>
+    <div class="sub" style="margin-bottom:12px">只保存你明确说过的财务数字、完成过的风险测评，以及模型判断值得长期记住的事件；健康档案由健康助手管理，同一加密库、按域分开。</div>
     ${rows || `<div class="empty">还没有记住任何财务内容。试试说“我月收入 2 万”。</div>`}
+    ${eventsBlock}
     ${healthMemoryBlock}
     ${insight}
     ${riskBlock}
     ${healthBlock}`;
   $("memorySheet").querySelectorAll("button[data-key]").forEach((b) => {
     b.onclick = () => forgetFact(b.dataset.key, null);
+  });
+  $("memorySheet").querySelectorAll("button[data-event]").forEach((b) => {
+    b.onclick = () => forgetEvent(b.dataset.event);
   });
   const forgetHealth = $("memorySheet").querySelector("#forgetHealth");
   if (forgetHealth) forgetHealth.onclick = forgetHealthMemory;
@@ -1194,6 +1221,21 @@ async function forgetFact(key, chipEl) {
     if (accountMode && !resp.ok) throw new Error(data.error || `HTTP ${resp.status}`);
     if (chipEl) chipEl.remove();
     addMeta(`已删除记忆：${key}`);
+    if ($("memoryDrawer").classList.contains("open")) openMemory();
+  } catch (err) {
+    addMeta("删除失败：" + err.message);
+  }
+}
+
+async function forgetEvent(id) {
+  try {
+    const resp = await fetch("/api/memory", {
+      method: "POST", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ ...sessionBody, action: "forget_event", key: id, thinking_enabled: thinkingEnabled }),
+    });
+    const data = await resp.json();
+    if (accountMode && !resp.ok) throw new Error(data.error || `HTTP ${resp.status}`);
+    addMeta("已删除这条记忆");
     if ($("memoryDrawer").classList.contains("open")) openMemory();
   } catch (err) {
     addMeta("删除失败：" + err.message);

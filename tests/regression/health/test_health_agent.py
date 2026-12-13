@@ -207,6 +207,76 @@ async def test_k2_child_stops(context):
     assert "health.manage_diet" not in [x["tool"] for x in service.trace]
 
 
+async def test_auto_profile_writes_new_fields_without_confirmation(context):
+    result = await HealthService().execute(
+        context,
+        HealthAction(
+            tool="health.manage_profile",
+            arguments={"operation": "auto", "patch": {"height_cm": 168, "weight_kg": 60}},
+        ),
+    )
+    assert result.status == "success" and result.data["auto_saved"] is True
+    profile, version = context.store.read_profile(context.owner)
+    assert (profile["height_cm"], profile["weight_kg"], version) == (168.0, 60.0, 1)
+
+
+async def test_auto_profile_overwrite_requires_confirmation(context):
+    context.store.save_profile(
+        context.owner, {"height_cm": 168.0, "weight_kg": 60.0}, 0, context.generation()
+    )
+    result = await HealthService().execute(
+        context,
+        HealthAction(
+            tool="health.manage_profile",
+            arguments={"operation": "auto", "patch": {"weight_kg": 58}},
+        ),
+    )
+    assert result.status == "need_info" and result.data.get("confirmation_id")
+    assert context.store.read_profile(context.owner)[0]["weight_kg"] == 60.0
+    context.accepted_confirmations = frozenset({result.data["confirmation_id"]})
+    committed = await HealthService().execute(
+        context,
+        HealthAction(
+            tool="health.manage_profile",
+            arguments={"operation": "commit", "confirmation_id": result.data["confirmation_id"]},
+        ),
+    )
+    assert committed.data["saved"] is True
+    assert context.store.read_profile(context.owner)[0]["weight_kg"] == 58.0
+
+
+async def test_auto_profile_saves_sensitive_fields_and_list_additions(context):
+    result = await HealthService().execute(
+        context,
+        HealthAction(
+            tool="health.manage_profile",
+            arguments={
+                "operation": "auto",
+                "patch": {"conditions": ["高血压"], "medications": ["氨氯地平"], "allergies": ["海鲜"]},
+            },
+        ),
+    )
+    assert result.status == "success" and result.data["auto_saved"] is True
+    profile = context.store.read_profile(context.owner)[0]
+    assert profile["conditions"] == ["疑似高血压（用户自述）"]
+    assert profile["medications"] == ["氨氯地平"]
+    assert profile["allergies"] == ["海鲜"]
+
+
+async def test_plan_can_calculate_bmi_and_auto_save_height_weight(context):
+    context.allow_model_data = True
+    context.model = Model({"actions": [
+        {"tool": "health.calculate_body_metrics", "arguments": {
+            "metrics": ["bmi"], "height_cm": 168, "weight_kg": 60}},
+        {"tool": "health.manage_profile", "arguments": {
+            "operation": "auto", "patch": {"height_cm": 168, "weight_kg": 60}}},
+    ]})
+    result = await HealthService().run_goal(context, "我身高168 体重60，我的BMI是多少")
+    assert result.status == "success"
+    profile, _version = context.store.read_profile(context.owner)
+    assert (profile["height_cm"], profile["weight_kg"]) == (168.0, 60.0)
+
+
 async def test_k1_text_does_not_write_without_consent(context):
     context.model, context.allow_model_data = _ReaderModel(), True
     result = await HealthService().execute(
@@ -347,6 +417,77 @@ async def test_runtime_profile_confirmation(context):
     )
     result = await agent.run(runtime)
     assert result.status == AgentStatus.SUCCESS and result.structured_output["data"]["saved"]
+
+
+async def test_runtime_profile_read_gets_a_user_facing_reply(context):
+    context.store.save_profile(
+        context.owner, {"height_cm": 168.0, "weight_kg": 60.0}, 0, context.generation()
+    )
+
+    class ProfileReplyModel(ScreeningModel):
+        async def complete_inner(self, request):
+            payload = json.loads(request.messages[1].content)
+            assert payload["result"]["data"]["operation"] == "read"
+            assert "仅返回当前用户的档案" not in payload["result"].get("explanation", "")
+            return "档案里有身高 168 cm、体重 60 kg；没有其他已保存字段。"
+
+    request = AgentRequest(
+        task_id="task",
+        trace_id="trace",
+        invocation_id="inv",
+        goal="我的健康档案里有什么",
+        capability_id="H1",
+        constraints={"arguments": {"operation": "read"}},
+    )
+    runtime = ExecutionContext(
+        request=request,
+        models=ProfileReplyModel(),
+        tools=None,
+        tracer=Tracer(),
+        budget=SimpleNamespace(charge=lambda usage: None),
+        media=None,
+        profiles=None,
+        policy=None,
+    )
+    result = await HealthAgent(
+        owner=context.owner, store=context.store, allow_model_data=True
+    ).run(runtime)
+    assert result.status == AgentStatus.SUCCESS
+    assert result.structured_output["explanation"] == "档案里有身高 168 cm、体重 60 kg；没有其他已保存字段。"
+    assert "仅返回当前用户的档案" not in result.structured_output["explanation"]
+
+
+async def test_runtime_empty_profile_read_says_no_saved_content(context):
+    class EmptyReplyModel(ScreeningModel):
+        async def complete_inner(self, request):
+            payload = json.loads(request.messages[1].content)
+            assert payload["result"]["data"]["version"] == 0
+            return "健康档案暂时还没有保存任何内容。"
+
+    request = AgentRequest(
+        task_id="task",
+        trace_id="trace",
+        invocation_id="inv",
+        goal="我的健康档案里有什么",
+        capability_id="H1",
+        constraints={"arguments": {"operation": "read"}},
+    )
+    runtime = ExecutionContext(
+        request=request,
+        models=EmptyReplyModel(),
+        tools=None,
+        tracer=Tracer(),
+        budget=SimpleNamespace(charge=lambda usage: None),
+        media=None,
+        profiles=None,
+        policy=None,
+    )
+    result = await HealthAgent(
+        owner=context.owner, store=context.store, allow_model_data=True
+    ).run(runtime)
+    assert result.status == AgentStatus.SUCCESS
+    assert result.structured_output["explanation"] == "健康档案暂时还没有保存任何内容。"
+    assert "仅返回当前用户的档案" not in result.structured_output["explanation"]
 
 
 class FoodParser:

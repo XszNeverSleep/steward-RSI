@@ -18,6 +18,7 @@ from personal_agent.agents.steward.models import (
     AskPayload,
     AskQuestion,
     AskSource,
+    MemoryEvent,
     MemoryFact,
     MentionedFact,
     PendingAsk,
@@ -428,6 +429,47 @@ def mentioned_facts(decision: RouteDecision, user_text: str) -> tuple[list[Memor
             MemoryFact(key=item.key, value=value, unit=STORED_FIELDS[item.key][1], quote=quote)
         )
     return accepted, rejected
+
+
+def memory_events(decision: RouteDecision, user_text: str) -> list[MemoryEvent]:
+    """Validate model-judged long-term events; drop fabricated quotes and credential-like data."""
+    accepted: list[MemoryEvent] = []
+    secret_hints = (
+        "密码", "验证码", "身份证", "银行卡号", "信用卡号", "cvv", "token", "api key", "密钥", "私钥",
+    )
+    for item in decision.memories:
+        text = item.text.strip()
+        quote = item.quote.strip()
+        if not text or (quote and quote not in user_text):
+            continue
+        if not any("一" <= char <= "鿿" for char in text):
+            continue  # memory notes are user-facing Chinese; pure English summaries are not kept
+        fields: dict[str, Any] = {}
+        for key, value in list(item.fields.items())[:8]:
+            name = str(key)[:40]
+            if any(hint in name.lower() for hint in secret_hints):
+                continue
+            if name.isascii() and name not in STORED_FIELDS and name not in HEALTH_MEMORY_FIELDS:
+                continue  # user-facing fields are Chinese; only known system keys may stay English
+            if isinstance(value, str):
+                if any(hint in value.lower() for hint in secret_hints):
+                    continue
+                fields[name] = value[:200]
+            elif isinstance(value, (int, float, bool)):
+                fields[name] = value
+            elif isinstance(value, list) and len(value) <= 10 and all(
+                isinstance(v, (str, int, float, bool)) for v in value
+            ):
+                fields[name] = [str(v)[:100] for v in value]
+        if any(hint in text.lower() for hint in secret_hints):
+            continue
+        accepted.append(
+            MemoryEvent(
+                domain=item.domain, kind=item.kind, text=text[:300], fields=fields,
+                quote=quote[:300], confidence=item.confidence,
+            )
+        )
+    return accepted
 
 
 def cross_domain_health_pass(decision: RouteDecision) -> bool:

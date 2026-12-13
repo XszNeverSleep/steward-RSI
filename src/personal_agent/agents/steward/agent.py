@@ -31,6 +31,7 @@ from personal_agent.agents.steward.models import (
     AskQuestion,
     AskSource,
     MemoryDoc,
+    MemoryEvent,
     MemoryFact,
     PendingAsk,
     PlanStep,
@@ -181,6 +182,15 @@ class StewardAgent:
             {"intent": decision.intent, "steps": [s.domain for s in decision.steps]},
             agent_id=self.agent_id,
         )
+        if decision.intent not in {"memory", "cancel"}:
+            events = adapters.memory_events(decision, goal)
+            stored_events = self._remember_events(ctx, store, events)
+            if stored_events:
+                doc = store.load()
+                ctx.tracer.emit(
+                    "memory_events_saved", {"ids": [event.id for event in stored_events]},
+                    agent_id=self.agent_id,
+                )
         if decision.intent == "memory":
             return self._memory_turn(ctx, session, store, doc, decision)
         if decision.intent == "cancel":
@@ -326,6 +336,21 @@ class StewardAgent:
             ctx.tracer.emit(
                 "memory_write_failed",
                 {"what": "facts", "error": str(exc)[:200]},
+                agent_id=self.agent_id,
+            )
+            return []
+
+    def _remember_events(
+        self, ctx: ExecutionContext, store: MemoryStore, events: list[MemoryEvent],
+    ) -> list[MemoryEvent]:
+        if not events:
+            return []
+        try:
+            return store.remember_events(events)
+        except StoreError as exc:
+            ctx.tracer.emit(
+                "memory_write_failed",
+                {"what": "events", "error": str(exc)[:200]},
                 agent_id=self.agent_id,
             )
             return []
@@ -719,6 +744,8 @@ class StewardAgent:
                 store.set_domain_state("financial", {"risk_assessment": None})
             except StoreError:
                 pass
+        elif ui.get("action") == "forget_event" and ui.get("key"):
+            store.forget_event(str(ui["key"]))
         doc = store.load()
         output = StewardOutput(
             status="success",
@@ -1080,12 +1107,33 @@ def _memory_text(doc: MemoryDoc, *, include_insights: bool = False) -> str:
             level = risk.get("level_cn") or RISK_LEVEL_CN.get(str(risk.get("level")), str(risk.get("level")))
             until = f"，有效期至 {risk['expires_on']}" if risk.get("expires_on") else ""
             lines.append(f"- 风险测评：{level}（{risk.get('assessed_at', '')}{until}）")
+    if doc.events:
+        domain_cn = {"health": "健康", "financial": "财务", "life": "生活", "other": "其他"}
+        kind_cn = {"fact": "事实", "event": "事件", "preference": "偏好", "goal": "目标", "concern": "关注"}
+        lines.append("- 记住的事件：")
+        for event in doc.events[-20:]:
+            detail = ""
+            if event.fields:
+                pairs = "、".join(
+                    f"{MEMORY_FIELD_LABELS.get(str(k), str(k))}："
+                    f"{'、'.join(map(str, v)) if isinstance(v, list) else v}"
+                    for k, v in event.fields.items()
+                )
+                detail = f"（{pairs}）"
+            lines.append(
+                f"  - {event.at[:10]} · {domain_cn.get(event.domain, event.domain)} · "
+                f"{kind_cn.get(event.kind, event.kind)}：{event.text}{detail}"
+            )
     if not lines:
-        return "我还没有记住任何信息。你告诉我的收入、支出、存款，我可以记下来，下次直接用。"
+        return "我还没有记住任何信息。你可以告诉我收入、支出、存款，或其他值得长期记住的事。"
     return "我记住了这些：\n" + "\n".join(lines)
 
 
 RATING_CN = {"healthy": "健康", "watch": "关注", "risk": "风险", "na": "N/A"}
+MEMORY_FIELD_LABELS = {
+    **{key: label for key, (label, _unit) in STORED_FIELDS.items()},
+    **{key: label for key, (label, _unit) in HEALTH_MEMORY_FIELDS.items()},
+}
 RISK_LEVEL_CN = {"conservative": "保守型", "moderate": "稳健型", "balanced": "平衡型",
                  "growth": "成长型", "aggressive": "进取型"}
 

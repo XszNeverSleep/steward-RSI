@@ -1190,6 +1190,10 @@ class HealthService:
         if ctx.model is not None and ctx.allow_model_data:
             allowed = ctx.model_phone_metrics & ctx.phone_metrics if ctx.allow_phone_values_to_model else frozenset()
             view = for_external_reply(result.model_dump(mode="json"), allowed)
+            if result.sub_function == "H1" and result.data.get("operation") == "read":
+                # The tool's explanation is an internal status line ("仅返回当前用户的档案。"),
+                # not something the user should see; the reply writer answers from data.profile.
+                view["explanation"] = ""
             payload = json.dumps(
                 {
                     "user_request": goal[:4000],
