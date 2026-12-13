@@ -195,7 +195,7 @@ class StewardAgent:
                 )
             return self._reply(ctx, session, "我没对上这是哪一道题的答案，可以再说一次吗？", store)
         if decision.intent == "chitchat":
-            text, chat_usage = await self._chat(ctx, message, session)
+            text, chat_usage = await self._chat(ctx, message, session, doc=doc)
             return self._reply(ctx, session, text, store, usage=_merge_usage(usage, chat_usage))
         if decision.intent == "out_of_scope":
             return self._reply(ctx, session, OUT_OF_SCOPE_TEXT, store, status="fail")
@@ -760,6 +760,9 @@ class StewardAgent:
     ) -> AgentResult:
         if memory:
             output.memory = {**output.memory, **memory}
+        view = output.memory.get("view")
+        if isinstance(view, dict) and (line := _risk_assessment_line(view)):
+            output.memory["risk_assessment"] = line
         output.session = session.model_dump(mode="json")
         clarification = None
         if output.ask is not None:
@@ -841,11 +844,18 @@ class StewardAgent:
         return decision, response.usage
 
     async def _chat(
-        self, ctx: ExecutionContext, message: Message, session: SessionState | None = None
+        self, ctx: ExecutionContext, message: Message, session: SessionState | None = None,
+        *, doc: MemoryDoc | None = None,
     ) -> tuple[str, Usage]:
         """Handle casual conversation and direct image questions without delegation."""
         prompt = _render("chat.md")
         messages = [Message(role="system", content=prompt)]
+        if doc is not None:
+            messages.append(Message(
+                role="system",
+                content="已记录的长期记忆（只能引用这里确实存在的记录；未列出的一律视为不知道）：\n"
+                        + _memory_text(doc, include_insights=True),
+            ))
         if session is not None:
             history = _history_text(session)
             if history != "无":
@@ -1038,6 +1048,18 @@ def _memory_text(doc: MemoryDoc, *, include_insights: bool = False) -> str:
 RATING_CN = {"healthy": "健康", "watch": "关注", "risk": "风险", "na": "N/A"}
 RISK_LEVEL_CN = {"conservative": "保守型", "moderate": "稳健型", "balanced": "平衡型",
                  "growth": "成长型", "aggressive": "进取型"}
+
+
+def _risk_assessment_line(view: dict[str, Any]) -> str:
+    """Surface the completed assessment kept in durable memory in the turn's memory view."""
+    domain = view.get("domain_state")
+    financial = (domain.get("financial") or {}) if isinstance(domain, dict) else {}
+    record = financial.get("risk_assessment") if isinstance(financial, dict) else None
+    if not isinstance(record, dict) or not record.get("level"):
+        return ""
+    level = record.get("level_cn") or RISK_LEVEL_CN.get(str(record["level"]), str(record["level"]))
+    until = f"，有效期至 {record['expires_on']}" if record.get("expires_on") else ""
+    return f"风险测评：{level}（{record.get('assessed_at', '')}{until}）"
 
 
 def _diagnosis_line(doc: MemoryDoc) -> str:

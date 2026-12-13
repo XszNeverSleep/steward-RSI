@@ -35,6 +35,7 @@ SOURCE_NAME = "AKShare"
 NOT_FUTURE = "不代表未来"
 HISTORY_NOT_FUTURE = "历史表现不代表未来"
 ASSESSMENT = "风险偏好测评"
+ASSESSMENT_QUESTION = "要不要现在做一份风险评估（风险偏好测评）？"
 NO_REASON = "暂不提供涨跌原因分析"
 CLOSING = "以上仅陈述历史数据，不代表未来走势。"
 MUST_ALL_LIMIT = 6
@@ -438,15 +439,29 @@ def build_facts(plan: TurnPlan, data: MarketData, status: ProductStatus, prior_c
         else:
             lines.append(f"{HISTORY_NOT_FUTURE}。")
         lines.append(f"仓位应由你的风险等级决定：可以先做一份{ASSESSMENT}，再按等级参考现金、固收、权益的大类配置比例。")
+        lines.append(
+            "完成风险评估后我可以按你的风险等级核对持仓集中度、大类配置口径，"
+            "并结合上面的估值分位给出可核对的分析，不代你作买卖决定。"
+        )
         blocks.append(FactBlock(key="advice", title="不提供买卖建议", lines=lines))
         required += [HISTORY_NOT_FUTURE, ASSESSMENT]
     if data.sources:
         block, phrases = _source_block(data, prior_cache)
         blocks.append(block)
         required += phrases
-    if data.returns or data.drawdowns or data.latest or data.valuations or data.technicals:
-        blocks.append(FactBlock(key="closing", title="结尾", lines=[CLOSING]))
-        required.append(NOT_FUTURE)
+    has_market = bool(
+        data.returns or data.drawdowns or data.latest or data.valuations or data.technicals
+    )
+    wants_assessment = bool(flags & {"advice", "prediction"})
+    if has_market or wants_assessment:
+        closing = [CLOSING] if has_market else []
+        if wants_assessment:
+            closing.append(ASSESSMENT_QUESTION)
+        blocks.append(FactBlock(key="closing", title="结尾", lines=closing))
+        if has_market:
+            required.append(NOT_FUTURE)
+        if wants_assessment:
+            required.append(ASSESSMENT_QUESTION)
     return ExplanationFacts(
         status=status,
         safety_level=plan.safety_level,
