@@ -168,6 +168,29 @@ section{padding:82px 0;position:relative}
 @keyframes rise{from{opacity:0;transform:translateY(16px)}to{opacity:1;transform:none}}
 
 /* ---------- pillars ---------- */
+.why{display:grid;grid-template-columns:1.05fr 1fr;gap:40px;align-items:center;margin:30px 0 34px;padding:32px 36px;
+  border:1px solid var(--line2);border-radius:var(--r);background:linear-gradient(135deg,#fff 0%,#fff 45%,var(--t-sky) 100%);box-shadow:var(--sh)}
+.why-k{display:inline-block;font-size:12px;letter-spacing:.18em;color:var(--copper);padding:3px 10px;border-radius:999px;background:#f6efe2}
+.why-line{font-family:var(--serif);font-size:clamp(17px,1.45vw,21px);line-height:1.85;color:var(--fg);margin:14px 0 0}
+.why-line strong{font-weight:600;background:linear-gradient(transparent 62%,rgba(195,165,108,.28) 0)}
+.why-fig{width:100%;height:auto;display:block}
+.why-fig text{font-family:var(--sans)}
+.wf-lab{font-size:11.5px;fill:var(--fg3);letter-spacing:.06em}
+.wf-txt{font-size:14px;font-weight:600}
+.wf-box{fill:#fff;stroke-width:1.4}
+.wf-hea{stroke:#1f8a7a;fill:var(--t-mint)}
+.wf-fin{stroke:#2f7fa8;fill:var(--t-sky)}
+.wf-more{stroke:#8794a0;stroke-dasharray:4 4}
+.wf-cut{stroke:var(--fg3);stroke-width:1.4;stroke-dasharray:3 4;fill:none}
+.wf-x{stroke:#d26a5b;stroke-width:2.2;stroke-linecap:round;fill:none}
+.wf-arrow{stroke:var(--fg3);stroke-width:1.8;fill:none;stroke-linecap:round;stroke-linejoin:round}
+.wf-link{stroke:var(--copper3);stroke-width:1.8;fill:none}
+.wf-dash{stroke-dasharray:4 4}
+.wf-hub{fill:var(--copper);stroke:#fff;stroke-width:3}
+.wf-hub-t{font-size:15px;font-weight:700;fill:#fff}
+.wf-rsi{stroke:var(--rsi);stroke-width:1.8;fill:none;stroke-linecap:round;stroke-linejoin:round}
+.wf-rsi-t{font-size:11px;font-weight:700;fill:var(--rsi);letter-spacing:.08em}
+.wf-note{font-size:11.5px;fill:var(--fg2);letter-spacing:.04em}
 .pillars{display:grid;grid-template-columns:repeat(3,1fr);gap:18px;margin-top:40px}
 .pillar{border:1px solid var(--line2);border-radius:var(--r);padding:28px 26px;background:var(--card);
   box-shadow:var(--sh);position:relative;transition:transform .26s,box-shadow .26s}
@@ -357,7 +380,8 @@ dialog.lb button{position:absolute;right:10px;top:9px;background:#fff;border:1px
   .hero::before{display:none}
   .hero-main{grid-template-columns:1fr;gap:34px}
   .stage{min-height:360px;order:-1}
-  .pillars,.safe,.notes,.charts,.entry,.access,.moments{grid-template-columns:1fr}
+  .pillars,.safe,.notes,.charts,.entry,.access,.moments,.why{grid-template-columns:1fr}
+  .why{padding:24px 22px;gap:22px}
   .stats{grid-template-columns:repeat(2,1fr)}
   .stats .stat{border-left:0;border-top:1px solid var(--line2)}
   .kpis{grid-template-columns:repeat(2,1fr)}
@@ -498,6 +522,36 @@ dialog.lb button{position:absolute;right:10px;top:9px;background:#fff;border:1px
   <div class="wrap">
     <span class="eyebrow" data-rev>Three roles</span>
     <h2 class="sec-title" data-rev>一个总管，两位专家</h2>
+    <div class="why" data-rev>
+      <div class="why-text">
+        <span class="why-k">为什么做</span>
+        <p class="why-line">健康和理财是伴随一生的话题，现有 AI 产品却<strong>各做各的、信息不互通</strong>——我们想做一个<strong>能自我迭代（RSI）</strong>的个人 Agent：总管<strong>融合两边的记忆</strong>给出建议，也能<strong>接入更多 Agent</strong>，融进工作与生活的方方面面。</p>
+      </div>
+      <svg class="why-fig" viewBox="0 0 520 190" role="img" aria-label="从各自为政的垂类 AI，到由总管融合并可扩展的个人 Agent">
+        <text x="85" y="16" class="wf-lab" text-anchor="middle">现在 · 各管一摊</text>
+        <rect x="15" y="32" width="140" height="42" rx="11" class="wf-box wf-hea"/>
+        <text x="85" y="58" class="wf-txt" text-anchor="middle" fill="#1f8a7a">健康 AI</text>
+        <rect x="15" y="124" width="140" height="42" rx="11" class="wf-box wf-fin"/>
+        <text x="85" y="150" class="wf-txt" text-anchor="middle" fill="#2f7fa8">理财 AI</text>
+        <path d="M85 78v14M85 106v14" class="wf-cut"/>
+        <path d="M79 93l12 12M91 93l-12 12" class="wf-x"/>
+        <path d="M182 99h44" class="wf-arrow"/><path d="M220 92l8 7-8 7" class="wf-arrow"/>
+        <text x="390" y="16" class="wf-lab" text-anchor="middle">Steward · 融合 + 可扩展</text>
+        <path d="M390 99L298 52M390 99L298 146" class="wf-link"/>
+        <path d="M390 99L478 99" class="wf-link wf-dash"/>
+        <rect x="258" y="34" width="80" height="36" rx="18" class="wf-box wf-hea"/>
+        <text x="298" y="57" class="wf-txt" text-anchor="middle" fill="#1f8a7a">健康</text>
+        <rect x="258" y="128" width="80" height="36" rx="18" class="wf-box wf-fin"/>
+        <text x="298" y="151" class="wf-txt" text-anchor="middle" fill="#2f7fa8">理财</text>
+        <rect x="446" y="81" width="66" height="36" rx="18" class="wf-box wf-more"/>
+        <text x="479" y="104" class="wf-txt" text-anchor="middle" fill="#8794a0">+ 更多</text>
+        <path d="M352 64a50 50 0 0 1 74 4" class="wf-rsi"/><path d="M420 60l7 9-11 1" class="wf-rsi"/>
+        <text x="392" y="48" class="wf-rsi-t" text-anchor="middle">RSI</text>
+        <circle cx="390" cy="99" r="32" class="wf-hub"/>
+        <text x="390" y="104" class="wf-hub-t" text-anchor="middle">总管</text>
+        <text x="390" y="184" class="wf-note" text-anchor="middle">记忆互通 · 融合建议 · 自我迭代</text>
+      </svg>
+    </div>
     <p class="sec-sub" data-rev>入口只有一个。steward-agent 不做领域计算，金融与健康各自拥有一整套原子能力与自己的记忆边界。</p>
     <div class="pillars">
       <div class="pillar" data-rev>
