@@ -10,6 +10,7 @@ from typing import Any
 from pydantic import ValidationError
 
 from personal_agent.agents.financial.planning.calculator import (
+    BACHELOR_START_AGE,
     build_charts,
     build_life_event_result,
     build_loan_result,
@@ -415,6 +416,9 @@ def _execute_plan(
             prep_years = life.prep_years
             if prep_years is None and state.savings.horizon_months is not None:
                 prep_years = round(state.savings.horizon_months / 12)
+            if prep_years is None and life.current_child_age is not None:
+                # Saving for university runs until it starts; "刚出生" means 18 years to go.
+                prep_years = max(0, BACHELOR_START_AGE - life.current_child_age)
             data.life_event = build_life_event_result(life, prep_years=prep_years)
             if (
                 data.life_event.education_target_future_value is not None
@@ -422,6 +426,8 @@ def _execute_plan(
             ):
                 state = state.model_copy(deep=True)
                 state.savings.target_amount = data.life_event.education_target_future_value
+                if state.savings.horizon_months is None and prep_years:
+                    state.savings.horizon_months = prep_years * 12
                 data.state = state
         if life.child_count >= 3:
             data.notes.append("三孩没有可靠基准，未套用 71.5%，请提供年度成本假设。")

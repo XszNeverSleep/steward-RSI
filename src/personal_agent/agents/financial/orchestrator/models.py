@@ -59,6 +59,8 @@ class BudgetTaskInputs(BaseModel):
     # Money already committed every month (an index-fund plan, rent paid outside the ledger,
     # a premium): it cannot go to the new expense, so affordability is judged after it.
     committed_monthly: list[CommittedMonthly] = Field(default_factory=list)
+    # Monthly deposits a plan already requires (F4's education fund): F3 earmarks them in savings.
+    savings_goals: list[CommittedMonthly] = Field(default_factory=list)
 
 
 class TodoDraft(BaseModel):

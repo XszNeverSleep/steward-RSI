@@ -210,19 +210,20 @@ class CaseFixture:
     notes: list[str] = field(default_factory=list)
 
     def constraints(self) -> dict:
-        """Seed keys the Steward forwards to its sub-agents (ledger, risk assessment)."""
-        out: dict = {}
-        if self.ledger is not None:
-            out["ledger"] = self.ledger
-        if self.assessment is not None:
-            out["risk_assessment"] = self.assessment
-        return out
+        """Seed keys the Steward forwards to its sub-agents (the ledger)."""
+        return {"ledger": self.ledger} if self.ledger is not None else {}
 
-    def memory(self) -> dict:
-        """Steward memory facts so the financial profile (``_profile``) sees the fixture numbers."""
-        return {key: {"key": key, "value": value, "domain": "financial",
-                      "source": "fixture", "quote": "样本预置档案"}
-                for key, value in self.facts.items()}
+    def memory(self) -> dict | None:
+        """Steward memory doc: facts feed the financial profile (``_profile``); a risk assessment
+        lives where production keeps it, so a re-assessment visibly replaces it."""
+        doc: dict = {}
+        if self.facts:
+            doc["facts"] = {key: {"key": key, "value": value, "domain": "financial",
+                                  "source": "fixture", "quote": "样本预置档案"}
+                            for key, value in self.facts.items()}
+        if self.assessment is not None:
+            doc["domain_state"] = {"financial": {"risk_assessment": dict(self.assessment)}}
+        return doc or None
 
     def history_messages(self) -> list[dict]:
         messages = []
@@ -281,6 +282,10 @@ def parse_fixture(goal_text: str, *, day: date | None = None) -> CaseFixture:
                 fixture.facts |= facts
                 fixture.ledger = ledger if fixture.ledger is None else fixture.ledger
                 fixture.notes.append(f"预置档案：{body}")
+                if profile:
+                    # The seeded profile holds only some health fields; the words stay readable
+                    # so the agent's model sees the rest (e.g. a daily calorie target).
+                    kept.append(body.removeprefix("档案").lstrip("：: "))
                 continue
         elif body.startswith("上文"):
             text = re.sub(r"^上文[：:]\s*", "", body)

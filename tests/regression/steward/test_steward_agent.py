@@ -297,6 +297,24 @@ async def test_routes_health_task_with_history(tmp_path):
     assert "[上文：" in health.requests[0].goal and "身高 175" in health.requests[0].goal
 
 
+async def test_financial_handoff_carries_recent_dialogue_without_health_lines(tmp_path):
+    """"那我的应急钱够不够？" only makes sense with the numbers the user gave earlier."""
+    model = FakeModel(routes=[plan(step("s1", "financial", "诊断应急金和储蓄率"))])
+    financial = FakeAgent("financial", [product(explanation="应急金 2.31 个月。")])
+    _, steward = build(tmp_path, model, financial)
+    session = {"messages": [
+        {"role": "user", "domain": "health", "text": "我有高血压"},
+        {"role": "user", "domain": None, "text": "本月支出 8650，月入 12000、存款 20000"},
+        {"role": "steward", "domain": "financial+health", "text": "血压偏高，预算已生成"},
+    ]}
+
+    await turn(steward, make_ctx("那我的应急钱够不够用？", model, constraints={"steward_session": session}))
+    goal = financial.requests[0].goal
+    assert goal.startswith("诊断应急金和储蓄率")
+    assert "[上文：" in goal and "存款 20000" in goal
+    assert "高血压" not in goal and "血压偏高" not in goal
+
+
 async def test_health_handoff_carries_the_users_own_words(tmp_path):
     """The router restates the request; the health agent must still see what the user said."""
     restated = "说明不能确诊，并给出就医建议"  # softens a boundary request into advice

@@ -25,6 +25,8 @@ CONTEXT_KEYS = (
 FINANCIAL_FIELDS = ("monthly_income", "monthly_expense", "monthly_surplus", "monthly_debt_payment", "liquid_savings")
 VALUATION_PREFERRED = "csi300"
 WEAK_FEASIBILITY = ("infeasible", "tight")
+EDUCATION_GOAL_LABEL = "教育金"
+SAVINGS_GOAL_LABEL = "储蓄目标"
 
 
 def initial_context(constraints: dict[str, Any], prior: dict[str, Any]) -> dict[str, Any]:
@@ -54,13 +56,15 @@ def merge_budget_inputs(context: dict[str, Any], values: dict[str, Any]) -> None
     if not fields:
         return
     previous = dict(context.get("budget_user_inputs") or {})
-    if "committed_monthly" in fields:
-        merged = {item["label"]: item for item in previous.get("committed_monthly") or []}
-        for item in fields["committed_monthly"]:
+    for key in ("committed_monthly", "savings_goals"):
+        if key not in fields:
+            continue
+        merged = {item["label"]: item for item in previous.get(key) or []}
+        for item in fields[key]:
             merged[item["label"]] = item
-        fields["committed_monthly"] = list(merged.values())
-        if not fields["committed_monthly"]:
-            fields.pop("committed_monthly")
+        fields[key] = list(merged.values())
+        if not fields[key]:
+            fields.pop(key)
     if not fields:
         return
     if "savings_amount" in fields:
@@ -163,6 +167,12 @@ def absorb(context: dict[str, Any], cap: AtomicCapability, output: dict[str, Any
         savings = data.get("savings") or {}
         if savings.get("feasibility") in WEAK_FEASIBILITY:
             signals.append(f"savings_{savings['feasibility']}")
+        # A required monthly deposit becomes an earmarked line in a later F3 budget.
+        deposit = savings.get("required_deposit_2pct")
+        if isinstance(deposit, int | float) and deposit > 0:
+            education = (data.get("life_event") or {}).get("education_target_future_value")
+            label = EDUCATION_GOAL_LABEL if education else SAVINGS_GOAL_LABEL
+            merge_budget_inputs(context, {"savings_goals": [{"label": label, "amount": deposit}]})
         if isinstance(handoff, dict) and handoff.get("feasibility") in WEAK_FEASIBILITY:
             signals.append(f"cashflow_{handoff['feasibility']}")
     elif cap.code == "F5":

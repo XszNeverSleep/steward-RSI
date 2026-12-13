@@ -305,7 +305,7 @@ class StewardAdapter:
         fixture = parse_fixture(case.goal_text)
         harness = StewardHarness(
             self.registry_factory, self.context_factory,
-            memory={"facts": fixture.memory()} if fixture.facts else None,
+            memory=fixture.memory(),
             profile=fixture.profile or None,
             seed=fixture.constraints(),
             history=fixture.history_messages(),

@@ -36,7 +36,7 @@ uv run python -m personal_agent.cli.account_console --help   # 账号控制台 /
 uv run python -m personal_agent.agents.financial.devtools.server --port 8767 --open  # 旧金融测试台（8765 已给 RSI 测试台）
 ```
 
-- CI 目前只跑 `uv run lint-imports`；`pytest` / `ruff` 需要本地跑。确定性测试 1450 条，跑完约 60s；live 测试 24 条。
+- CI 目前只跑 `uv run lint-imports`；`pytest` / `ruff` 需要本地跑。确定性测试 1506 条，跑完约 60s；live 测试 24 条。
 - `live` 测试从 `.env` 的 `TOKENLINK_API_KEY` 读取凭证；`.env` 已被 gitignore。
 - tokenlink 与模型绑定在 `configs/models.yaml`：`sub_agent` → `hy4-flash`；`steward` / `judge` / `verifier` → `hy4`。Optimizer 不走 tokenlink，而是调用本机已登录的 `tclaude`，模型固定为 tclaude 网关的 `claude-hy4[1m]`（`configs/models.yaml` 里的 `optimizer` 角色已不再使用）。各 provider 的 key 由 `cli/wiring._load_provider_keys` 从 `.env` 补进进程，不会静默降级到别的 key。
 - 控制台和测试台都只绑 `127.0.0.1`；局域网入口（`cli/lan*.py`、`cli/console/account_server.py`）是另外启动的 HTTPS 服务，只放行私网段，凭证用 `STEWARD_LAN_PASSWORD` 和账号密码；注册不再需要邀请码，管理员/审核员由命令授予。
@@ -182,7 +182,7 @@ artifacts/traces/<trace_id>.calls.jsonl  每次模型调用的完整 prompt 与�
 
 ## 当前开发状态（2026-12-08，基线版本）
 
-**当前开发分支是 `steward/dev`**（从 `steward/tclaude-optimizer` 继续；该分支已合入 `main` 的 `82b844c`，`jollyFin` 于 12-08 把 `steward/fenhe` 与本分支合并进 `main`）。它包含 `steward/fenhe` 的全部内容，再加上 tclaude(HY4) Optimizer、RSI 自动迭代、样本预置状态、`cases_v5`、模型判断的请求审核、个股行情、控制台图片上传和化验单逐项解读。全量确定性测试 1450 条通过，ruff 与 import-linter 干净。
+**当前开发分支是 `steward/dev`**（从 `steward/tclaude-optimizer` 继续；该分支已合入 `main` 的 `82b844c`，`jollyFin` 于 12-08 把 `steward/fenhe` 与本分支合并进 `main`）。它包含 `steward/fenhe` 的全部内容，再加上 tclaude(HY4) Optimizer、RSI 自动迭代、样本预置状态、`cases_v5`、模型判断的请求审核、个股行情、控制台图片上传和化验单逐项解读。全量确定性测试 1506 条通过，ruff 与 import-linter 干净。
 
 分支关系：`main` 已合并 `fin/sub-agent`、`health/sub-agent`、`steward/fenhe` 与 `steward/tclaude-optimizer`；**本分支已快进到 `steward/fenhe` 的 `4b7c05b`（含 `main` 的 `82b844c`），之后的修补提交继续在分支上，没有开 MR。** 金融后续开发仍走 `fin/sub-agent`，健康走 `health/sub-agent`。新 session 先读这张表 + `git status`，再决定从哪个能力继续。
 
@@ -230,7 +230,9 @@ artifacts/traces/<trace_id>.calls.jsonl  每次模型调用的完整 prompt 与�
 
 **更早（2026-11-20）**：金融 Agent 主干（`capability_id` 为空时的默认入口）。全量确定性测试通过；主干 live 通过。F1–F7 于 2026-11-19 完成。
 
-## 通用原则：用户输入不用正则
+## 通用原则：不加正则，也不加字符串判断
+
+**开发准则（用户多次强调）：任何新代码都不得用正则、关键词表、前缀/子串判断（`re.*`、`startswith`、`"x" in text`）来理解文字**——用户输入、数据集标注/评测夹具、代码自己生成的文案，都一样。文字的含义交给模型输出结构化字段（改 prompt + 示例）；组件之间要传递一个结论，就加一个类型化字段（如 F5 的 `level_jump`），不要让下游再去搜文本。理解不了的内容就原样保留，让下游模型去读。仓库里已有的正则不要再扩展；修复如果非得扩展它，先说明，并给出基于模型的替代方案。提交前 grep 一遍 diff 里的 `re.` / `search(` / `findall` / `startswith` / ` in text`。
 
 - 理解用户输入一律让模型输出结构化 JSON（intent、answers、safety_flags、数值字段），Python 只做字段校验、归一化和 flag → status/safety 的映射。
 - **拒绝类请求（代办交易/申请/转账/自动扣款、虚报材料、产品推荐、保证收益、不支持事件、截图确认的认可/否认）全部写在抽取 prompt 里**，由模型给出 flag；代码里不再用关键词或正则兜底。
@@ -344,6 +346,7 @@ artifacts/traces/<trace_id>.calls.jsonl  每次模型调用的完整 prompt 与�
 - 跨域交接：路由器为每个步骤输出逐字 `user_text`，健康只看到本步对应的原话片段；混合问题不会再因为原话里的理财内容触发 `health.out_of_scope`。健康组合计划里混入的 `out_of_scope`/`clarify` 控制动作会被丢弃；`k1`–`k4` 组合动作可以和普通动作同批执行。
 - 图片按步骤分派：`PlanStep.media` 只让需要看图的那一步拿到 `inputs`/`media_scope`；课程海报、报价单不会再被当成医疗图片送进健康。路由器多步都没标 `media` 时图片交给所有步骤（不再丢弃），健康侧对分类为 `other` 的无关图片不拦截文字/档案计算。
 - 记忆交接走 id，不靠路由器抄文字：路由 prompt 里的事件带 `#ev-…` id，`PlanStep.memory_refs` 只填 id；`_step_events` 确定性地选出「同领域最近 8 条 + refs（不存在的 id 丢弃）」，健康事件未经同意不进金融步骤（`cross_domain_health_pass` 同时看 refs，会触发同意卡）。选中的事件由代码写成 `[已记住：日期 领域类型：原文]` 追加到 goal；`PendingAsk.memory_refs` 让续跑时重新带上。右侧「本轮用到的记忆」就是实际交出的这些事件 + 该领域的 facts/风险测评/身体字段。
+- 金融交接带最近对话：路由器的 goal 是转述、会丢数字，金融步骤额外带最近 6 条 `[上文]`（健康轮次未经同意不带，`adapters.financial_history`）；编排器规划 prompt 规则 9 说明怎么用它补全省略的问题。F4 算出的每月需存金额经 `handoff.absorb` 成为 F3 预算储蓄组里的专项储蓄（`savings_goals`，如“教育金”）。
 - 路由校验：JSON 不合法或多步时某步 `user_text` 不是原话逐字片段，把问题回喂给路由器重试一次（`ROUTE_ATTEMPTS=2`），仍不合格才走原有降级。
 - 答题卡不产生“非法值”：健康 need_info 带 `data.field_specs`（由能力 schema 推导：中文标签、枚举→中文单选、bool→是/否、数字带上下限/整数），Steward 按它出卡，控制台提交前校验范围；健康续跑先用 `fit_answers` 按字段类型转换，转不了的值视为没填，不再返回 `invalid_fields`。`test_every_askable_field_and_enum_value_has_chinese_name` 守住所有可追问字段和枚举值都有中文名。同一字段连续两张卡仍没拿到就不再弹（`MAX_FIELD_ASKS`），先给已有结果并说明。
 - 可负担性：F2 收到 `budget_user_inputs` 时按储蓄目标和容忍度做确定性对照，把“月收入 − 月支出 = 结余；再扣除每月既定支出（逐项列名称和金额），可结余 Z 元、是否在目标区间内”写进结果；两步都写出来，读者才能复算（只写扣后的数会被当成算错）。“买不买得起某笔月度支出”走 F2 而不是 F1 记账或 F4 人生大事。

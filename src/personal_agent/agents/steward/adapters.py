@@ -246,6 +246,21 @@ def health_goal(
     return "\n".join(parts)
 
 
+FINANCIAL_HISTORY_MESSAGES = 6
+
+
+def financial_history(history: list[dict[str, Any]], *, consent: bool) -> str:
+    """Recent dialogue for a financial step; the router's goal is a restatement and drops numbers.
+
+    Lines from health turns stay out unless the user consented to the cross-domain pass."""
+    lines = [
+        f"{m.get('role')}: {str(m.get('text') or '')[:300]}"
+        for m in history
+        if consent or HEALTH not in str(m.get("domain") or "").split("+")
+    ][-FINANCIAL_HISTORY_MESSAGES:]
+    return "[上文：" + "\n".join(lines) + "]" if lines else ""
+
+
 def classify_needs_input(agent_id: str, result: Any, step: PlanStep, task_id: str) -> tuple[PendingAsk, AskPayload] | None:
     """Map a sub-agent NEEDS_INPUT into one question card. Returns None when there is nothing to ask."""
     so = result.structured_output or {}

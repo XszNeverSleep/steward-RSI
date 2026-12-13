@@ -102,9 +102,9 @@ def _savings_goal(inputs: BudgetInputs, income: int) -> int | None:
 
 
 def _apply_investment(inputs: BudgetInputs, savings: int, wants: int, warnings: list[str]) -> tuple[int, int, list[BudgetLine]]:
-    """High-risk investing comes out of savings, then wants; never out of needs."""
+    """High-risk investing and earmarked goals come out of savings, then wants; never out of needs."""
     if inputs.investment_amount is None:
-        return savings, wants, _lines([("储蓄", savings)])
+        return _apply_goals(inputs, savings, wants, warnings, [])
     invest = to_cents(inputs.investment_amount)
     if invest > savings + wants:
         invest = savings + wants
@@ -115,7 +115,27 @@ def _apply_investment(inputs: BudgetInputs, savings: int, wants: int, warnings: 
         )
         wants -= invest - savings
         savings = invest
-    return savings, wants, _lines([("投资（高风险资产）", invest), ("储蓄", savings - invest)])
+    return _apply_goals(inputs, savings, wants, warnings, [("投资（高风险资产）", invest)])
+
+
+def _apply_goals(inputs: BudgetInputs, savings: int, wants: int, warnings: list[str],
+                 carved: list[tuple[str, int]]) -> tuple[int, int, list[BudgetLine]]:
+    used = sum(amount for _, amount in carved)
+    for goal in inputs.savings_goals:
+        amount = min(to_cents(goal.amount), savings + wants - used)
+        if amount <= 0:
+            warnings.append(f"{goal.label} {goal.amount:.2f} 元放不进预算：储蓄和弹性开支都已用完。")
+            continue
+        if amount < to_cents(goal.amount):
+            warnings.append(f"{goal.label}只能安排 {to_yuan(amount):.2f} 元，不足每月 {goal.amount:.2f} 元。")
+        if used + amount > savings:
+            warnings.append(f"{goal.label}超出原储蓄额，差额 {to_yuan(used + amount - savings):.2f} 元从弹性开支里扣，必要开支不动。")
+            wants -= used + amount - savings
+            savings = used + amount
+        carved.append((goal.label, amount))
+        used += amount
+    rest = "其余储蓄" if inputs.savings_goals and carved else "储蓄"
+    return savings, wants, _lines([*carved, (rest, savings - used)])
 
 
 def _deficit_budget(inputs: BudgetInputs, method: Method, income: int, fixed: int) -> Budget:

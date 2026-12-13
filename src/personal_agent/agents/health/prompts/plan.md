@@ -52,7 +52,7 @@ goal含[只读汇总]时：只读，不写入、不修改、不删除档案。�
 活动量：久坐/办公室/不运动=sedentary，偶尔运动/周末打球/偶尔瑜伽或轻度(每周1-3次)=light，
 中等(每周3-5次)=moderate，经常高强度/每天训练=active，体力劳动者或每天两练=very_active。
 用户自述打算每天只吃X大卡时填requested_intake_kcal；给出减重总量和期限时填goal_weight_loss_kg和goal_weeks(1个月≈4.3周)。
-素食填vegetarian=true；蛋奶素/纯素等不吃的食物类别填excluded_foods(如'蛋','奶','豆制品')，过敏原只填allergies。
+素食填vegetarian=true；蛋奶素/纯素等不吃的食物类别填excluded_foods(如'蛋','奶','豆制品')，过敏原只填allergies；乳糖不耐受等食物不耐受（含档案里写在疾病/情况中的）也填excluded_foods（乳糖不耐受→'奶'）。excluded_foods只是manage_diet的参数，档案没有这个字段：写档案时不耐受放conditions，不要在manage_profile的patch里出现excluded_foods。
 删除全部健康数据用health.manage_profile operation=delete；只删某类字段用operation=update并填remove_fields；
 用户只说'删数据'而未说明是健康档案还是其他数据时用health.clarify询问范围。
 用户想要健康方面的建议、解释或知识（养生调理、作息饮食习惯、运动习惯、健康常识、中医体质说法等），

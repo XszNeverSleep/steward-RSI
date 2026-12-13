@@ -60,13 +60,25 @@ def test_empty_ledger_is_seeded_empty_not_guessed():
 def test_profile_facts_and_risk_assessment_are_seeded():
     health = parse_fixture("[档案：高血压] 怎么吃？", day=DAY)
     assert health.profile["conditions"] == ["高血压"]
-    assert health.goal == "怎么吃？"
+    assert health.goal == "（补充：高血压） 怎么吃？"
 
     money = parse_fixture("[档案：月收入 15000，月支出 9800] 我想一年半攒 12 万", day=DAY)
     assert money.facts == {"monthly_income": 15000.0, "monthly_expense": 9800.0}
 
     risk = parse_fixture("[档案：2026-03-02 测评 稳健型（有效期内）] 帮我配置", day=DAY)
     assert risk.assessment == {"level": "moderate", "assessed_at": "2026-03-02"}
+    # Seeded where production keeps it, so a re-assessment visibly replaces it in memory.
+    assert risk.memory()["domain_state"]["financial"]["risk_assessment"]["level"] == "moderate"
+    assert "risk_assessment" not in risk.constraints()
+
+
+def test_health_block_words_stay_readable_beside_the_seeded_profile():
+    """The profile holds some fields; the model reads the rest (no extra parsing rules)."""
+    fixture = parse_fixture("[档案：女，31 岁，海鲜过敏，乳糖不耐受；减脂目标 1580 kcal] 出一天的减脂餐",
+                            day=DAY)
+    assert fixture.profile["allergies"] == ["海鲜"]
+    assert "乳糖不耐受" in fixture.goal and "1580 kcal" in fixture.goal
+    assert fixture.goal.endswith("出一天的减脂餐")
 
 
 def test_history_turns_are_prior_conversation():

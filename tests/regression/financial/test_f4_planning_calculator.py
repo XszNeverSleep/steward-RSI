@@ -610,6 +610,20 @@ def test_education_target_future_value():
         assert result.education_target_future_value == pytest.approx(expected, abs=200)
 
 
+def test_child_age_alone_sets_the_education_saving_horizon():
+    """"孩子刚出生，只存大学和读研的钱" gives no prep years: saving runs until university at 18."""
+    state = PlanningState(life_event=LifeEventState(
+        event=LifeEvent.CHILD, target=LifeTarget.HIGHER_EDUCATION, current_child_age=0,
+    ))
+    subs = [SubFunction.F43, SubFunction.F41]
+    extraction = ExtractionResult(intent=Intent.MIXED, sub_functions=subs, handoff="life_to_savings")
+    data, calc = _execute_plan(state, subs, PlannerFinancialState(), extraction)
+    assert calc.savings.target_amount == pytest.approx(375877.75, abs=200)
+    assert calc.savings.horizon_months == 216
+    assert data.savings.required_deposit_2pct == pytest.approx(1447.13, abs=1.0)
+    assert missing_fields(calc, subs, extraction) == []
+
+
 def test_nominal_cashflow_model():
     national = build_life_event_result(
         LifeEventState(event=LifeEvent.CHILD, target=LifeTarget.THROUGH_MASTER)

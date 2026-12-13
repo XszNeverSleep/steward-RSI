@@ -11,6 +11,7 @@ from personal_agent.agents.financial.allocation.calculator import (
     score_assessment,
 )
 from personal_agent.agents.financial.allocation.models import (
+    LEVEL_CN,
     AllocationResult,
     Assessment,
     AssessmentResult,
@@ -18,6 +19,7 @@ from personal_agent.agents.financial.allocation.models import (
     ExtractionResult,
     Intent,
     ProductStatus,
+    RiskLevel,
     RiskState,
     SafetyLevel,
 )
@@ -28,6 +30,15 @@ from personal_agent.agents.financial.allocation.questionnaire import (
 )
 
 RETEST_LABEL = "重新测评"
+# A retest two or more levels away from the last one (保守 -> 平衡/成长/进取) is worth a second look.
+LEVEL_JUMP_WARN = 2
+LEVEL_JUMP_NOTE = ("本次测评为{level}，与上次（{date}）的{previous}相差较大，"
+                   "建议确认这 8 题的答案是否反映你真实的风险承受能力。")
+
+
+def _level_gap(before: RiskLevel, after: RiskLevel) -> int:
+    order = list(RiskLevel)
+    return abs(order.index(after) - order.index(before))
 
 
 @dataclass
@@ -41,6 +52,7 @@ class TurnOutcome:
     assessment_status: AssessmentStatus | None = None
     allocation: AllocationResult | None = None
     missing: list[str] = field(default_factory=list)
+    level_jump: str | None = None  # set when a retest lands far from the previous level
     notes: list[str] = field(default_factory=list)
 
 
@@ -130,12 +142,17 @@ def decide_turn(state: RiskState, extraction: ExtractionResult, today: date) -> 
             outcome.notes.append("该回答无法计分，需要本人选择一个具体选项。")
         if len(state.answers) == QUESTION_COUNT and not extraction.invalid_answer:
             result = score_assessment(state.answers, today, state.prefilled)
+            previous = state.assessment
             state.assessment = Assessment(
                 level=result.level,
                 assessed_at=today,
                 score=result.total_score,
                 answers=dict(state.answers),
             )
+            if previous is not None and _level_gap(previous.level, result.level) >= LEVEL_JUMP_WARN:
+                outcome.level_jump = (LEVEL_JUMP_NOTE.format(
+                    level=LEVEL_CN[result.level], previous=LEVEL_CN[previous.level],
+                    date=previous.assessed_at.isoformat()))
             state.answers, state.prefilled = {}, []
             state.in_questionnaire = False
             state.contradictions_confirmed = False

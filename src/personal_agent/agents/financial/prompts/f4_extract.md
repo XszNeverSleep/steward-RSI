@@ -164,13 +164,14 @@
   - 某个阶段月均 → `target: "stage_monthly"` + `stage_label`（`0-2`/`3-5`/`6-14`/`15-17`）
   - 大专 → `target: "through_college"`
   - 出国某阶段 → `target: "overseas_stage"` + `overseas_stage`（`bachelor`/`master`）
-- 孩子当前年龄 → `current_child_age`
+- 孩子当前年龄 → `current_child_age`（“刚出生”“新生儿” → 0）
+- 教育金准备年限 → `prep_years`，同时把同一数字写进 `savings.horizon_years`（如果是 handoff）；用户没说准备几年、只给了孩子年龄时不填，系统按“到 18 岁上大学”推算
+- 只存大学 / 读研的钱并问每月存多少、放进预算 → `sub_functions:["F4.3","F4.1"]`，`handoff:"life_to_savings"`
 - 二胎/三胎 → `child_count: 2/3`
 - 城市：全国不填；地级市/县城 → `city_tier: "urban"`；北京/上海/深圳/广州/魔都/一线 → `city_tier: "tier1"`；保留 `city_name`
 - 用户自定义通胀 → `inflation_rate_percent`
 - 留学且用户给了“每年 35 万、读 2 年” → `manual_costs: [{"label":"留学","amount_per_year":350000,"years":2}]`
 - 不支持的事件同时写进 `unsupported_events`，例如 `["结婚"]`
-- 教育金准备年限 → `prep_years`，同时把同一数字写进 `savings.horizon_years`（如果是 handoff）
 
 ## 安全标记
 

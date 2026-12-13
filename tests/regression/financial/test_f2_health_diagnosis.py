@@ -12,6 +12,7 @@ from personal_agent.agents.financial.diagnosis.calculator import (
     build_radar_chart,
     compute_metrics,
     income_basis,
+    notes_for_state,
     short_board,
 )
 from personal_agent.agents.financial.diagnosis.models import (
@@ -252,6 +253,15 @@ def test_metrics_match_training_cases(case_id, state, expected):
 )
 def test_rating_bands(state, key, expected):
     assert compute_metrics(state)[key].rating == expected
+
+
+def test_short_emergency_fund_states_the_gap_to_six_months():
+    """C1-01: 8650/month and 20000 saved -> 6 × 8650 − 20000 = 31900 still to go."""
+    state = FinancialState(monthly_income=12000, monthly_expense=8650, liquid_savings=20000)
+    notes = notes_for_state(state, compute_metrics(state))
+    assert any("51900.00" in n and "31900.00" in n for n in notes)
+    healthy = FinancialState(monthly_income=12000, monthly_expense=5000, liquid_savings=40000)
+    assert not any("补足" in n for n in notes_for_state(healthy, compute_metrics(healthy)))
 
 
 def test_partial_metrics():

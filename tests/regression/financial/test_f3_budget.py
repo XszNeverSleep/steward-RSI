@@ -35,6 +35,7 @@ from personal_agent.agents.financial.budget.models import (
     Method,
     ProductStatus,
     SafetyLevel,
+    SavingsGoal,
 )
 from personal_agent.agents.financial.budget.state import (
     FIXED_LABEL,
@@ -273,6 +274,21 @@ def test_investment_never_takes_needs():
     _assert_balanced(budget)
     assert _groups(budget)["needs"] == 4700
     assert _items(budget, "savings")["投资（高风险资产）"] == 3300
+
+
+def test_savings_goal_is_earmarked_inside_savings():
+    """C9-02: the F4 education deposit sits inside the 20% savings line, the rest stays savings."""
+    budget = _rule(15000, savings_goals=[SavingsGoal(label="教育金", amount=1447.13)])
+    _assert_balanced(budget)
+    assert _groups(budget) == {"needs": 7500, "wants": 4500, "savings": 3000}
+    assert _items(budget, "savings") == {"教育金": 1447.13, "其余储蓄": 1552.87}
+
+
+def test_savings_goal_above_savings_takes_wants_not_needs():
+    budget = _rule(10000, savings_goals=[SavingsGoal(label="教育金", amount=3000)])
+    _assert_balanced(budget)
+    assert _groups(budget) == {"needs": 5000, "wants": 2000, "savings": 3000}
+    assert _items(budget, "savings") == {"教育金": 3000}
 
 
 # ---------------------------------------------------------------------------

@@ -622,6 +622,9 @@ class StewardAgent:
                 seed=seed,
             )
             goal = "\n".join([goal or handoff.goal, *remembered])
+            history = "" if answers else adapters.financial_history(session.messages, consent=consent)
+            if history:
+                goal = f"{goal}\n{history}"
             constraints = handoff.constraints
             commitments = _commitments(events)
             if commitments:

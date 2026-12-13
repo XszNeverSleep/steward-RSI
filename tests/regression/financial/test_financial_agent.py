@@ -702,6 +702,18 @@ def test_handoff_f4_context_fills_missing_only():
     assert signals == ["savings_tight", "cashflow_infeasible"]
 
 
+def test_handoff_f4_required_deposit_becomes_a_budget_savings_goal():
+    """F4.3 -> F4.1 -> F3: the education deposit F4 requires is earmarked in the F3 budget."""
+    context: dict = {}
+    data = {"savings": {"required_deposit_2pct": 1447.13},
+            "life_event": {"education_target_future_value": 375877.75}, "state": {}}
+    handoff.absorb(context, ATOMIC["F4"], product("F4", "", data=data))
+    assert context["budget_user_inputs"]["savings_goals"] == [{"label": "教育金", "amount": 1447.13}]
+    # A second F4 run replaces the same goal instead of stacking it.
+    handoff.absorb(context, ATOMIC["F4"], product("F4", "", data=data))
+    assert len(context["budget_user_inputs"]["savings_goals"]) == 1
+
+
 def test_handoff_f5_assessment_and_f7_label():
     context: dict = {}
     assessment = {"level": "conservative", "assessed_at": TODAY}

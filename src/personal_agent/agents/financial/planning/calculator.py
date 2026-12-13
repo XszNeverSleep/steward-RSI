@@ -102,6 +102,7 @@ STAGES = (
         "cost_wan": 9.9,
     },
 )
+BACHELOR_START_AGE = next(int(stage["start_age"]) for stage in STAGES if stage["key"] == "bachelor")
 
 STAGE_LABELS = {stage["key"]: stage["label"] for stage in STAGES}
 

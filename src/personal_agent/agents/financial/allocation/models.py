@@ -215,6 +215,7 @@ class RiskData(BaseModel):
     allocation: AllocationResult | None = None
     missing_fields: list[str] = Field(default_factory=list)
     notes: list[str] = Field(default_factory=list)
+    level_jump: str | None = None
 
 
 class ClarificationPayload(BaseModel):

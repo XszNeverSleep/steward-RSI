@@ -194,6 +194,7 @@ def build_facts(data: RiskData, status: ProductStatus, safety: SafetyLevel) -> E
                         f"第 {s.number} 题 {s.score} 分{'（预填）' if s.prefilled else ''}" for s in result.scores
                     ),
                     *[f"答案存在矛盾：{item}，建议确认，确认无误则以本次结果为准。" for item in result.contradictions],
+                    *([data.level_jump] if data.level_jump else []),
                 ],
             )
         )

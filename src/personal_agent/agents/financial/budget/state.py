@@ -75,6 +75,10 @@ def merge_inputs(inputs: BudgetInputs, extraction: ExtractionResult) -> BudgetIn
         update["category_overrides"] = {**inputs.category_overrides, **extraction.category_overrides}
     if extraction.investment_amount is not None:
         update["investment_amount"] = extraction.investment_amount
+    if extraction.savings_goals:
+        goals = {goal.label: goal for goal in inputs.savings_goals}
+        goals.update({goal.label: goal for goal in extraction.savings_goals})
+        update["savings_goals"] = list(goals.values())
     return BudgetInputs.model_validate({**inputs.model_dump(), **update})
 
 

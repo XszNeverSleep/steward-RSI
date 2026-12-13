@@ -281,6 +281,14 @@ def notes_for_state(state: FinancialState, metrics: dict[str, Metric]) -> list[s
         notes.append("年薪+年终奖同时给出两种收入口径的储蓄率。")
     if state.monthly_income_min is not None:
         notes.append("收入为区间，储蓄率给出区间，评级按下限。")
+    emergency = metrics.get("emergency_months")
+    if emergency is not None and emergency.value is not None and emergency.rating != Rating.HEALTHY:
+        target = EMERGENCY_HEALTHY * state.monthly_expense
+        notes.append(
+            f"应急金补足到 {EMERGENCY_HEALTHY:g} 个月需要 {EMERGENCY_HEALTHY:g} × 月支出 "
+            f"{state.monthly_expense:.2f} 元 = {target:.2f} 元，现有存款 {state.liquid_savings:.2f} 元，"
+            f"还差 {target - state.liquid_savings:.2f} 元。"
+        )
     return notes
 
 

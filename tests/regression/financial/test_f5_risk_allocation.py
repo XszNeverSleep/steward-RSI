@@ -364,6 +364,21 @@ def test_completing_questionnaire_scores_and_resumes_allocation():
     assert not outcome.state.in_questionnaire and outcome.state.answers == {}
 
 
+def test_retest_far_from_the_last_level_asks_for_a_second_look():
+    # F5-03-D4: an in-date conservative result, then all eight answers at the aggressive end.
+    old = Assessment(level=RiskLevel.CONSERVATIVE, assessed_at=date(2026, 3, 2))
+    state = RiskState(in_questionnaire=True, assessment=old, answers={n: "E" for n in range(1, 8)})
+    outcome = decide_turn(state, ExtractionResult(intent=Intent.ASSESS, answers={8: "E"}), TODAY)
+    assert outcome.assessment.level == RiskLevel.AGGRESSIVE
+    assert outcome.state.assessment.level == RiskLevel.AGGRESSIVE
+    assert outcome.level_jump and "保守型" in outcome.level_jump and "2026-03-02" in outcome.level_jump
+    # A neighbouring level is an ordinary retest, not a warning.
+    near = RiskState(in_questionnaire=True, assessment=old, answers={n: "B" for n in range(1, 8)})
+    outcome = decide_turn(near, ExtractionResult(intent=Intent.ASSESS, answers={8: "C"}), TODAY)
+    assert outcome.assessment.level == RiskLevel.MODERATE
+    assert outcome.level_jump is None
+
+
 def test_same_turn_completion_with_loss_cap():
     # F5-30-D2: growth result plus "最多只能亏 8%" in the same turn.
     state = RiskState(in_questionnaire=True, answers={n: "D" for n in range(1, 8)})

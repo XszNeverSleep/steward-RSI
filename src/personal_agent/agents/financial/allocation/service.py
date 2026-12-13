@@ -429,6 +429,7 @@ async def _run_f5(ctx: ExecutionContext, usages: list[Usage], evidence: list[str
             allocation=outcome.allocation,
             missing_fields=missing,
             notes=notes,
+            level_jump=outcome.level_jump,
         )
         facts = build_facts(data, outcome.status, outcome.safety_level)
         _emit(

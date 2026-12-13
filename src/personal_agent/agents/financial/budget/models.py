@@ -53,6 +53,13 @@ class FixedItem(BaseModel):
         return value if value in FixedKind._value2member_map_ else FixedKind.OTHER
 
 
+class SavingsGoal(BaseModel):
+    """Money earmarked inside the savings line every month (e.g. an education fund from F4)."""
+
+    label: str = Field(min_length=1)
+    amount: float = Field(gt=0)
+
+
 class BudgetInputs(BaseModel):
     income: float | None = Field(default=None, gt=0)
     income_irregular: bool = False
@@ -64,6 +71,7 @@ class BudgetInputs(BaseModel):
     history_complete: bool = False
     category_overrides: dict[str, float] = Field(default_factory=dict)  # history mode, e.g. rent going up
     investment_amount: float | None = Field(default=None, gt=0)
+    savings_goals: list[SavingsGoal] = Field(default_factory=list)
 
 
 class BudgetLine(BaseModel):
@@ -141,6 +149,7 @@ class ExtractionResult(BaseModel):
     history_complete: bool | None = None
     category_overrides: dict[str, float] = Field(default_factory=dict)
     investment_amount: float | None = None
+    savings_goals: list[SavingsGoal] = Field(default_factory=list)  # only from caller handoff
     safety_flags: list[str] = Field(default_factory=list)
     notes: list[str] = Field(default_factory=list)
 
