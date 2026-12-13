@@ -494,23 +494,27 @@ class AdminReview:
         }
         judge = self._judge()
         adapter = self.adapter_for(version_id)
-        memories = {
-            unit["unit_id"]: self.log.memory_before(unit) if hasattr(self.log, "memory_before") else None
-            for unit in units
-        }
+        memories: dict[str, tuple[dict | None, str | None]] = {}
+        for unit in units:
+            if hasattr(self.log, "replay_memory"):
+                memories[unit["unit_id"]] = self.log.replay_memory(unit)
+            else:
+                memory = self.log.memory_before(unit) if hasattr(self.log, "memory_before") else None
+                memories[unit["unit_id"]] = (memory, "prior" if memory else None)
         semaphore = asyncio.Semaphore(REPLAY_CONCURRENCY)
 
         async def one(unit: dict) -> dict:
+            memory, source = memories.get(unit["unit_id"], (None, None))
             async with semaphore:
                 return await self._replay_unit(
-                    unit, record, summary, humans, judge, adapter, memories.get(unit["unit_id"])
+                    unit, record, summary, humans, judge, adapter, memory, source
                 )
 
         return list(await asyncio.gather(*(one(unit) for unit in units)))
 
     async def _replay_unit(self, unit: dict, record: dict, summary: dict, humans: dict,
-                           judge, adapter, memory: dict | None) -> dict:
-        memory_source = "prior" if memory else None
+                           judge, adapter, memory: dict | None,
+                           memory_source: str | None = None) -> dict:
         if memory is None and self.memory_loader is not None:
             # Units recorded before the snapshot have no per-turn memory; the live store is
             # the closest available state, so replay at least sees the user's long-term facts.

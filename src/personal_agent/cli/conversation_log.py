@@ -10,6 +10,7 @@ call-chain panel shows; full prompts and model output are never stored here.
 from __future__ import annotations
 
 import os
+import re
 import secrets
 import sqlite3
 import sys
@@ -29,6 +30,13 @@ SECTION_LIMIT = 300
 REPLY_LIMIT = 4000
 # Steward intents that answer or withdraw the pending question instead of asking a new one.
 CONTINUING_INTENTS = {"answer", "cancel"}
+RISK_LEVEL_KEYS = {
+    "保守型": "conservative", "稳健型": "moderate", "平衡型": "balanced",
+    "成长型": "growth", "进取型": "aggressive",
+}
+RISK_LINE = re.compile(
+    r"风险测评：(.+?)（(\d{4}-\d{2}-\d{2})，有效期至 (\d{4}-\d{2}-\d{2})）"
+)
 
 
 def _now() -> str:
@@ -119,6 +127,26 @@ class ConversationLog(EncryptedJsonStore):
         outcome = (previous[-1].get("outcomes") or [{}])[-1]
         memory = outcome.get("memory") or {}
         return memory.get("view") or None
+
+    def replay_memory(self, unit: dict) -> tuple[dict | None, str | None]:
+        """Memory to seed a replay: prior snapshot, or a minimal view visible in this turn.
+
+        Old units predate the full ``memory`` snapshot. Their call chain still carries the
+        Steward's compact memory view, including the risk-assessment line, which is enough to
+        restore the user's level for an advice replay.
+        """
+        memory = self.memory_before(unit)
+        if memory:
+            return memory, "prior"
+        for outcome in reversed(unit.get("outcomes") or []):
+            for step in outcome.get("call_chain") or []:
+                if step.get("kind") != "memory":
+                    continue
+                line = str(step.get("risk_assessment") or "")
+                view = _risk_view_from_line(line, str(unit.get("owner") or "local"))
+                if view:
+                    return view, "turn"
+        return None, None
 
     def record_turn(
         self, *, owner: str, label: str, source: str, session_id: str, unit_id: str | None,
@@ -233,6 +261,24 @@ def outcome_of(output: dict[str, Any], status: str, chain: list[dict], trace_id:
         # Full memory view after the turn, so an admin replay can start from the same long-term
         # memory instead of an empty store. The call chain keeps only a compact display copy.
         "memory": output.get("memory"),
+    }
+
+
+def _risk_view_from_line(line: str, owner: str) -> dict | None:
+    """Rebuild the minimal memory doc from the Steward's risk line (old units only)."""
+    match = RISK_LINE.search(line or "")
+    if not match:
+        return None
+    level_cn, assessed_at, expires_on = match.groups()
+    level = RISK_LEVEL_KEYS.get(level_cn)
+    if not level:
+        return None
+    return {
+        "version": 1, "owner": owner, "facts": {}, "preferences": [], "declined": [],
+        "domain_state": {"financial": {"risk_assessment": {
+            "level": level, "level_cn": level_cn,
+            "assessed_at": assessed_at, "expires_on": expires_on,
+        }}},
     }
 
 

@@ -498,6 +498,26 @@ def test_replay_seeds_the_long_term_memory_from_the_previous_question(tmp_path, 
     assert seen["memory"]["domain_state"]["financial"]["risk_assessment"]["level"] == "balanced"
 
 
+def test_replay_memory_recovers_the_risk_line_from_an_old_unit(tmp_path, monkeypatch):
+    log = _log(tmp_path, monkeypatch)
+    _turn(_runtime(log), text="我买了恒生科技指数")
+    unit = log.units()[0]
+
+    def make_old(record: dict) -> dict:
+        for outcome in record["outcomes"]:
+            outcome.pop("memory", None)
+            outcome["call_chain"] = [{
+                "kind": "memory", "view": {},
+                "risk_assessment": "风险测评：平衡型（2026-12-13，有效期至 2027-12-13）",
+            }]
+        return record
+
+    log.mutate(unit["owner"], "unit", make_old, record_id=unit["unit_id"])
+    memory, source = log.replay_memory(log.unit(unit["unit_id"]))
+    assert source == "turn"
+    assert memory["domain_state"]["financial"]["risk_assessment"]["level"] == "balanced"
+
+
 def test_record_uses_the_capability_that_actually_ran():
     from personal_agent.evaluation.testbench.admin_review import _record
 
