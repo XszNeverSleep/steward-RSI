@@ -120,9 +120,15 @@ class VersionCenter:
         return pointers["approved"]
 
     def code_root(self, version_id: str) -> Path:
-        """Worktree of a version commit (created lazily, reused)."""
+        """Worktree of a version commit (created lazily, reused).
+
+        Version IDs are reused after a version-center reset, so the directory carries the commit
+        prefix too: a stale ``v2`` checkout from an older state can never be mistaken for the
+        current commit behind the same ID.
+        """
         info = self.version(version_id)
-        return ensure_worktree(self.repo, info["commit"], worktree_root(self.repo) / "versions" / version_id)
+        root = worktree_root(self.repo) / "versions" / f"{version_id}-{info['commit'][:8]}"
+        return ensure_worktree(self.repo, info["commit"], root)
 
     def _next_version_id(self, state: dict) -> str:
         numbers = [int(v[1:]) for v in state["versions"]]
