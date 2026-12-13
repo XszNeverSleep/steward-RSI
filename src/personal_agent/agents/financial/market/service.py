@@ -14,10 +14,12 @@ from personal_agent.agents.financial.market.calculator import (
     LINE_CHART_MAX,
     Bar,
     bar_chart,
+    chart_legend,
     daily_chart,
     daily_rows,
     daily_table,
     latest_close,
+    legend_table,
     line_chart,
     max_drawdown,
     minus_months,
@@ -356,7 +358,10 @@ def _compute(plan: TurnPlan, history: dict[str, Any], valuations: dict[str, Any]
     if len(data.returns) >= 2:
         data.charts.append(bar_chart(data.returns))
     if 1 <= len(data.returns) <= LINE_CHART_MAX:
-        data.charts.append(line_chart({r.id: series[r.id] for r in data.returns}))
+        chart = line_chart({r.id: series[r.id] for r in data.returns})
+        data.charts.append(chart)
+        if chart_legend(chart):
+            data.tables.append(legend_table(chart))
     return data
 
 

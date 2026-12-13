@@ -27,6 +27,8 @@ LOW_THRESHOLD = 30.0
 HIGH_THRESHOLD = 70.0
 VALUATION_YEARS = 10
 LINE_CHART_MAX = 5
+# The console colors line series by position; keep the legend labels in the same order.
+SERIES_COLORS = ("蓝色", "绿色", "金黄色", "橙色", "紫色")
 
 
 class Bar(NamedTuple):
@@ -241,11 +243,34 @@ def line_chart(series: dict[str, tuple[Instrument, list[Bar]]]) -> Chart:
             {
                 "id": inst.id,
                 "label": inst.name,
+                "color": SERIES_COLORS[idx % len(SERIES_COLORS)],
                 "points": [[b.day.isoformat(), round2(b.close / bars[0].close * 100)] for b in bars],
             }
-            for inst, bars in series.values()
+            for idx, (inst, bars) in enumerate(series.values())
         ],
     )
+
+
+def chart_legend(chart: Chart) -> list[tuple[str, str]]:
+    """Color-to-instrument pairs for a chart whose lines are distinguished only by color."""
+    if chart.type != "line" or len(chart.series) < 2:
+        return []
+    return [
+        (str(s["color"]), str(s["label"]))
+        for s in chart.series
+        if s.get("color") and s.get("label")
+    ]
+
+
+def legend_table(chart: Chart) -> dict[str, Any]:
+    return {
+        "title": f"{chart.title} · 曲线颜色对照",
+        "columns": [
+            {"key": "color", "label": "曲线颜色"},
+            {"key": "name", "label": "指数/标的"},
+        ],
+        "rows": [{"color": color, "name": name} for color, name in chart_legend(chart)],
+    }
 
 
 def daily_rows(

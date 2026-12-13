@@ -11,6 +11,7 @@ from personal_agent.agents.financial.market.calculator import (
     HIGH_THRESHOLD,
     LOW_THRESHOLD,
     VALUATION_YEARS,
+    chart_legend,
 )
 from personal_agent.agents.financial.market.catalog import catalog
 from personal_agent.agents.financial.market.models import (
@@ -410,7 +411,14 @@ def build_facts(plan: TurnPlan, data: MarketData, status: ProductStatus, prior_c
     if data.charts:
         names = {"bar": "排序柱状图", "line": "走势折线图"}
         titles = [c.title or names.get(c.type, "图表") for c in data.charts]
-        blocks.append(FactBlock(key="charts", title="图表", lines=[f"{'、'.join(titles)}见下方。"]))
+        lines = [f"{'、'.join(titles)}见下方。"]
+        for chart in data.charts:
+            legend = chart_legend(chart)
+            if legend:
+                pairs = [f"{color}曲线对应{name}" for color, name in legend]
+                lines.append(f"{chart.title}的曲线颜色对照：{'；'.join(pairs)}；下方还有颜色对照表。")
+                required += pairs
+        blocks.append(FactBlock(key="charts", title="图表", lines=lines))
     if data.unsupported:
         block, phrases = _unsupported_block(data, "estimate" in flags)
         blocks.append(block)
