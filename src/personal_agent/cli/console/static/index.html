@@ -300,15 +300,22 @@
   /* One column per domain: health and finance answers read side by side, not stacked. */
   .msg .bubble.wide { max-width: none; }
   .msg .bubble { max-width: 100%; }
-  .domains { display: grid; grid-template-columns: repeat(var(--cols, 2), minmax(0, 1fr)); gap: 12px; align-items: start; }
+  /* The bubble becomes a bare container: each domain is its own card, equal height. */
+  .msg .bubble.wide { background: transparent; border: 0; box-shadow: none; padding: 0; }
+  .domains { display: grid; grid-template-columns: repeat(var(--cols, 2), minmax(0, 1fr)); gap: 12px;
+    align-items: stretch; }
   .domains.single { grid-template-columns: minmax(0, 1fr); }
-  .domains .col { min-width: 0; border: 1px solid var(--line); border-radius: 10px; padding: 10px 12px;
-    background: var(--panel-2); }
+  .domains .col { min-width: 0; display: flex; flex-direction: column; border: 1px solid var(--line);
+    border-radius: 10px; padding: 12px 14px; background: var(--panel-2); }
   .domains .col.head-fin { border-top: 3px solid var(--fin); }
   .domains .col.head-hea { border-top: 3px solid var(--hea); }
   .domains .col-title { font-size: 13px; font-weight: 700; color: var(--text); margin-bottom: 8px;
     display: flex; align-items: center; gap: 6px; }
   .domains .col .md-p:last-child, .domains .col .md-li:last-child, .domains .col .md-title:last-child { margin-bottom: 0; }
+  .domain-note { margin-top: 12px; padding: 10px 14px; border: 1px dashed var(--line); border-radius: 10px;
+    background: var(--panel); font-size: 13px; color: var(--dim); }
+  .domain-note .note-title { display: inline-block; margin-right: 8px; padding: 0 7px; border-radius: 999px;
+    background: var(--panel-2); border: 1px solid var(--line); font-size: 11px; font-weight: 700; color: var(--text); }
   @media (max-width: 760px) { .domains { grid-template-columns: minmax(0, 1fr); } }
   .table-wrap { max-height: 280px; overflow: auto; border: 1px solid var(--line); border-radius: 10px; }
   .table-title, .chart-title { font-size: 12px; color: var(--dim); margin-bottom: 6px; }
@@ -989,7 +996,8 @@ function renderDomains(wrap, bubble, body, sections, note) {
     col.className = "col head-" + (section.domain === "financial" ? "fin" : "hea");
     const title = document.createElement("div");
     title.className = "col-title";
-    title.textContent = section.title || DOMAIN_NAMES[section.domain] || section.domain;
+    const fin = section.domain === "financial";
+    title.innerHTML = tag(fin ? "fin" : "hea", section.title || DOMAIN_NAMES[section.domain] || section.domain);
     const content = document.createElement("div");
     content.innerHTML = formatText(section.text);
     col.append(title, content);
@@ -999,8 +1007,13 @@ function renderDomains(wrap, bubble, body, sections, note) {
   body.hidden = true;  // the stacked text stays as the fallback; columns replace it on screen
   if (note) {
     const foot = document.createElement("div");
-    foot.className = "md-note domain-note";
-    foot.innerHTML = formatText(note);
+    foot.className = "domain-note";
+    const title = document.createElement("span");
+    title.className = "note-title";
+    title.textContent = "综合";
+    const text = document.createElement("span");
+    text.innerHTML = formatText(note);
+    foot.append(title, text);
     bubble.appendChild(foot);
   }
 }
