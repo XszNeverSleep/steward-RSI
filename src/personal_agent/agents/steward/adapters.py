@@ -410,7 +410,8 @@ def mentioned_facts(decision: RouteDecision, user_text: str) -> tuple[list[Memor
             rejected.append(item)
             continue
         accepted.append(
-            MemoryFact(key=item.key, value=value, unit=STORED_FIELDS[item.key][1], quote=quote)
+            MemoryFact(key=item.key, value=value, unit=STORED_FIELDS[item.key][1], quote=quote,
+                       approx=bool(item.approx))
         )
     return accepted, rejected
 

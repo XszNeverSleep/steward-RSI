@@ -1722,3 +1722,22 @@ def test_commitment_amount_is_monthized_in_code():
                         fields={"label": "房租", "amount": 3000, "period": "month"})
     items = {item["label"]: item["amount"] for item in _commitments([half, year, month])}
     assert items == {"纳指定投": 2000.0, "重疾险": 1000.0, "房租": 3000.0}
+
+
+async def test_approximate_number_is_remembered_with_the_stated_value(tmp_path):
+    model = FakeModel(
+        routes=[{"intent": "chitchat", "steps": [], "answers": {},
+                 "mentioned_facts": [
+                     {"key": "monthly_income", "value": 20000, "quote": "每月2w的收入"},
+                     {"key": "monthly_surplus", "value": 10000, "quote": "月盈余1w左右", "approx": True}],
+                 "memories": []}],
+        chats=["好的，记下了。"],
+    )
+    _, steward = build(tmp_path, model)
+    result = await turn(steward, make_ctx("我每月2w的收入，月盈余1w左右", model))
+    doc = JsonMemoryStore(tmp_path, owner="tester").load()
+    assert doc.facts["monthly_surplus"].value == 10000
+    assert doc.facts["monthly_surplus"].approx is True
+    assert doc.facts["monthly_income"].approx is False
+    cards = {c["key"]: c for c in result.structured_output["memory"]["saved"]}
+    assert cards["monthly_surplus"]["approx"] is True

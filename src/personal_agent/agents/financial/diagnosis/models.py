@@ -18,6 +18,7 @@ STATE_NUMERIC_FIELDS = frozenset(
         "annual_income",
         "year_end_bonus",
         "monthly_expense",
+        "monthly_surplus",
         "liquid_savings",
         "monthly_debt_payment",
         "total_assets",
@@ -65,6 +66,7 @@ class FinancialState(BaseModel):
     annual_income: float | None = None
     year_end_bonus: float | None = None
     monthly_expense: float | None = None
+    monthly_surplus: float | None = None  # user-stated monthly remainder; derives expense if missing
     liquid_savings: float | None = None
     monthly_debt_payment: float | None = None
     total_assets: float | None = None

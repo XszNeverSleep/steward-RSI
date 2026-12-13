@@ -1406,3 +1406,50 @@ def test_legacy_single_commitment_value_is_still_honoured():
         {"savings_amount": 8000, "committed_investment_monthly": 2000},
     )
     assert "既定投资 2000 元" in note and "可结余 5400 元" in note
+
+
+async def test_stated_surplus_derives_the_missing_expense(
+    request_factory, ctx_factory, model_factory
+):
+    model = model_factory(explain_responses=[SAVINGS_ONLY_EXPLANATION])
+    ctx = ctx_factory(
+        request_factory(
+            "我月收入 2 万，月盈余 1 万左右",
+            constraints={"health_diagnosis": {
+                "intent": "data_update",
+                "set_values": {"monthly_income": 20000, "monthly_surplus": 10000},
+            }},
+        ),
+        model=model,
+    )
+    result = await _run(ctx)
+
+    assert result.status == AgentStatus.SUCCESS
+    assert _metrics(result)["savings_rate"]["value"] == pytest.approx(50.0, abs=0.1)
+    assert any(
+        "月结余约 10000 元推算" in note
+        for note in result.structured_output["data"]["notes"]
+    )
+
+
+async def test_new_expense_adds_on_top_of_the_derived_base(
+    request_factory, ctx_factory, model_factory
+):
+    model = model_factory(explain_responses=[SAVINGS_ONLY_EXPLANATION])
+    ctx = ctx_factory(
+        request_factory(
+            "月盈余 1 万左右，先买 600 元/月的课",
+            constraints={"health_diagnosis": {
+                "intent": "data_update",
+                "set_values": {"monthly_income": 20000, "monthly_surplus": 10000},
+                "add_values": {"monthly_expense": 600},
+            }},
+        ),
+        model=model,
+    )
+    result = await _run(ctx)
+
+    metrics = _metrics(result)
+    assert metrics["savings_rate"]["value"] == pytest.approx(47.0, abs=0.1)
+    state = result.structured_output["data"]["state"]
+    assert state["monthly_expense"] == 10600

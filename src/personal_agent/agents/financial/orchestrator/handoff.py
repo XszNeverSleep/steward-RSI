@@ -22,7 +22,7 @@ CONTEXT_KEYS = (
     VALUATION_KEY,
     *dict.fromkeys(c.state_key for c in ATOMIC.values()),
 )
-FINANCIAL_FIELDS = ("monthly_income", "monthly_expense", "monthly_debt_payment", "liquid_savings")
+FINANCIAL_FIELDS = ("monthly_income", "monthly_expense", "monthly_surplus", "monthly_debt_payment", "liquid_savings")
 VALUATION_PREFERRED = "csi300"
 WEAK_FEASIBILITY = ("infeasible", "tight")
 

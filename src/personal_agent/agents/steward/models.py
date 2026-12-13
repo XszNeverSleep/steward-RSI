@@ -16,6 +16,7 @@ HISTORY_DIGEST_LIMIT = 80
 STORED_FIELDS = {
     "monthly_income": ("月收入", "元"),
     "monthly_expense": ("月支出", "元"),
+    "monthly_surplus": ("月结余", "元"),
     "monthly_debt_payment": ("每月还贷", "元"),
     "liquid_savings": ("可动用存款", "元"),
     "total_assets": ("总资产", "元"),
@@ -119,6 +120,7 @@ class MentionedFact(BaseModel):
     key: str
     value: float | str | None = None
     quote: str = ""  # must appear in the user's own words
+    approx: bool = False  # "1 万左右": use the stated number, remember it is approximate
 
 
 class MemoryCandidate(BaseModel):
@@ -165,6 +167,7 @@ class MemoryFact(BaseModel):
     key: str
     value: float | str
     unit: str | None = None
+    approx: bool = False
     domain: str = "financial"
     source: str = "user_said"
     quote: str = ""

@@ -116,7 +116,8 @@
 - 子 Agent 算出来的值：储蓄率、月供、结余、配置比例。
 - 行情、交易、一次性消费：“昨天买了台 8000 的电脑”“今天涨了 2%”。
 - 健康数据：身高、体重、血压、睡眠、步数等不进 `mentioned_facts`；需要长期记住时放进 `memories`（domain=health）写成中文摘要，具体档案由健康助手维护。
-- 区间或约数：“1 万多”“1.5–2 万左右” → 不抽，留给子 Agent 追问。
+- 单个约数可以抽，并标 `approx: true`：用户说“月盈余 1 万左右”“收入大概 2 万”时，按他说的量级填数字（1 万 → 10000），`quote` 用原话，`approx` 标 true；不要自己往上下限猜。
+- 区间（“1.5–2 万左右”）仍不抽，留给子 Agent 追问。
 - 用户说“别记这个”“不用记” → 不输出。
 - 和“已记住的用户信息”完全相同的值 → 不必重复输出。
 
@@ -137,13 +138,15 @@
 
 - 统一换算成“元”的数字，不带单位、逗号或“万”：2 万 → 20000。
 - 只做用户自己说出的换算；“年收入 30 万”不要自动除以 12，除非用户说“平均每月 2.5 万”。
-- `key` 只能是：monthly_income / monthly_expense / monthly_debt_payment / liquid_savings / total_assets / total_debt。
+- `key` 只能是：monthly_income / monthly_expense / monthly_surplus / monthly_debt_payment / liquid_savings / total_assets / total_debt。
+- 用户说“月盈余/月结余/每月能剩下 X”时用 `monthly_surplus`（不是 monthly_expense）；系统会用收入和结余反推支出。
 - `quote` 必须逐字摘自用户原话，并且包含数字原文（“每月到手两万三”可以，写成“23000”不行）。
 
 ### 例子
 
 - “我月薪 2 万，房租 5000，存款 15 万” → monthly_income 20000、monthly_expense 5000、liquid_savings 150000。
 - “房贷每月还 8000，总共欠 120 万” → monthly_debt_payment 8000、total_debt 1200000。
+- “我每月 2w 收入，月盈余 1w 左右” → monthly_income 20000（approx false）、monthly_surplus 10000（approx true）。
 - “我涨薪了，现在到手 2 万 5” → monthly_income 25000（覆盖旧值）。
 - 反例：“如果月入 3 万就好了” → 不抽（假设）。
 - 反例：“我朋友月入 2 万” → 不抽（别人的钱）。

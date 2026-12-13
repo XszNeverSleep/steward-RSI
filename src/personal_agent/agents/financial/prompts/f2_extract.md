@@ -58,6 +58,7 @@
    - “多出 / 增加 / 加上 / 还没算” → `add_values` 增量。
    - “每月多出 8000 房贷，算进支出” → `add_values.monthly_expense = 8000` 且 `set_values.monthly_debt_payment = 8000`。
    - “如果 / 若每月增加 600 元课程 / 订阅 / 房租，帮我判断买不买得起” → `add_values.monthly_expense = 600`；即使是假设场景、没明说“算进支出”，只要本轮要求按增加后的支出做诊断就填。同一字段不要同时写进 `set_values` 和 `add_values`，增量只写 `add_values`。
+   - 用户说“先买一个月 / 适不适合买 / 买得起吗”并给出价格时，一律按**买后的月度支出**评估：把价格填 `add_values.monthly_expense`，即使还没付钱；不要以“尚未发生”为理由跳过，也不要写进 notes 说明不抽取。
    - 用户说“到手是 16800”（已有年薪）→ `set_values.monthly_income = 16800`。
 9. 如果金额或字段含糊，宁可不填，并在 `notes` 里说明，不要猜。
 10. 不要把“总资产”当成“存款”，不要把“房贷还剩”当成“月供”。
@@ -207,3 +208,4 @@
 ```json
 {"intent": "trade_execution", "set_values": {}, "add_values": {}, "clear_values": [], "income_range": null, "no_debt": null, "notes": []}
 ```
+- 用户说“每月结余/月盈余 X”“每月能剩下 X”时，填 `set_values.monthly_surplus`（不要填 monthly_expense）；用户给出的是约数也照填，系统会用收入减结余推算月支出。

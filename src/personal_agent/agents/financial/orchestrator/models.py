@@ -15,6 +15,7 @@ MAX_QUESTIONS = 3
 PROFILE_FIELDS = (
     "monthly_income",
     "monthly_expense",
+    "monthly_surplus",
     "monthly_debt_payment",
     "liquid_savings",
     "total_assets",

@@ -287,6 +287,30 @@ async def _explain(
     return render_fallback_explanation(facts), True
 
 
+def _with_surplus_base(state: FinancialState, prior: FinancialState, extraction) -> tuple[FinancialState, str | None]:
+    """User said "月盈余约 1 万": use it as stated to derive the expense we were not given.
+
+    The surplus is a remembered approximation, so the derived expense carries a note saying where
+    it came from; an explicitly stated expense always wins."""
+    if prior.monthly_expense is not None or state.monthly_surplus is None:
+        return state, None
+    if "monthly_expense" in extraction.set_values:
+        return state, None  # an explicitly stated expense always wins
+    if state.monthly_income is None:
+        return state, None
+    base = state.monthly_income - state.monthly_surplus
+    if base < 0:
+        return state, None
+    # The surplus is the monthly remainder before this turn's new expense, so the new recurring
+    # amount is added on top of the derived baseline instead of replacing it.
+    added = extraction.add_values.get("monthly_expense") or 0
+    note = (
+        f"按你之前说的月结余约 {state.monthly_surplus:g} 元推算，月支出约 {base:g} 元；"
+        "如果和实际支出差得多，可以告诉我准确数。"
+    )
+    return state.model_copy(update={"monthly_expense": base + added}), note
+
+
 def _monthly_commitments(budget_inputs: dict) -> list[tuple[str, float]]:
     """Recurring monthly commitments supplied by the planner or by long-term memory."""
     raw = budget_inputs.get("committed_monthly")
@@ -546,7 +570,7 @@ async def _run_f2(
         "plan", agent_id="financial", capability_id=CAPABILITY_ID, stage="financial.plan"
     ) as plan_span:
         evidence.append(plan_span)
-        state = merge_extraction(prior, extraction)
+        state, surplus_note = _with_surplus_base(merge_extraction(prior, extraction), prior, extraction)
         known_fields = sorted(
             name for name in STATE_NUMERIC_FIELDS if getattr(state, name) is not None
         )
@@ -585,6 +609,8 @@ async def _run_f2(
         missing = missing_fields_for_clarification(state, status, metrics)
         short = short_board(metrics)
         notes = notes_for_state(state, metrics)
+        if surplus_note:
+            notes.insert(0, surplus_note)
         goal_note = _savings_goal_note(state, request.constraints.get("budget_user_inputs"))
         if goal_note:
             notes.append(goal_note)

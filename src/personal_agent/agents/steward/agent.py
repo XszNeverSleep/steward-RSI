@@ -1387,6 +1387,7 @@ def _memory_view(
             "label": STORED_FIELDS.get(fact.key, (fact.key, None))[0],
             "value": fact.value,
             "unit": fact.unit,
+            "approx": fact.approx,
         }
 
     def used_card(item: Any) -> dict[str, Any]:
@@ -1435,7 +1436,8 @@ def _last_diagnosis(doc: MemoryDoc | None) -> dict[str, Any] | None:
 
 def _memory_text(doc: MemoryDoc, *, include_insights: bool = False, with_ids: bool = False) -> str:
     lines = [
-        f"- {STORED_FIELDS.get(key, (key, None))[0]}：{_display_value(fact.value)}{fact.unit or ''}（{fact.saved_at}）"
+        f"- {STORED_FIELDS.get(key, (key, None))[0]}：{'约 ' if fact.approx else ''}"
+        f"{_display_value(fact.value)}{fact.unit or ''}（{fact.saved_at}）"
         for key, fact in doc.facts.items()
     ]
     health = doc.domain_state.get("health") or {}
