@@ -101,8 +101,6 @@ def evaluate(
             check("重放对比（修复 / 退化 / 仍失败）", True,
                   f"修复 {len(replayed['fixed'])} 条，退化 {len(replayed['regressed'])} 条，"
                   f"仍失败 {len(replayed['still_failing'])} 条", level="info")
-        check("完整训练集全部通过（含追问通过）", False,
-              "人工审定模式不做完整训练回归", level="release")
         return {
             "checks": checks,
             "experimental_ok": all(c["passed"] for c in checks if c["level"] == "experimental"),

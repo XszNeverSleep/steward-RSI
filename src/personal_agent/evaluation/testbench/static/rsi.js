@@ -562,6 +562,7 @@ const RSI = (() => {
     if (t.targeted) nodes.push(el("div", { class: "section-title" }, "定向回归"), el("div", {}, `修复 ${t.targeted.fixed.length} · 仍失败 ${t.targeted.still_failing.length} · 新增失败 ${t.targeted.regressed.length}`));
     if (t.tests) nodes.push(el("div", { class: "section-title" }, "自动测试"), ...Object.entries(t.tests).map(([k, v]) =>
       el("details", {}, el("summary", {}, chip(v.ok ? "通过" : "失败", v.ok ? "pass" : "fail"), ` ${k} · ${v.seconds}s`), el("pre", {}, v.tail || ""))));
+    if (t.replay) nodes.push(replayBox(t.replay));
     if (t.gate) nodes.push(el("div", { class: "section-title" }, "Gate 检查清单"), gateList(t.gate));
     if (t.candidate_id && t.state === "evaluated") nodes.push(el("div", { class: "form-actions" }, el("button", { class: "btn primary", onclick: () => openDecision(t.candidate_id) }, "查看 diff 并决定")));
     const view = el("div", {});
@@ -585,8 +586,8 @@ const RSI = (() => {
   // ---------------------------------------------------------------- candidate decision
   function replayBox(replay) {
     const text = { pass: ["通过", "pass"], fail: ["未通过", "fail"], inconclusive: ["待定", "warn"] };
-    const mark = (row) => {
-      const [label, kind] = text[row?.verdict] || ["未比较", "muted"];
+    const mark = (row, verdict = row?.verdict) => {
+      const [label, kind] = text[verdict] || ["未比较", "muted"];
       return chip(label, kind);
     };
     const base = Object.fromEntries((replay.baseline_rows || []).map((r) => [r.case_id, r]));
@@ -600,11 +601,15 @@ const RSI = (() => {
       ...ids.map((id) => {
         const row = cand[id] || base[id] || {};
         const failed = (row.checks || []).filter((c) => c.passed === false);
+        const humanBaseline = base[id]?.human_verdict;
         return [
           el("div", { class: "replay-row" },
             el("span", { class: "mono" }, id),
             el("span", {}, (base[id]?.question || row.question || "").slice(0, 60) || "—"),
-            el("span", { class: "replay-verdict" }, mark(base[id]), el("span", { class: "muted" }, " → "), mark(cand[id])),
+            el("span", { class: "replay-verdict" },
+              humanBaseline ? el("span", { class: "muted" }, "人工 ") : el("span", { class: "muted" }, "判分 "),
+              mark(base[id], humanBaseline || base[id]?.verdict),
+              el("span", { class: "muted" }, " → "), mark(cand[id])),
             el("span", { class: "small muted" }, (row.explanation || "").slice(0, 90))),
           (row.cause || failed.length) ? el("div", { class: "replay-reason" },
             row.cause ? el("div", { class: "small" }, `判分原因：${row.cause}`) : null,
