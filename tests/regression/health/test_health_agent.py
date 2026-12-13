@@ -220,6 +220,53 @@ async def test_auto_profile_writes_new_fields_without_confirmation(context):
     assert (profile["height_cm"], profile["weight_kg"], version) == (168.0, 60.0, 1)
 
 
+async def test_auto_profile_answers_from_existing_values_without_asking(context):
+    context.store.save_profile(
+        context.owner, {"height_cm": 168.0, "weight_kg": 60.0}, 0, context.generation()
+    )
+    result = await HealthService().execute(
+        context,
+        HealthAction(
+            tool="health.manage_profile",
+            arguments={"operation": "auto", "requested_fields": ["height_cm", "weight_kg"]},
+        ),
+    )
+    assert result.status == "success"
+    assert result.data["already_saved"] is True
+    assert "身高 168cm" in result.explanation and "体重 60kg" in result.explanation
+    assert context.store.read_profile(context.owner)[1] == 1
+
+
+async def test_auto_profile_identical_values_do_not_bump_version(context):
+    context.store.save_profile(
+        context.owner, {"height_cm": 168.0, "weight_kg": 60.0}, 0, context.generation()
+    )
+    result = await HealthService().execute(
+        context,
+        HealthAction(
+            tool="health.manage_profile",
+            arguments={"operation": "auto", "patch": {"height_cm": 168, "weight_kg": 60}},
+        ),
+    )
+    assert result.status == "success"
+    assert result.data["already_saved"] is True
+    assert context.store.read_profile(context.owner)[1] == 1
+
+
+async def test_auto_profile_asks_only_for_values_still_missing(context):
+    context.store.save_profile(context.owner, {"height_cm": 168.0}, 0, context.generation())
+    result = await HealthService().execute(
+        context,
+        HealthAction(
+            tool="health.manage_profile",
+            arguments={"operation": "auto", "requested_fields": ["height_cm", "weight_kg"]},
+        ),
+    )
+    assert result.status == "need_info"
+    assert result.data["missing_fields"] == ["patch.weight_kg"]
+    assert context.store.read_profile(context.owner)[0] == {"height_cm": 168.0}
+
+
 async def test_auto_profile_overwrite_requires_confirmation(context):
     context.store.save_profile(
         context.owner, {"height_cm": 168.0, "weight_kg": 60.0}, 0, context.generation()

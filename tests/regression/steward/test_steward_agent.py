@@ -198,7 +198,10 @@ async def turn(steward: StewardAgent, ctx: ExecutionContext) -> AgentResult:
 
 
 async def test_explicit_bmi_switch_does_not_complete_pending_profile(tmp_path):
-    model = FakeModel(routes=[plan(step("s1", "health", "按身高 172cm、体重 60kg 计算 BMI"))])
+    model = FakeModel(routes=[
+        plan(step("s1", "health", "记录用户的身高体重")),
+        plan(step("s1", "health", "按身高 172cm、体重 60kg 计算 BMI")),
+    ])
     health = FakeAgent("health", [
         needs_input([], missing=["patch.height_cm", "patch.weight_kg"]),
         product(explanation="BMI 为 20.3。"),
@@ -210,9 +213,37 @@ async def test_explicit_bmi_switch_does_not_complete_pending_profile(tmp_path):
         constraints={"steward_session": first.structured_output["session"]},
     ))
     assert result.structured_output["explanation"] == "BMI 为 20.3。"
-    assert health.requests[0].capability_id == "health.manage_profile"
+    assert health.requests[0].capability_id is None
     assert health.requests[1].capability_id is None and not health.requests[1].clarification_answers
-    assert "待记录到健康档案" in model.requests[0].messages[0].content
+    assert "待记录到健康档案" in model.requests[1].messages[0].content
+
+
+async def test_health_handoff_carries_event_memory_body_values(tmp_path):
+    model = FakeModel(routes=[plan(step("s1", "health", "算一下我的BMI"))])
+    health = FakeAgent("health", [product(explanation="BMI 21.3。")])
+    _, steward = build(tmp_path, model, health=health)
+    steward.memory.remember_events([MemoryEvent(
+        domain="health", kind="fact", text="用户自述身高 168cm、体重 60kg",
+        fields={"height_cm": 168, "weight_kg": 60}, quote="我身高168 体重60KG",
+    )])
+
+    await turn(steward, make_ctx("算一下我的BMI", model))
+
+    assert "[用户提供：身高 168cm、体重 60kg]" in health.requests[0].goal
+
+
+async def test_saved_health_profile_updates_memory_fields(tmp_path):
+    model = FakeModel(routes=[plan(step("s1", "health", "记录身高体重"))])
+    health = FakeAgent("health", [product(
+        explanation="已记录。",
+        data={"saved": True, "profile": {"height_cm": 168.0, "weight_kg": 60.0}},
+    )])
+    _, steward = build(tmp_path, model, health=health)
+
+    await turn(steward, make_ctx("记录一下身高体重", model))
+
+    fields = steward.memory.load().domain_state["health"]["fields"]
+    assert (fields["height_cm"], fields["weight_kg"]) == (168.0, 60.0)
 
 
 async def test_routes_financial_task(tmp_path):

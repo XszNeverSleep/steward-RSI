@@ -30,7 +30,8 @@ def _profile_summary(patch: dict) -> str:
             parts.append(f"{label}{'是' if value else '否'}")
         else:
             unit = PROFILE_UNITS.get(key, "")
-            parts.append(f"{label} {value}{unit}")
+            text = f"{value:g}" if isinstance(value, (int, float)) and not isinstance(value, bool) else str(value)
+            parts.append(f"{label} {text}{unit}")
     return "、".join(parts) or "新的健康信息"
 
 
@@ -103,6 +104,11 @@ async def manage_health_profile(ctx: HealthContext, request: ProfileRequest) -> 
         patch = request.patch.model_dump(exclude_none=True, mode="json")
         if any(name not in ProfilePatch.model_fields for name in request.remove_fields):
             raise HealthError("不允许删除未知字段")
+        # "记住我的身高体重" carries no numbers: if the profile already knows them, answer from
+        # the profile instead of asking the user to repeat values they have already given.
+        for name in request.requested_fields:
+            if name not in patch and current.get(name) is not None:
+                patch[name] = current[name]
         missing = [f"patch.{name}" for name in dict.fromkeys(request.requested_fields) if name not in patch]
         if missing:
             return HealthAbilityResult(
@@ -130,6 +136,23 @@ async def manage_health_profile(ctx: HealthContext, request: ProfileRequest) -> 
         for name in request.remove_fields:
             updated.pop(name, None)
         ProfilePatch.model_validate(updated)
+        if not request.remove_fields and updated == current:
+            store = ctx.require_store()
+            temporary = getattr(store, "is_ephemeral", False)
+            return HealthAbilityResult(
+                status="success",
+                sub_function="H1",
+                safety_level="L1",
+                data={
+                    "saved": True, "already_saved": True, "version": version, "profile": updated,
+                    "scope": "session" if temporary else "local",
+                    "changed_fields": [],
+                },
+                explanation=(
+                    f"健康档案里已有：{_profile_summary(patch)}，无需重复记录；"
+                    "如需修改请直接说新的数值。"
+                ),
+            )
         auto_overwrites: list[str] = []
         if request.operation == "auto":
             for name, value in patch.items():
@@ -147,7 +170,11 @@ async def manage_health_profile(ctx: HealthContext, request: ProfileRequest) -> 
                 store = ctx.require_store()
                 saved = store.save_profile(ctx.owner, updated, version, ctx.generation())
                 temporary = getattr(store, "is_ephemeral", False)
-                scope = "本会话" if temporary else "健康档案"
+                written = _profile_summary(patch)
+                explanation = (
+                    f"已根据你的描述记入本会话（仅在本会话有效，不写入持久档案）：{written}。"
+                    if temporary else f"已根据你的描述记入健康档案：{written}。"
+                )
                 return HealthAbilityResult(
                     status="success",
                     sub_function="H1",
@@ -157,7 +184,7 @@ async def manage_health_profile(ctx: HealthContext, request: ProfileRequest) -> 
                         "scope": "session" if temporary else "local",
                         "changed_fields": sorted(set(patch) | set(request.remove_fields)),
                     },
-                    explanation=f"已根据你的描述记入{scope}：{_profile_summary(patch)}。",
+                    explanation=explanation,
                 )
         token = ctx.confirmations.create(
             ctx,

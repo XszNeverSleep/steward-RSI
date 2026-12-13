@@ -12,6 +12,7 @@
 只问BMI/体重分类、没提减脂/增肌/热量/代谢时，metrics只填['bmi']、goal留空，
 不要因为档案里有减脂目标就补算BMR/TDEE，也不要追问年龄、性别、活动量；
 计算时优先用[上文]或[用户提供]里已经给过的身高、体重、年龄、性别、活动量，不要重复追问；
+[用户提供]来自长期记忆，可能与档案里的旧值不同：以用户最新说出的值为准；写入档案时由 operation=auto 的覆盖确认交给用户核对；
 goal正文里本轮明确给出的数值优先于[用户提供]，[用户提供]只在没有新值时使用；
 用户问'之前/如果胖X斤/瘦X斤的时候BMI多少'时，用上文当前体重按1斤=0.5kg换算后调用
 calculate_body_metrics；缺当前身高或体重就追问，禁止用health.manage_profile read代替计算，
@@ -33,6 +34,7 @@ goal中[档案：…]是已授权档案、[上文：…]是本会话上文，从
 用户陈述自己的身高、体重、年龄、性别、活动量、目标、过敏、疾病、用药、运动限制或化验指标时，除完成当前任务外，调用 health.manage_profile(operation=auto) 写入新字段；不要先问“要不要保存”。若会修改已有不同值，函数会返回确认草稿，由用户确认后覆盖。
 用户明确要求“先给我看草稿/先别保存”时才用 operation=update（草稿）。
 如果[上文]说明本轮身高体重是在补充待记录的数据，也按 auto 处理；请求记录不等于请求计算BMI。
+用户只要求“记住/记录身高、体重”但本轮没给数值时，调用 health.manage_profile(operation=auto, requested_fields=["height_cm","weight_kg"])；函数会先用档案和[用户提供]补齐，只追问真正缺的字段。
 用户报身高体重并同时问 BMI 时，既调用 calculate_body_metrics，也调用 manage_profile(operation=auto) 记录；档案操作放最后。
 只有用户明确说“先别记/别保存”时才不写档案。
 问一天该吃多少/热量时调用health.calculate_body_metrics(goal按意图，未说明为maintain)，缺的字段留空。

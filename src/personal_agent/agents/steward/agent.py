@@ -159,21 +159,11 @@ class StewardAgent:
             return self._failure(ctx, session, "没有收到内容。")
 
         text = request.goal.strip() or goal.strip()
-        capture = adapters.profile_capture_answer(session.pending, text) if isinstance(message.content, str) else None
-        if capture:
-            pending, answers = capture
-            ctx.tracer.emit(EventType.INTENT_PARSED, {"intent": "answer", "steps": []}, agent_id=self.agent_id)
-            return await self._resume(ctx, session, [pending], answers, store, doc)
-
-        fields = adapters.profile_capture_fields(text) if isinstance(message.content, str) else []
         retry = _retry_decision(session, text) if isinstance(message.content, str) else None
         summary_usage = await self._summarize_if_needed(ctx, session)
         if retry is not None:
             ctx.tracer.emit("retry_last_failed", {"domain": retry.steps[0].domain}, agent_id=self.agent_id)
             decision, usage = retry, Usage()
-        elif fields:
-            decision = RouteDecision(intent="task", steps=[PlanStep(id="s1", domain=adapters.HEALTH, goal=text)])
-            usage = Usage()
         else:
             decision, usage = await self._route(ctx, goal, session, doc, message=message)
         usage = _merge_usage(summary_usage, usage)
@@ -377,6 +367,42 @@ class StewardAgent:
             return False
         return True
 
+    def _remember_health_profile(
+        self, ctx: ExecutionContext, store: MemoryStore, outcomes: list[StepOutcome],
+    ) -> bool:
+        """Mirror a saved health profile's stable body fields into long-term memory.
+
+        The health profile is the source of truth for height/weight/age/sex/activity/goal.
+        Without this, memory could keep an older value and the next health handoff would send
+        the model two different numbers.
+        """
+        fields: dict[str, Any] = {}
+        for outcome in outcomes:
+            data = (outcome.result.structured_output or {}).get("data") or {}
+            profile = data.get("profile")
+            if data.get("saved") is not True or not isinstance(profile, dict):
+                continue
+            fields.update({
+                key: value for key, value in profile.items()
+                if key in HEALTH_MEMORY_FIELDS and value is not None
+            })
+        if not fields:
+            return False
+        try:
+            existing = _health_facts(store.load())
+            store.set_domain_state(
+                "health",
+                {"fields": {**existing, **fields}, "updated_at": date.today().isoformat()},
+            )
+        except StoreError as exc:
+            ctx.tracer.emit(
+                "memory_write_failed",
+                {"what": "health_profile", "error": str(exc)[:200]},
+                agent_id=self.agent_id,
+            )
+            return False
+        return True
+
     def _remember_diagnosis(
         self, ctx: ExecutionContext, outcomes: list[StepOutcome], store: MemoryStore,
     ) -> bool:
@@ -426,7 +452,8 @@ class StewardAgent:
             pendings, payloads, _, more_used, _ = self._collect_asks(outcomes, doc)
             used = {**used, **more_used}
 
-        changed = self._remember_diagnosis(ctx, outcomes, store)
+        changed = self._remember_health_profile(ctx, store, outcomes)
+        changed = self._remember_diagnosis(ctx, outcomes, store) or changed
         changed = self._remember_risk_assessment(ctx, outcomes, store) or changed
         if changed:
             doc = store.load()
@@ -540,11 +567,6 @@ class StewardAgent:
             if passed:
                 goal = "\n".join([goal, *[f"[上文：{line}]" for line in passed]])
         else:
-            raw_text = ctx.request.goal.strip() or _goal_text(ctx.request).strip()
-            fields = adapters.profile_capture_fields(raw_text) if not answers and not ctx.request.media_scope else []
-            if fields and step.goal == raw_text:
-                capability_id = "health.manage_profile"
-                constraints["arguments"] = {"operation": "update", "requested_fields": fields}
             goal = goal or adapters.health_goal(
                 step, session.messages, passed, _health_facts(doc), user_text=_goal_text(ctx.request)
             )
@@ -1080,9 +1102,26 @@ def _memory_view(
 
 
 def _health_facts(doc: MemoryDoc) -> dict[str, Any]:
+    """Stable body fields from form answers plus the newest event-memory values.
+
+    Form answers (``domain_state.health``) only carry a date, events carry a timestamp, so an
+    event stated on or after the form update wins. This keeps the health handoff and the
+    "remember my height/weight" shortcut aligned with what the user last told us, instead of
+    asking again for values already stored in long-term memory.
+    """
     health = doc.domain_state.get("health") or {}
     fields = health.get("fields") if isinstance(health, dict) else None
-    return fields if isinstance(fields, dict) else {}
+    merged = dict(fields) if isinstance(fields, dict) else {}
+    updated = str(health.get("updated_at") or "") if isinstance(health, dict) else ""
+    for event in doc.events:
+        if event.domain != "health":
+            continue
+        if updated and event.at[:10] < updated:
+            continue
+        for key, value in event.fields.items():
+            if key in HEALTH_MEMORY_FIELDS and value is not None:
+                merged[key] = value
+    return merged
 
 
 def _last_diagnosis(doc: MemoryDoc | None) -> dict[str, Any] | None:
