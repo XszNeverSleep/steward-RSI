@@ -9,7 +9,8 @@ async def manage_health_profile(ctx: HealthContext, request: ProfileRequest) -> 
             return HealthAbilityResult(
                 sub_function="H1",
                 safety_level="L1",
-                data={"profile": profile, "version": version, "saved": bool(version)},
+                data={"operation": "read", "profile": profile, "version": version,
+                      "saved": bool(version)},
                 explanation="仅返回当前用户的档案。" if version else "尚无已保存的健康档案。",
             )
         if request.operation == "delete":

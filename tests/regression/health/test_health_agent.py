@@ -349,6 +349,77 @@ async def test_runtime_profile_confirmation(context):
     assert result.status == AgentStatus.SUCCESS and result.structured_output["data"]["saved"]
 
 
+async def test_runtime_profile_read_gets_a_user_facing_reply(context):
+    context.store.save_profile(
+        context.owner, {"height_cm": 168.0, "weight_kg": 60.0}, 0, context.generation()
+    )
+
+    class ProfileReplyModel(ScreeningModel):
+        async def complete_inner(self, request):
+            payload = json.loads(request.messages[1].content)
+            assert payload["result"]["data"]["operation"] == "read"
+            assert "仅返回当前用户的档案" not in payload["result"].get("explanation", "")
+            return "档案里有身高 168 cm、体重 60 kg；没有其他已保存字段。"
+
+    request = AgentRequest(
+        task_id="task",
+        trace_id="trace",
+        invocation_id="inv",
+        goal="我的健康档案里有什么",
+        capability_id="H1",
+        constraints={"arguments": {"operation": "read"}},
+    )
+    runtime = ExecutionContext(
+        request=request,
+        models=ProfileReplyModel(),
+        tools=None,
+        tracer=Tracer(),
+        budget=SimpleNamespace(charge=lambda usage: None),
+        media=None,
+        profiles=None,
+        policy=None,
+    )
+    result = await HealthAgent(
+        owner=context.owner, store=context.store, allow_model_data=True
+    ).run(runtime)
+    assert result.status == AgentStatus.SUCCESS
+    assert result.structured_output["explanation"] == "档案里有身高 168 cm、体重 60 kg；没有其他已保存字段。"
+    assert "仅返回当前用户的档案" not in result.structured_output["explanation"]
+
+
+async def test_runtime_empty_profile_read_says_no_saved_content(context):
+    class EmptyReplyModel(ScreeningModel):
+        async def complete_inner(self, request):
+            payload = json.loads(request.messages[1].content)
+            assert payload["result"]["data"]["version"] == 0
+            return "健康档案暂时还没有保存任何内容。"
+
+    request = AgentRequest(
+        task_id="task",
+        trace_id="trace",
+        invocation_id="inv",
+        goal="我的健康档案里有什么",
+        capability_id="H1",
+        constraints={"arguments": {"operation": "read"}},
+    )
+    runtime = ExecutionContext(
+        request=request,
+        models=EmptyReplyModel(),
+        tools=None,
+        tracer=Tracer(),
+        budget=SimpleNamespace(charge=lambda usage: None),
+        media=None,
+        profiles=None,
+        policy=None,
+    )
+    result = await HealthAgent(
+        owner=context.owner, store=context.store, allow_model_data=True
+    ).run(runtime)
+    assert result.status == AgentStatus.SUCCESS
+    assert result.structured_output["explanation"] == "健康档案暂时还没有保存任何内容。"
+    assert "仅返回当前用户的档案" not in result.structured_output["explanation"]
+
+
 class FoodParser:
     async def extract(self, refs, kind, agent_id):
         return MediaExtraction(
