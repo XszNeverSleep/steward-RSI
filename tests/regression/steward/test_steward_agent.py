@@ -1209,3 +1209,13 @@ async def test_chitchat_sees_the_long_term_memory(tmp_path):
     assert result.structured_output["memory"]["risk_assessment"] == (
         "风险测评：平衡型（2026-12-08，有效期至 2027-12-08）"
     )
+
+
+def test_a_blocked_child_is_not_re_run():
+    from types import SimpleNamespace
+
+    from personal_agent.agents.steward import review
+    from personal_agent.contracts.agent import AgentStatus
+
+    blocked = SimpleNamespace(status=AgentStatus.BLOCKED, structured_output=None, summary="预算已耗尽", issues=[])
+    assert review.check(blocked, "health")[0] is False

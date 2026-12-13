@@ -503,3 +503,70 @@ async def test_archive_first_syncs_only_the_missing_day_ranges():
     ]
     assert result.data["sync_completed"] is True
     assert result.data["available_days"] == ["2026-12-03"]  # still missing after the sync
+
+
+async def test_reading_all_ten_metrics_fits_the_default_turn_budget():
+    """'你能获取我哪些健康数据' plans all ten metrics; one cache query must cost one step."""
+    from typing import get_args
+
+    from personal_agent.agents.health.phone_data import PhoneDataRequest, PhoneMetric, query_phone_health_data
+
+    metrics = list(get_args(PhoneMetric))
+    assert len(metrics) == 10
+
+    class Upload:
+        owner = "o"
+        delivery_mode = "upload"
+
+        async def call(self, name, arguments):
+            return {"samples": [], "rangeComplete": True, "truncated": False}
+
+    ctx = HealthContext("o", "t", health_data=Upload(), phone_metrics=frozenset(metrics), max_steps=12)
+    ctx.steps_used = 3  # request screening, planner, dispatch
+    result = await query_phone_health_data(ctx, PhoneDataRequest(metrics=metrics, sync_mode="cache_only"))
+    assert result.sub_function == "HEALTH_DATA"
+    assert ctx.steps_used == 5  # today, then the 7-day look-back: still well inside 12
+
+
+class _YesterdayOnlyUpload:
+    """An upload cache whose latest file is yesterday's: nothing arrived today yet."""
+
+    owner = "o"
+    delivery_mode = "upload"
+
+    def __init__(self):
+        self.calls = []
+
+    async def call(self, name, arguments):
+        self.calls.append(arguments)
+        yesterday = (date.today() - timedelta(days=1)).isoformat()
+        inside = arguments["start"] <= yesterday <= arguments["end"]
+        return {
+            "samples": [], "rangeComplete": True, "truncated": False,
+            "coverage": [yesterday] if inside else [],
+            "byDay": {yesterday: {"count": 3, "raw_sample_sum": 4321, "unit": "count"}} if inside else {},
+        }
+
+
+async def test_undated_query_with_no_upload_today_answers_from_recent_days():
+    from personal_agent.agents.health.phone_data import PhoneDataRequest, query_phone_health_data
+
+    provider = _YesterdayOnlyUpload()
+    ctx = HealthContext("o", "t", health_data=provider, phone_metrics=frozenset({"steps"}), max_steps=12)
+    result = await query_phone_health_data(ctx, PhoneDataRequest(metrics=["steps"]))
+    yesterday = (date.today() - timedelta(days=1)).isoformat()
+    assert result.data["widened_from_today"] is True
+    assert result.data["latest_available_day"] == yesterday
+    assert result.data["coverage_by_day"][yesterday]["totals"]["steps"]["value"] == 4321
+    assert "今天" in result.data["inferred_summary"]
+    assert ctx.steps_used == 2  # today + the 7-day look-back
+
+
+async def test_an_explicitly_asked_day_is_never_widened():
+    from personal_agent.agents.health.phone_data import PhoneDataRequest, query_phone_health_data
+
+    ctx = HealthContext("o", "t", health_data=_YesterdayOnlyUpload(), phone_metrics=frozenset({"steps"}), max_steps=12)
+    today = date.today()
+    result = await query_phone_health_data(ctx, PhoneDataRequest(metrics=["steps"], start=today, end=today))
+    assert "widened_from_today" not in result.data
+    assert result.data["missing_days"] == [today.isoformat()]

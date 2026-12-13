@@ -53,10 +53,12 @@ class PhoneDataRequest(HealthModel):
     refresh_if_stale: bool = False
     _sleep_lookback: bool = PrivateAttr(default=False)
     _no_auto_sync: bool = PrivateAttr(default=False)
+    _dates_defaulted: bool = PrivateAttr(default=False)  # no date in the request: "today" was assumed
 
     @model_validator(mode="after")
     def date_range(self):
-        self._sleep_lookback = self.start is None and self.end is None and "sleepAnalysis" in self.metrics
+        self._dates_defaulted = self.start is None and self.end is None
+        self._sleep_lookback = self._dates_defaulted and "sleepAnalysis" in self.metrics
         end = self.end or date.today()
         start = self.start or end
         if start > end or (end - start).days > 30 or end > date.today():
@@ -328,6 +330,34 @@ def _with_coverage(
     return result.model_copy(update={"data": data})
 
 
+RECENT_UPLOAD_DAYS = 7
+
+
+async def _recent_uploads(ctx: HealthContext, request: "PhoneDataRequest") -> HealthAbilityResult:
+    """No date was asked and nothing was uploaded today yet: answer from the last few days.
+
+    Uploads arrive a few times a day, so "today" is often still empty; "no records" would hide
+    data the user has. An explicitly asked date is never widened.
+    """
+    today = request.end
+    child = request.model_copy(
+        update={"start": today - timedelta(days=RECENT_UPLOAD_DAYS - 1), "end": today}
+    )
+    child._dates_defaulted = False
+    child._sleep_lookback = False
+    result = await query_phone_health_data(ctx, child)
+    data = dict(result.data)
+    available = data.get("available_days") or []
+    data["widened_from_today"] = True
+    data["latest_available_day"] = available[-1] if available else None
+    data["inferred_summary"] = (
+        f"今天（{today.isoformat()}）还没有收到手机上传的数据，已改为核对最近 {RECENT_UPLOAD_DAYS} 天；"
+        + (f"最近一次有记录的是 {available[-1]}。" if available else "这几天也都没有记录。")
+        + str(data.get("inferred_summary") or "")
+    )
+    return result.model_copy(update={"data": data})
+
+
 async def _try_sync_missing(
     ctx: HealthContext, request: "PhoneDataRequest", result: HealthAbilityResult
 ) -> HealthAbilityResult:
@@ -344,7 +374,7 @@ async def _try_sync_missing(
     ):
         return result
     missing = data.get("missing_days") or []
-    if not missing or ctx.steps_used + 1 + len(request.metrics) > ctx.max_steps:
+    if not missing or ctx.steps_used + 2 > ctx.max_steps:  # sync + the re-query
         return result
     ranges, first, last = [], None, None
     for day in missing:
@@ -418,9 +448,11 @@ async def query_phone_health_data(
         else request.max_age_minutes
     )
     sync_start = request.start - timedelta(days=1) if request._sleep_lookback else request.start
+    # One query is one step however many metrics it reads: they are local cache reads, and the
+    # schema allows all ten metrics, which per-metric charging could never fit in a turn's budget.
+    ctx.charge_step()
     for metric in request.metrics:
         metric_start = sync_start if metric == "sleepAnalysis" else request.start
-        ctx.charge_step()
         data = await provider.call(
             "get_health_data",
             {
@@ -486,9 +518,13 @@ async def query_phone_health_data(
             },
             explanation="已读取你手机上传到服务器的健康记录。" + note,
         )
-        return _with_coverage(
+        covered = _with_coverage(
             ctx, request, _with_daily_archive(ctx, responses, result, stale=stale, complete=complete)
         )
+        if (request._dates_defaulted and not covered.data.get("available_days")
+                and ctx.steps_used + 1 <= ctx.max_steps):
+            return await _recent_uploads(ctx, request)
+        return covered
     if getattr(provider, "delivery_mode", "pull") == "push":
         waiting = stale or not complete
         result = HealthAbilityResult(
@@ -532,7 +568,7 @@ async def query_phone_health_data(
                 "未授权连接已配对手机；需HEALTHSYNC_ALLOW_PHONE_SYNC=yes且未设置--no-phone-sync"
             )
             sync_error_kind = "pairing"
-        elif ctx.steps_used + 1 + len(request.metrics) > ctx.max_steps:
+        elif ctx.steps_used + 2 > ctx.max_steps:  # sync + the re-query
             sync_error = "当前预算不足以同步并重新核验；未连接手机"
             sync_error_kind = "budget"
         else:

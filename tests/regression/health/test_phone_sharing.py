@@ -367,3 +367,10 @@ async def test_empty_model_reply_not_marked_as_analysis_complete():
     assert reply == "这次分析没有完成，请稍后重试。"
     assert not ctx.phone_values_reply_completed
     assert ctx.phone_values_reply_error == "empty_reply"
+
+
+def test_sleep_duration_is_rounded_once_into_hours_and_minutes():
+    from personal_agent.agents.health.phone_sharing import hours_minutes
+
+    assert hours_minutes(479.55) == "8小时0分"
+    assert hours_minutes(462.13) == "7小时42分"

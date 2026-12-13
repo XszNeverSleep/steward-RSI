@@ -69,6 +69,7 @@ metrics从phone_metrics授权项里挑steps、heartRate、sleepAnalysis等1-3项
 选择health.read_device_data并填media_ids，不要自己读数或计算，也不要用health.calculate_body_metrics；
 用户用文字报出设备读数(如'体脂秤显示体脂28%'、'血压计135/88')时，
 选择health.read_device_data并把每项读数填入readings(metric/label/value/unit)。
+问"能获取/能看到我哪些健康数据""有哪些数据"时，metrics填全部phone_metrics授权项，start填今天之前6天、end填今天，以便说明每类数据最近有没有记录。
 检查报告/化验单图片用health.analyze_report或health.k1，食物照片用health.manage_diet或health.k3。
 analyze_report只填一种输入来源：能从用户原话或[档案]里拆出指标的填indicators，此时text必须留空；
 原文是一大段粘贴的报告文字、拆不出逐项指标时才填text，此时indicators留空；图片走media_ids，另两种留空。

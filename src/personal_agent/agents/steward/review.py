@@ -16,6 +16,8 @@ RISK_LINE = "以上属于高影响建议，请结合自身情况谨慎判断。"
 def check(result: Any, domain: str) -> tuple[bool, list[str]]:
     """Deterministic acceptance. Returns (retryable, notes)."""
     notes: list[str] = []
+    if result.status == AgentStatus.BLOCKED:
+        return False, notes  # a policy/budget stop is deterministic: re-running repeats it
     so = result.structured_output or {}
     status = so.get("status")
     safety = so.get("safety_level", "L0")

@@ -63,6 +63,12 @@ def interval_minutes(records):
     return round(sum((end - start).total_seconds() for start, end in merged) / 60, 2)
 
 
+def hours_minutes(minutes: float) -> str:
+    """479.55 -> "8小时0分": rounded once, so the reply never says "7小时60分"."""
+    total = round(minutes)
+    return f"{total // 60}小时{total % 60}分"
+
+
 def sleep_summary(records):
     asleep = [row for row in records if row["value"] in {1, 3, 4, 5}]
     summary = {
@@ -76,6 +82,7 @@ def sleep_summary(records):
     }
     if asleep:
         summary["asleep_minutes"] = interval_minutes(asleep)
+        summary["asleep_duration"] = hours_minutes(summary["asleep_minutes"])
         groups = []
         last_end = None
         for row in sorted(asleep, key=lambda row: datetime.fromisoformat(row["startDate"])):
@@ -95,6 +102,7 @@ def sleep_summary(records):
                 "local_start": datetime.fromisoformat(first).astimezone().isoformat(),
                 "local_end": datetime.fromisoformat(last).astimezone().isoformat(),
                 "asleep_minutes": interval_minutes(group),
+                "asleep_duration": hours_minutes(interval_minutes(group)),
                 "stage_minutes": {name: interval_minutes([row for row in group if row["value"] == code])
                                   for code, name in SLEEP_STAGES.items()
                                   if any(row["value"] == code for row in group)},
