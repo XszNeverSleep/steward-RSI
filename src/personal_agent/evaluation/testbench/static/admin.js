@@ -77,8 +77,8 @@ const ADMIN = (() => {
   function renderLeft() {
     const nodes = [el("div", { class: "admin-actions" },
       el("button", { class: "btn primary mini", onclick: startReview }, "Verify 选中"),
-      el("button", { class: "btn mini", onclick: () => pickAll(true) }, "全选"),
-      el("button", { class: "btn mini", onclick: () => pickAll(false) }, "清空"))];
+      el("button", { class: "btn mini", title: "再点一次取消全部勾选", onclick: () => pickAll(!allPicked()) }, allPicked() ? "取消全选" : "全选"),
+      el("button", { class: "btn mini danger", title: "永久删除勾选的问题记录", onclick: deletePicked }, "清空"))];
     if (!st.people.length) {
       nodes.push(el("div", { class: "empty-note" },
         "还没有记录到对话。控制台（8766）和局域网账号的每次提问都会写进加密对话日志；"
@@ -112,9 +112,18 @@ const ADMIN = (() => {
     $("admin-left").replaceChildren(...nodes);
   }
 
+  function allUnitIds() {
+    return st.people.flatMap((p) => p.sessions.flatMap((s) => s.units.map((u) => u.unit_id)));
+  }
+
+  function allPicked() {
+    const ids = allUnitIds();
+    return ids.length > 0 && ids.every((id) => st.picked.has(id));
+  }
+
   function pickAll(on) {
     st.picked.clear();
-    if (on) for (const p of st.people) for (const s of p.sessions) for (const u of s.units) st.picked.add(u.unit_id);
+    if (on) for (const id of allUnitIds()) st.picked.add(id);
     renderLeft();
     updateCount();
   }
@@ -123,6 +132,21 @@ const ADMIN = (() => {
     for (const s of person.sessions) for (const u of s.units) st.picked.add(u.unit_id);
     renderLeft();
     updateCount();
+  }
+
+  async function deletePicked() {
+    if (!st.picked.size) return toast("请先勾选要清空的问题", true);
+    const n = st.picked.size;
+    if (!window.confirm(`永久删除勾选的 ${n} 个问题记录？删除后不可恢复。\n已被审定单引用的问题会保留，不会删除。`)) return;
+    try {
+      const d = await api("/api/admin/units/delete", { unit_ids: [...st.picked], confirm: true });
+      st.picked.clear();
+      for (const id of d.kept || []) st.picked.add(id);
+      st.sig = "";
+      await load();
+      const kept = (d.kept || []).length;
+      toast(kept ? `已删除 ${d.deleted} 个；${kept} 个被审定单引用，已保留（仍勾选）` : `已删除 ${d.deleted} 个问题`);
+    } catch (e) { toast(e.message, true); }
   }
 
   async function startReview() {

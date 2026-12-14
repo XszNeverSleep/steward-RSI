@@ -107,6 +107,16 @@ class ConversationLog(EncryptedJsonStore):
                 return self.read(owner, UNIT, unit_id)[0]
         return None
 
+    def delete_units(self, unit_ids: list[str]) -> int:
+        """Permanently remove question units by id (any owner); returns how many rows went."""
+        if not unit_ids:
+            return 0
+        with self._connection() as db:
+            return sum(
+                db.execute("DELETE FROM records WHERE kind = ? AND id = ?", (UNIT, unit_id)).rowcount
+                for unit_id in unit_ids
+            )
+
     def memory_before(self, unit: dict) -> dict | None:
         """Long-term memory as it stood *before* this question, from the previous logged turn.
 

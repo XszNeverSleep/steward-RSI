@@ -273,6 +273,10 @@ class TestbenchExtension:
             return self.conversations.make_batch(force=bool(body.get("force")))
         if route == "/api/admin/reviews":
             return self._admin().create(body.get("unit_ids") or [])
+        if route == "/api/admin/units/delete":
+            if body.get("confirm") is not True:
+                raise ValueError("删除对话记录需要在弹窗中确认")
+            return self._admin().delete_units(body.get("unit_ids") or [])
         if m := re.fullmatch(r"/api/admin/reviews/(r-[a-f0-9]+)/units/(q-[a-f0-9]+)", route):
             return self._admin().set_unit(m.group(1), m.group(2), body)
         if m := re.fullmatch(r"/api/admin/reviews/(r-[a-f0-9]+)/target", route):

@@ -580,3 +580,34 @@ def test_replay_tables_keep_the_answer_readable_without_bloating_the_task():
     assert len(table["columns"]) == 12
     assert len(table["rows"]) == 120
     assert len(table["rows"][0]["c0"]) == 120
+
+
+def test_delete_units_removes_picked_questions_but_keeps_reviewed_ones(tmp_path, monkeypatch):
+    log = _log(tmp_path, monkeypatch)
+    admin = AdminReview(tmp_path, log, None, None)
+    monkeypatch.setattr(admin, "_start_judging", lambda _review_id: None)
+    ids = [log.record_turn(owner="u1", label="测试用户", source="console", session_id="s1",
+                           unit_id=None, user_text=f"问题 {i}", answers={}, outcome={"status": "success"})
+           for i in range(3)]
+    review_id = admin.create([ids[0]])["review_id"]
+    admin.archive(review_id)  # an archived review still protects its questions
+
+    result = admin.delete_units([ids[0], ids[1]])
+    assert result == {"deleted": 1, "kept": [ids[0]]}
+    remaining = {u["unit_id"] for u in log.units()}
+    assert remaining == {ids[0], ids[2]}
+    assert admin.readable(review_id)["units"]  # the review still reads its question back
+    with pytest.raises(ValueError, match="请先勾选"):
+        admin.delete_units([])
+    with pytest.raises(ValueError, match="非法"):
+        admin.delete_units(["../x"])
+
+
+def test_delete_units_route_requires_confirmation(tmp_path, monkeypatch):
+    app = SimpleNamespace(admin=SimpleNamespace(delete_units=lambda ids: {"deleted": len(ids), "kept": []}))
+    app._admin = lambda: app.admin
+    post = testbench_app.TestbenchExtension._post
+    with pytest.raises(ValueError, match="确认"):
+        post(app, "/api/admin/units/delete", {"unit_ids": ["q-000000000000"]})
+    assert post(app, "/api/admin/units/delete", {"unit_ids": ["q-000000000000"], "confirm": True}) == {
+        "deleted": 1, "kept": []}

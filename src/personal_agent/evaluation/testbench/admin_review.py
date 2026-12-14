@@ -91,6 +91,26 @@ class AdminReview:
             raise ValueError("问题不存在")
         return unit
 
+    def delete_units(self, unit_ids: list) -> dict:
+        """Permanently delete picked questions from the log.
+
+        A question used by any review (archived ones included) is kept: the review's verdicts,
+        replays and Optimizer evidence read the unit back, and deleting it would break them.
+        """
+        ids = list(dict.fromkeys(str(i) for i in unit_ids or []))
+        if not ids:
+            raise ValueError("请先勾选要删除的问题")
+        if any(not UNIT_ID.match(i) for i in ids):
+            raise ValueError("非法问题ID")
+        referenced = {
+            unit_id
+            for _owner, review_id in self.log.list_ids(KIND)
+            for unit_id in (self.get(review_id).get("unit_ids") or [])
+        }
+        kept = [i for i in ids if i in referenced]
+        deleted = self.log.delete_units([i for i in ids if i not in referenced])
+        return {"deleted": deleted, "kept": kept}
+
     # ------------------------------------------------------------ review records
     def _check(self, review_id: str) -> str:
         if not REVIEW_ID.match(review_id or ""):
