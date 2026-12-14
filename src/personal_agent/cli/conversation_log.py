@@ -26,7 +26,9 @@ UNIT = "unit"
 SESSION = "session"
 CHAIN_LIMIT = 80
 TEXT_LIMIT = 200
-SECTION_LIMIT = 300
+# The judge checks the reply's numbers against the domain results; a derivation usually sits in
+# the "依据" part near the end, so a short cut makes a correct number look unsourced.
+SECTION_LIMIT = 2000
 REPLY_LIMIT = 4000
 # Steward intents that answer or withdraw the pending question instead of asking a new one.
 CONTINUING_INTENTS = {"answer", "cancel"}

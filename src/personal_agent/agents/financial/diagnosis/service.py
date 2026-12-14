@@ -304,10 +304,17 @@ def _with_surplus_base(state: FinancialState, prior: FinancialState, extraction)
     # The surplus is the monthly remainder before this turn's new expense, so the new recurring
     # amount is added on top of the derived baseline instead of replacing it.
     added = extraction.add_values.get("monthly_expense") or 0
-    note = f"按你之前说的月结余约 {state.monthly_surplus:g} 元推算，基础月支出约 {base:g} 元"
+    # Every step of the derivation is spelled out, including where income came from: a reader who
+    # sees "月支出 10600" next to "收入 20000" has to be able to check the subtraction.
+    stated_now = "monthly_income" in extraction.set_values or "monthly_income" in extraction.add_values
+    income_source = "本轮你提供的" if stated_now else "之前记录在档案里的"
+    note = (
+        f"月支出由{income_source}月收入 {state.monthly_income:g} 元"
+        f" − 月结余 {state.monthly_surplus:g} 元推算，基础月支出 {base:g} 元"
+    )
     if added:
         note += f"；加上本轮新增支出 {added:g} 元后月支出为 {base + added:g} 元"
-    note += "。如果和实际支出差得多，可以告诉我准确数。"
+    note += "。"
     return state.model_copy(update={"monthly_expense": base + added}), note
 
 

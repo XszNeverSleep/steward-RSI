@@ -1891,3 +1891,16 @@ async def test_the_answer_streams_and_an_invented_number_retracts_it(tmp_path):
     assert deltas[-1] == ""  # ...then retracted: the UI drops what it showed
     assert "99999" not in out["explanation"] and out["answer"] == ""
     assert "【金融】" in out["explanation"]  # falls back to the reports
+
+
+def test_goal_text_does_not_repeat_the_user_words():
+    from types import SimpleNamespace
+
+    from personal_agent.agents.steward.agent import _goal_text
+
+    request = SimpleNamespace(goal="适不适合先买一个月", inputs=[
+        SimpleNamespace(kind="text", text="适不适合先买一个月"),
+        SimpleNamespace(kind="text", text="课程 600 元一个月"),
+        SimpleNamespace(kind="image", text=None),
+    ])
+    assert _goal_text(request) == "适不适合先买一个月\n课程 600 元一个月"

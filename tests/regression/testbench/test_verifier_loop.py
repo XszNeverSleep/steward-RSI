@@ -269,3 +269,45 @@ def test_user_episode_visuals_reach_the_judge():
 
     report = asyncio.run(verify_user_episode(episode, judge))
     assert report["verdict"] == "pass"
+
+
+def test_user_episode_numbers_carry_their_derivation_to_the_judge():
+    """A derived value and its inputs side by side is not a contradiction once the formula shows."""
+    from personal_agent.verification.user_episode import number_sources
+
+    outcome = {
+        "reply": "适合先买一个月。月支出 10600 元，可结余 7400 元。\n1. 先测血压。",
+        "call_chain": [{"kind": "section", "domain": "financial", "text": (
+            "月支出由之前记录在档案里的月收入 20000 元 − 月结余 10000 元推算，基础月支出 10000 元；"
+            "加上本轮新增支出 600 元后月支出为 10600 元。扣除定投后可结余 7400 元。")}],
+        "memory": {"facts": {"monthly_income": 20000}},
+    }
+    numbers = {n["value"]: n for n in number_sources(outcome, [{"role": "user", "text": "适不适合"}])}
+
+    assert "1" not in numbers  # list markers are not claims
+    assert numbers["10600"]["source"] == "financial结果"
+    assert "10000 元 − " not in numbers["10600"]["context"]  # only its own sentence
+    assert "新增支出 600 元后月支出为 10600" in numbers["10600"]["context"]
+    assert numbers["7400"]["source"] == "financial结果"
+
+    outcome["reply"] += "收入 99999 元。"
+    assert {n["value"]: n for n in number_sources(outcome, [])}["99999"]["source"] is None
+
+    seen = {}
+
+    async def judge(system, user):
+        seen.update(json.loads(user)["final"])
+        assert "final.numbers" in system
+        return json.dumps({"items": [{"id": i["id"], "passed": True, "reason": "ok"}
+                                     for i in json.loads(user)["items"]], "module": "unknown"})
+
+    asyncio.run(verify_user_episode({"outcomes": [outcome], "turns": []}, judge))
+    assert any(n["value"] == "10600" for n in seen["numbers"])
+
+    # A testbench replay keeps the sections in ``data`` and the memory in ``state.after``.
+    replay = {"reply": outcome["reply"], "data": {"sections": [outcome["call_chain"][0]]},
+              "state": {"after": {"memory": {"facts": {"saving_target": 8000}}}}}
+    replay["reply"] += "储蓄目标 8000 元。"
+    numbers = {n["value"]: n for n in number_sources(replay, [])}
+    assert numbers["10600"]["source"] == "financial结果"
+    assert numbers["8000"]["source"] == "记忆"

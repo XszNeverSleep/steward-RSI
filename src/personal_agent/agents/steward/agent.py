@@ -1230,8 +1230,11 @@ def _load_session(request: AgentRequest) -> SessionState:
 
 
 def _goal_text(request: AgentRequest) -> str:
+    """The user's own words once: `inputs` repeats `goal` for single-text turns."""
     parts = [part.text for part in request.inputs if getattr(part, "kind", None) == "text"]
-    return "\n".join([request.goal, *parts]) if parts else request.goal
+    goal = request.goal.strip()
+    extra = [part.strip() for part in parts if part.strip() and part.strip() != goal]
+    return "\n".join([goal, *extra]) if goal else "\n".join(extra)
 
 
 def _step_user_text(step: PlanStep, full_text: str) -> str:

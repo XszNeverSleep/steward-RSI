@@ -1437,7 +1437,7 @@ async def test_stated_surplus_derives_the_missing_expense(
     assert result.status == AgentStatus.SUCCESS
     assert _metrics(result)["savings_rate"]["value"] == pytest.approx(50.0, abs=0.1)
     assert any(
-        "月结余约 10000 元推算" in note
+        "月结余 10000 元推算" in note and "20000" in note
         for note in result.structured_output["data"]["notes"]
     )
 
@@ -1463,5 +1463,5 @@ async def test_new_expense_adds_on_top_of_the_derived_base(
     assert metrics["savings_rate"]["value"] == pytest.approx(47.0, abs=0.1)
     state = result.structured_output["data"]["state"]
     assert state["monthly_expense"] == 10600
-    assert any("基础月支出约 10000 元" in note and "新增支出 600 元" in note
+    assert any("基础月支出 10000 元" in note and "新增支出 600 元" in note
                for note in result.structured_output["data"]["notes"])

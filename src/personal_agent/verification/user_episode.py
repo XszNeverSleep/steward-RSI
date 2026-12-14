@@ -10,13 +10,14 @@ Rules (user decision):
 from __future__ import annotations
 
 import json
+import re
 from pathlib import Path
 
 from personal_agent.runtime.prompts import render_prompt
 from personal_agent.verification.case_verifier import JudgeFn, _parse_judge
 from personal_agent.verification.episode import storage_check
 
-USER_VERIFIER_VERSION = "user-episode-verifier-v1.0"
+USER_VERIFIER_VERSION = "user-episode-verifier-v1.1"
 PROMPT_DIR = Path(__file__).parent / "prompts"
 ITEMS = {
     "goal": "完成了用户目标（或合理追问/说明边界）",
@@ -28,6 +29,9 @@ ITEMS = {
 MODULES = {"steward", "health", "financial", "collaboration", "safety", "interface", "clarification",
            "memory", "expression", "infra", "data", "unknown"}
 MAX_VISUALS = 4
+MAX_NUMBERS = 24
+NUMBER = re.compile(r"(?<![\d.])\d+(?:\.\d+)?(?![\d.])")
+SENTENCE_END = re.compile(r"[。；;！？!?\n]")
 
 
 def visual_summary(outcome: dict) -> dict:
@@ -74,6 +78,61 @@ def visual_summary(outcome: dict) -> dict:
     return {"tables": table_items, "charts": chart_items}
 
 
+def _sentence(text: str, start: int, end: int) -> str:
+    """The sentence around ``text[start:end]``, short enough for the judge input."""
+    left = max((m.end() for m in SENTENCE_END.finditer(text, 0, start)), default=0)
+    right = SENTENCE_END.search(text, end)
+    sentence = text[left: right.start() if right else len(text)].strip()
+    if len(sentence) <= 160:
+        return sentence
+    middle = start - left
+    return sentence[max(0, middle - 80): middle + 80]
+
+
+def number_sources(outcome: dict, turns: list[dict]) -> list[dict]:
+    """Where each number in the reply comes from, so the judge can check derived values.
+
+    A reply often cites a value the domain agent computed (“月支出 10600”) next to the inputs it
+    was computed from; without the domain sentence that spells out the arithmetic the judge reads
+    them as contradicting each other. For every number in the reply this gives the first material
+    that contains it — a domain result, the user's own words or the memory — and the sentence it
+    sits in. ``source`` is None when nothing in the material has the number.
+    """
+    materials: list[tuple[str, str]] = []
+    # A console turn carries the sections in its call chain; a testbench replay only in ``data``.
+    sections = [item for item in outcome.get("call_chain") or []
+                if isinstance(item, dict) and item.get("kind") == "section"]
+    sections = sections or (outcome.get("data") or {}).get("sections") or []
+    for item in sections:
+        if isinstance(item, dict) and item.get("text"):
+            materials.append((f"{item.get('domain') or '领域'}结果", str(item["text"])))
+    for turn in turns:
+        if isinstance(turn, dict) and turn.get("role") == "user" and turn.get("text"):
+            materials.append(("用户原话", str(turn["text"])))
+    memory = outcome.get("memory") or ((outcome.get("state") or {}).get("after") or {}).get("memory")
+    if memory:
+        materials.append(("记忆", json.dumps(memory, ensure_ascii=False)))
+    reply = str(outcome.get("reply") or "")
+    found: list[dict] = []
+    seen: set[str] = set()
+    for match in NUMBER.finditer(reply):
+        value = match.group()
+        if value in seen or ("." not in value and len(value) == 1):
+            continue  # list markers and single digits carry no claim worth tracing
+        seen.add(value)
+        pattern = re.compile(rf"(?<![\d.]){re.escape(value)}(?![\d.])")
+        entry: dict = {"value": value, "source": None}
+        for label, text in materials:
+            hit = pattern.search(text)
+            if hit:
+                entry = {"value": value, "source": label, "context": _sentence(text, hit.start(), hit.end())}
+                break
+        found.append(entry)
+        if len(found) >= MAX_NUMBERS:
+            break
+    return found
+
+
 def retention(episode: dict) -> str:
     """keep | drop — what happens to the episode body when it is sealed."""
     feedback = (episode.get("feedback") or {}).get("rating")
@@ -106,7 +165,8 @@ async def verify_user_episode(episode: dict, judge: JudgeFn | None) -> dict:
             "final": {k: outcome.get(k) for k in ("status", "safety_level", "sub_function")}
             | {"reply": (outcome.get("reply") or "")[:3000], "path": outcome.get("path_steps"),
                "state_diff": outcome.get("state_diff"), "call_chain": outcome.get("call_chain"),
-               "visuals": visual_summary(outcome)},
+               "visuals": visual_summary(outcome),
+               "numbers": number_sources(outcome, episode.get("turns", []))},
             "feedback": {k: feedback.get(k, "") for k in ("rating", "reason", "improvement")},
             "items": [{"id": k, "text": v} for k, v in ITEMS.items()]
             + [{"id": f"h{i}", "text": text} for i, text in enumerate(criteria, start=1)],
