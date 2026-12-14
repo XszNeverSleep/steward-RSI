@@ -101,6 +101,10 @@ class BaseMemoryStore:
         stored: list[MemoryEvent] = []
 
         def apply(doc: MemoryDoc) -> bool:
+            # A restated/updated event replaces the one the router pointed at, so one commitment
+            # never sits in memory twice (it would be deducted twice).
+            replaced = {event.replaces for event in events if event.replaces}
+            doc.events = [event for event in doc.events if event.id not in replaced]
             seen = {(event.domain, event.kind, event.text.strip()) for event in doc.events}
             for event in events:
                 key = (event.domain, event.kind, event.text.strip())

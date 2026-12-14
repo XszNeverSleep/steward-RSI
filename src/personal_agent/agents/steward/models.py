@@ -132,6 +132,8 @@ class MemoryCandidate(BaseModel):
     fields: dict[str, Any] = Field(default_factory=dict)
     quote: str = Field(default="", max_length=300)
     confidence: float = Field(default=0.0, ge=0, le=1)
+    # Id of a remembered event this one restates or updates; the store swaps it out. Not persisted.
+    replaces: str = Field(default="", exclude=True)
 
 
 class RouteDecision(BaseModel):
