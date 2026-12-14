@@ -305,12 +305,12 @@ def _with_surplus_base(state: FinancialState, prior: FinancialState, extraction)
     # The surplus is the monthly remainder before this turn's new expense, so the new recurring
     # amount is added on top of the derived baseline instead of replacing it.
     added = extraction.add_values.get("monthly_expense") or 0
-    # Every step of the derivation is spelled out, including where income came from: a reader who
-    # sees "月支出 10600" next to "收入 20000" has to be able to check the subtraction.
-    stated_now = "monthly_income" in extraction.set_values or "monthly_income" in extraction.add_values
-    income_source = "本轮你提供的" if stated_now else "之前记录在档案里的"
+    # Every step of the derivation is spelled out: a reader who sees "月支出 10600" next to
+    # "收入 20000" has to be able to check the subtraction. Where the income came from is not
+    # claimed — the Steward writes remembered facts into the goal in the user's voice, so this
+    # agent cannot tell "said this turn" from "remembered".
     note = (
-        f"月支出由{income_source}月收入 {state.monthly_income:g} 元"
+        f"月支出由月收入 {state.monthly_income:g} 元"
         f" − 月结余 {state.monthly_surplus:g} 元推算，基础月支出 {base:g} 元"
     )
     if added:

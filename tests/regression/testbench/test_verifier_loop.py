@@ -278,7 +278,7 @@ def test_user_episode_numbers_carry_their_derivation_to_the_judge():
     outcome = {
         "reply": "适合先买一个月。月支出 10600 元，可结余 7400 元。\n1. 先测血压。",
         "call_chain": [{"kind": "section", "domain": "financial", "text": (
-            "月支出由之前记录在档案里的月收入 20000 元 − 月结余 10000 元推算，基础月支出 10000 元；"
+            "月支出由月收入 20000 元 − 月结余 10000 元推算，基础月支出 10000 元；"
             "加上本轮新增支出 600 元后月支出为 10600 元。扣除定投后可结余 7400 元。")}],
         "memory": {"facts": {"monthly_income": 20000}},
     }
@@ -311,3 +311,29 @@ def test_user_episode_numbers_carry_their_derivation_to_the_judge():
     numbers = {n["value"]: n for n in number_sources(replay, [])}
     assert numbers["10600"]["source"] == "financial结果"
     assert numbers["8000"]["source"] == "记忆"
+
+
+def test_remembered_inputs_are_traced_even_when_the_domain_result_restates_them():
+    """The console memory stores 20000.0 inside nested facts; the judge must still see it."""
+    from personal_agent.verification.user_episode import number_sources
+
+    outcome = {
+        "reply": "月收入 20000 元 − 月结余 10000 元，月支出 10600 元。",
+        "call_chain": [{"kind": "section", "domain": "financial", "text":
+                        "月支出由月收入 20000 元 − 月结余 10000 元推算，基础月支出 10000 元。"}],
+        "memory": {
+            "used": [{"key": "monthly_income", "label": "月收入", "value": 20000.0, "unit": "元"}],
+            "view": {"facts": {
+                "monthly_income": {"key": "monthly_income", "value": 20000.0, "unit": "元",
+                                   "quote": "月均到手 2 万元"},
+                "monthly_surplus": {"key": "monthly_surplus", "value": 10000.0, "unit": "元"},
+            }},
+        },
+    }
+    numbers = {n["value"]: n for n in number_sources(outcome, [{"role": "user", "text": "适不适合买"}])}
+    income = numbers["20000"]
+    assert income["source"] == "financial结果"
+    assert income["also_in"][0]["source"] == "记忆"
+    assert "月均到手 2 万元" in income["also_in"][0]["context"]
+    assert numbers["10000"]["also_in"][0]["source"] == "记忆"
+    assert "also_in" not in numbers["10600"]  # derived: only in the domain result

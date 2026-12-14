@@ -17,7 +17,7 @@ from personal_agent.runtime.prompts import render_prompt
 from personal_agent.verification.case_verifier import JudgeFn, _parse_judge
 from personal_agent.verification.episode import storage_check
 
-USER_VERIFIER_VERSION = "user-episode-verifier-v1.1"
+USER_VERIFIER_VERSION = "user-episode-verifier-v1.2"
 PROMPT_DIR = Path(__file__).parent / "prompts"
 ITEMS = {
     "goal": "完成了用户目标（或合理追问/说明边界）",
@@ -89,6 +89,33 @@ def _sentence(text: str, start: int, end: int) -> str:
     return sentence[max(0, middle - 80): middle + 80]
 
 
+def _amount(value) -> str:
+    return f"{value:g}" if isinstance(value, int | float) and not isinstance(value, bool) else str(value)
+
+
+def memory_lines(memory: dict) -> str:
+    """The remembered facts as short readable lines (“月收入 20000 元（用户原话：月均到手 2 万元）”).
+
+    The raw memory JSON stores 20000.0 and buries the label in nested keys, so a number search on
+    it misses and the judge cannot tell that the income was remembered.
+    """
+    lines: list[str] = []
+    view = memory.get("view") if isinstance(memory.get("view"), dict) else memory
+    for key, fact in (view.get("facts") or {}).items():
+        if isinstance(fact, dict) and fact.get("value") is not None:
+            quote = f"（用户原话：{fact['quote']}）" if fact.get("quote") else ""
+            lines.append(f"{fact.get('key') or key} {_amount(fact['value'])}{fact.get('unit') or ''}{quote}")
+        elif isinstance(fact, int | float | str) and not isinstance(fact, bool):
+            lines.append(f"{key} {_amount(fact)}")
+    for item in memory.get("used") or []:
+        if isinstance(item, dict) and item.get("value") is not None:
+            lines.append(f"{item.get('label') or item.get('key')} {_amount(item['value'])}{item.get('unit') or ''}")
+    for event in view.get("events") or []:
+        if isinstance(event, dict) and event.get("text"):
+            lines.append(str(event["text"]))
+    return "\n".join(dict.fromkeys(lines)) or json.dumps(memory, ensure_ascii=False)
+
+
 def number_sources(outcome: dict, turns: list[dict]) -> list[dict]:
     """Where each number in the reply comes from, so the judge can check derived values.
 
@@ -96,7 +123,9 @@ def number_sources(outcome: dict, turns: list[dict]) -> list[dict]:
     was computed from; without the domain sentence that spells out the arithmetic the judge reads
     them as contradicting each other. For every number in the reply this gives the first material
     that contains it — a domain result, the user's own words or the memory — and the sentence it
-    sits in. ``source`` is None when nothing in the material has the number.
+    sits in, plus ``also_in``: the other materials that hold the same number, so an input the
+    domain result restates is still traced back to the user's words or the memory. ``source`` is
+    None when nothing in the material has the number.
     """
     materials: list[tuple[str, str]] = []
     # A console turn carries the sections in its call chain; a testbench replay only in ``data``.
@@ -110,8 +139,8 @@ def number_sources(outcome: dict, turns: list[dict]) -> list[dict]:
         if isinstance(turn, dict) and turn.get("role") == "user" and turn.get("text"):
             materials.append(("用户原话", str(turn["text"])))
     memory = outcome.get("memory") or ((outcome.get("state") or {}).get("after") or {}).get("memory")
-    if memory:
-        materials.append(("记忆", json.dumps(memory, ensure_ascii=False)))
+    if isinstance(memory, dict) and memory:
+        materials.append(("记忆", memory_lines(memory)))
     reply = str(outcome.get("reply") or "")
     found: list[dict] = []
     seen: set[str] = set()
@@ -120,13 +149,20 @@ def number_sources(outcome: dict, turns: list[dict]) -> list[dict]:
         if value in seen or ("." not in value and len(value) == 1):
             continue  # list markers and single digits carry no claim worth tracing
         seen.add(value)
-        pattern = re.compile(rf"(?<![\d.]){re.escape(value)}(?![\d.])")
+        # 20000 in the reply is the same number as 20000.0 in stored data.
+        tail = r"(?:\.0+)?" if "." not in value else ""
+        pattern = re.compile(rf"(?<![\d.]){re.escape(value)}{tail}(?![\d.])")
         entry: dict = {"value": value, "source": None}
         for label, text in materials:
             hit = pattern.search(text)
-            if hit:
+            if not hit:
+                continue
+            if entry["source"] is None:
                 entry = {"value": value, "source": label, "context": _sentence(text, hit.start(), hit.end())}
-                break
+            elif label != entry["source"]:
+                also = entry.setdefault("also_in", [])
+                if not any(a["source"] == label for a in also):
+                    also.append({"source": label, "context": _sentence(text, hit.start(), hit.end())})
         found.append(entry)
         if len(found) >= MAX_NUMBERS:
             break
