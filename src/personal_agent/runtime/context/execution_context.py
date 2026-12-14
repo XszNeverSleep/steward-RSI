@@ -23,6 +23,9 @@ class ExecutionContext:
     media: MediaStore
     profiles: UserProfileStore
     policy: Policy
+    # Optional sink for the user-facing answer as it is written, so a UI can show it streaming.
+    # None everywhere else (CLI, tests, sub-agents): callers must not assume text arrives in pieces.
+    stream: Any = None
 
     def child(self, request: AgentRequest, **overrides: Any) -> "ExecutionContext":
         """Context for a delegated sub-task: new request, carved budget, scoped tools/media.

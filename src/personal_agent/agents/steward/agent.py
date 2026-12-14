@@ -506,6 +506,7 @@ class StewardAgent:
         session.pending = []
         sections = [self._section(o) for o in outcomes if o.text]
         coordination, coord_usage = (None, Usage())
+        answer = ""
         async with ctx.tracer.span("steward.synthesize", agent_id=self.agent_id, stage="steward.synthesize"):
             if len(sections) > 1:
                 coordination, coord_usage = await self._coordinate(ctx, sections)
@@ -519,6 +520,12 @@ class StewardAgent:
         body = review.compose(sections, coordination)
         if not body:
             body = OUT_OF_SCOPE_TEXT
+        elif len(sections) > 1:
+            # Several domains reported: what the user gets is one reply, not two reports.
+            answer, answer_usage = await self._answer(ctx, sections, coordination)
+            if answer:
+                body = answer
+                coord_usage = _merge_usage(coord_usage, answer_usage)
         status = "success" if any(o.result.status == AgentStatus.SUCCESS for o in outcomes) else "fail"
         failed = next((o for o in outcomes if o.result.status != AgentStatus.SUCCESS), None)
         session.last_failed = (
@@ -548,6 +555,8 @@ class StewardAgent:
             safety_level=_max_safety([o.safety_level for o in outcomes]),
             sub_function="+".join(o.step.domain for o in outcomes) or "none",
             explanation=body,
+            # The reply the user reads; the sections below stay as the process it was built from.
+            answer=answer,
             sections=sections,
             # Cross-domain note on its own, so a UI can lay the sections out side by side.
             note=(coordination or "").strip() if len(sections) > 1 else "",
@@ -1135,6 +1144,31 @@ class StewardAgent:
         text = str(parsed.get("note") or "").strip() if isinstance(parsed, dict) else ""
         if not text or _invented_numbers(text, listing):
             return None, response.usage
+        return text, response.usage
+
+    async def _answer(
+        self, ctx: ExecutionContext, sections: list[dict[str, Any]], coordination: str | None,
+    ) -> tuple[str, Usage]:
+        """One reply to the user, fusing the domain reports; streamed when the caller wants it."""
+        listing = "\n\n".join(f"[{s['domain']}]\n{s['text']}" for s in sections)
+        if coordination:
+            listing = f"{listing}\n\n[跨领域关系]\n{coordination}"
+        prompt = _render("answer.md", sections=listing, goal=_goal_text(ctx.request))
+        sink = getattr(ctx, "stream", None)
+        response = await ctx.models.complete(
+            ModelRequest(
+                role="steward",
+                messages=[Message(role="system", content=prompt)],
+                params=dict(NO_REASONING),
+                on_delta=sink,
+            )
+        )
+        text = (response.content or "").strip()
+        # A fused answer that invents numbers is worse than the reports it would replace.
+        if not text or _invented_numbers(text, listing):
+            if sink is not None:
+                sink("")  # tell the UI to drop what it streamed
+            return "", response.usage
         return text, response.usage
 
     def _section(self, outcome: StepOutcome) -> dict[str, Any]:

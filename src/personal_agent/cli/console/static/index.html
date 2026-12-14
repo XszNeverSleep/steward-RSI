@@ -297,26 +297,47 @@
   .case .what { color: var(--faint); font-size: 12px; display: block; margin-top: 2px; }
 
   .visuals { display: flex; flex-direction: column; gap: 12px; margin-top: 12px; }
-  /* One column per domain: health and finance answers read side by side, not stacked. */
-  .msg .bubble.wide { max-width: none; }
-  .msg .bubble { max-width: 100%; }
-  /* The bubble becomes a bare container: each domain is its own card, equal height. */
-  .msg .bubble.wide { background: transparent; border: 0; box-shadow: none; padding: 0; }
-  .domains { display: grid; grid-template-columns: repeat(var(--cols, 2), minmax(0, 1fr)); gap: 12px;
-    align-items: stretch; }
-  .domains.single { grid-template-columns: minmax(0, 1fr); }
-  .domains .col { min-width: 0; display: flex; flex-direction: column; border: 1px solid var(--line);
-    border-radius: 10px; padding: 12px 14px; background: var(--panel-2); }
-  .domains .col.head-fin { border-top: 3px solid var(--fin); }
-  .domains .col.head-hea { border-top: 3px solid var(--hea); }
-  .domains .col-title { font-size: 13px; font-weight: 700; color: var(--text); margin-bottom: 8px;
+  /* ---- process: what the sub-agents said, folded above the reply ---- */
+  /* Muted on purpose: this is how the answer was reached, not the answer. */
+  .process { margin-bottom: 10px; }
+  .process > summary { display: inline-flex; align-items: center; gap: 7px; cursor: pointer;
+    font-size: 12px; color: var(--faint); padding: 3px 2px; list-style: none; user-select: none; }
+  .process > summary::-webkit-details-marker { display: none; }
+  .process > summary::before { content: "▸"; font-size: 10px; color: var(--faint); transition: transform .15s; }
+  .process[open] > summary::before { transform: rotate(90deg); }
+  .process > summary:hover { color: var(--dim); }
+  .process .dots { display: inline-flex; gap: 3px; }
+  .process .dots i { width: 6px; height: 6px; border-radius: 50%; display: inline-block; opacity: .75; }
+  .process .dots i.fin { background: var(--fin); }
+  .process .dots i.hea { background: var(--hea); }
+  .process .dots i.sum { background: var(--faint); }
+  .proc-cards { display: grid; grid-template-columns: repeat(var(--cols, 2), minmax(0, 1fr)); gap: 10px;
+    margin-top: 8px; }
+  .proc-cards .card { min-width: 0; border: 1px dashed var(--line); border-left: 3px solid var(--line);
+    border-radius: 9px; padding: 10px 12px; background: var(--panel-2); }
+  .proc-cards .card.head-fin { border-left-color: var(--fin); }
+  .proc-cards .card.head-hea { border-left-color: var(--hea); }
+  .proc-cards .card .ct { font-size: 12px; font-weight: 700; color: var(--dim); margin-bottom: 6px;
     display: flex; align-items: center; gap: 6px; }
-  .domains .col .md-p:last-child, .domains .col .md-li:last-child, .domains .col .md-title:last-child { margin-bottom: 0; }
-  .domain-note { margin-top: 12px; padding: 10px 14px; border: 1px dashed var(--line); border-radius: 10px;
-    background: var(--panel); font-size: 13px; color: var(--dim); }
-  .domain-note .note-title { display: inline-block; margin-right: 8px; padding: 0 7px; border-radius: 999px;
-    background: var(--panel-2); border: 1px solid var(--line); font-size: 11px; font-weight: 700; color: var(--text); }
-  @media (max-width: 760px) { .domains { grid-template-columns: minmax(0, 1fr); } }
+  .proc-cards .card .ct .pill { font-size: 10.5px; font-weight: 700; padding: 1px 8px; border-radius: 999px; }
+  .proc-cards .card.head-fin .ct .pill { color: var(--fin); background: color-mix(in srgb, var(--fin) 10%, transparent); }
+  .proc-cards .card.head-hea .ct .pill { color: var(--hea); background: color-mix(in srgb, var(--hea) 10%, transparent); }
+  .proc-cards .card .body { font-size: 12.5px; color: var(--dim); }
+  .proc-cards .card .body .md-p { margin: 0 0 6px; }
+  .proc-cards .card .body .md-li { margin: 2px 0; }
+  .proc-cards .card .body .md-title { font-size: 12px; margin: 8px 0 3px; color: var(--dim); }
+  .proc-cards .card .body > :last-child { margin-bottom: 0; }
+  .proc-cards .card.summary { grid-column: 1 / -1; border-left-color: var(--line); }
+  .proc-cards .card.summary .ct .pill { color: var(--faint); background: var(--panel); }
+  /* One domain answered: the reply carries its colour, no process block at all. */
+  .msg.steward.from-fin .bubble { border-left: 3px solid var(--fin); }
+  .msg.steward.from-hea .bubble { border-left: 3px solid var(--hea); }
+  .answer .md-p:first-child { margin-top: 0; }
+  .answer.streaming::after { content: "▍"; color: var(--faint); animation: caret 1s steps(1) infinite; }
+  @keyframes caret { 50% { opacity: 0; } }
+  /* The bubble is pre-wrap for chat text; here the markup's own newlines must stay invisible. */
+  .process, .proc-cards { white-space: normal; }
+  @media (max-width: 760px) { .proc-cards { grid-template-columns: minmax(0, 1fr); } }
   .table-wrap { max-height: 280px; overflow: auto; border: 1px solid var(--line); border-radius: 10px; }
   .table-title, .chart-title { font-size: 12px; color: var(--dim); margin-bottom: 6px; }
   table.data { width: 100%; border-collapse: collapse; font-size: 12.5px; }
@@ -559,6 +580,7 @@ function addMessage(role, text, opts = {}) {
     bubble.appendChild(meta);
   }
   const body = document.createElement("div");
+  body.className = "answer";
   // A turn can be a picture alone; then there is no text to show.
   if (text) body.innerHTML = formatText(text);
   bubble.appendChild(body);
@@ -575,11 +597,14 @@ function addMessage(role, text, opts = {}) {
   }
   if (opts.extra) bubble.appendChild(opts.extra);
   wrap.append(avatar, bubble);
-  if (opts.sections?.length > 1) {
-    // Columns are an enhancement: if drawing them fails, the stacked text is still shown.
-    try { renderDomains(wrap, bubble, body, opts.sections, opts.note); }
-    catch (err) { body.hidden = false; console.error(err); }
+  // Only several domains leave a trace worth showing; one domain is simply an answer.
+  if ((opts.sections || []).length > 1) {
+    try { renderProcess(bubble, opts.sections, opts.note); }
+    catch (err) { console.error(err); }
   }
+  // The reply carries the colour of the single domain that produced it.
+  const domains = new Set((opts.sections || []).map((s) => s.domain));
+  if (domains.size === 1) wrap.classList.add(...[...domains].map((d) => "from-" + (d === "financial" ? "fin" : "hea")));
   $("messages").appendChild(wrap);
   $("messages").scrollTop = $("messages").scrollHeight;
   return bubble;
@@ -651,9 +676,28 @@ function renderResult(payload) {
   if (domain) metaParts.push(domain);
 
   const mem = payload.memory || {};
-  const bubble = addMessage("steward", payload.text || "（没有返回内容）", {
-    meta: metaParts.join(""), sections: payload.sections, note: payload.note,
-  });
+  const text = payload.text || "（没有返回内容）";
+  // The answer may already be on screen from streaming: reuse that bubble, do not draw it twice.
+  const streamed = liveAnswer && liveAnswer.text.trim() === text.trim() ? liveAnswer : null;
+  liveAnswer = null;
+  let bubble;
+  if (streamed) {
+    bubble = streamed.bubble;
+    streamed.body.classList.remove("streaming");
+    if (metaParts.length) {
+      const meta = document.createElement("div");
+      meta.className = "meta";
+      meta.innerHTML = metaParts.join("");
+      bubble.insertBefore(meta, bubble.firstChild);
+    }
+    if ((payload.sections || []).length > 1) {
+      try { renderProcess(bubble, payload.sections, payload.note); } catch (err) { console.error(err); }
+    }
+  } else {
+    bubble = addMessage("steward", text, {
+      meta: metaParts.join(""), sections: payload.sections, note: payload.note,
+    });
+  }
   const visuals = renderVisuals(payload);
   if (visuals.childElementCount) bubble.appendChild(visuals);
   renderReceipt(payload);
@@ -920,6 +964,7 @@ function stream(requestId) {
       if (item.type === "done") { es.close(); pendingRequest = null; setBusy(false); resolve(); return; }
       if (item.type === "span") traceSpan(item);
       else if (item.type === "event") traceEvent(item);
+      else if (item.type === "answer_delta") streamAnswer(item);
       else if (item.type === "error") addMeta(item.message);
       else if (item.type === "result") renderResult(item.payload);
     };
@@ -930,6 +975,26 @@ function stream(requestId) {
 function clearTrace() {
   spanRows.clear();
   $("trace").innerHTML = "";
+  liveAnswer = null;
+}
+
+/* The fused answer arrives word by word: the bubble is created on the first delta (process cards
+   appear with the result event) and the whole text is kept to compare with the final payload. */
+let liveAnswer = null;
+
+function streamAnswer(item) {
+  if (item.reset) {  // the model wrote something we will not show (invented numbers)
+    if (liveAnswer) { liveAnswer.bubble.parentElement?.remove(); liveAnswer = null; }
+    return;
+  }
+  if (!liveAnswer) {
+    liveAnswer = { text: "", bubble: addMessage("steward", "") };
+    liveAnswer.body = liveAnswer.bubble.querySelector(".answer");
+    liveAnswer.body.classList.add("streaming");
+  }
+  liveAnswer.text += item.text || "";
+  liveAnswer.body.innerHTML = formatText(liveAnswer.text);
+  $("messages").scrollTop = $("messages").scrollHeight;
 }
 
 function traceSpan(item) {
@@ -982,40 +1047,39 @@ const SERIES_COLORS = ["var(--chart-1)", "var(--chart-2)", "var(--chart-3)", "va
 
 const DOMAIN_NAMES = { financial: "金融", health: "健康" };
 
-/* Several domains answered this turn: one column each, the note under them. */
-function renderDomains(wrap, bubble, body, sections, note) {
+/* Several domains answered this turn: one muted card each, the fused reply below them.
+   Folded by default — this is the process, not the answer. */
+function renderProcess(bubble, sections, note) {
   const cols = sections.filter((s) => (s.text || "").trim());
-  if (cols.length < 2) return;
-  wrap.classList.add("wide");
-  bubble.classList.add("wide");
+  if (!cols.length) return;
+  const multi = cols.length > 1;
+  const wrap = document.createElement("details");
+  wrap.className = "process";
+  const names = cols.map((s) => DOMAIN_NAMES[s.domain] || s.domain).join(" + ");
+  const dots = cols.map((s) => `<i class="${s.domain === "financial" ? "fin" : "hea"}"></i>`).join("");
+  const sumDot = multi && note ? `<i class="sum"></i>` : "";
+  wrap.innerHTML = `<summary>${multi ? "整合过程" : "处理过程"} · ${esc(names)}
+    <span class="dots">${dots}${sumDot}</span></summary>`;
   const grid = document.createElement("div");
-  grid.className = "domains";
+  grid.className = "proc-cards";
   grid.style.setProperty("--cols", String(cols.length));
   for (const section of cols) {
-    const col = document.createElement("div");
-    col.className = "col head-" + (section.domain === "financial" ? "fin" : "hea");
-    const title = document.createElement("div");
-    title.className = "col-title";
     const fin = section.domain === "financial";
-    title.innerHTML = tag(fin ? "fin" : "hea", section.title || DOMAIN_NAMES[section.domain] || section.domain);
-    const content = document.createElement("div");
-    content.innerHTML = formatText(section.text);
-    col.append(title, content);
-    grid.appendChild(col);
+    const card = document.createElement("div");
+    card.className = "card head-" + (fin ? "fin" : "hea");
+    card.innerHTML = `<div class="ct"><span class="pill">${esc(section.title || DOMAIN_NAMES[section.domain] || section.domain)}</span></div>
+      <div class="body">${formatText(section.text)}</div>`;
+    grid.appendChild(card);
   }
-  bubble.insertBefore(grid, body);
-  body.hidden = true;  // the stacked text stays as the fallback; columns replace it on screen
-  if (note) {
-    const foot = document.createElement("div");
-    foot.className = "domain-note";
-    const title = document.createElement("span");
-    title.className = "note-title";
-    title.textContent = "综合";
-    const text = document.createElement("span");
-    text.innerHTML = formatText(note);
-    foot.append(title, text);
-    bubble.appendChild(foot);
+  if (multi && (note || "").trim()) {
+    const card = document.createElement("div");
+    card.className = "card summary";
+    card.innerHTML = `<div class="ct"><span class="pill">综合</span></div>
+      <div class="body">${formatText(note)}</div>`;
+    grid.appendChild(card);
   }
+  wrap.appendChild(grid);
+  bubble.insertBefore(wrap, bubble.firstChild);
 }
 
 function renderVisuals(payload) {

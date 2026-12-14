@@ -19,6 +19,9 @@ class ModelRequest(BaseModel):
     tools: list[dict[str, Any]] | None = None
     response_format: dict[str, Any] | None = None
     params: dict[str, Any] = Field(default_factory=dict)
+    # Synchronous sink for text deltas. Only the final user-facing answer streams, so this stays
+    # empty for every other call and a client that cannot stream simply ignores it.
+    on_delta: Any = Field(default=None, exclude=True)
 
 
 class ModelResponse(BaseModel):

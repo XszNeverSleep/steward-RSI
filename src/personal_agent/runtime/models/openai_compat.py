@@ -1,6 +1,7 @@
 """OpenAI-compatible chat completions adapter (tokenlink / hy4 / hy4-flash)."""
 
 import asyncio
+import json
 import os
 import time
 
@@ -61,6 +62,7 @@ class OpenAICompatClient(ModelClient):
 
     async def complete(self, request: ModelRequest) -> ModelResponse:
         role = self.roles[request.role]
+        streaming = request.on_delta is not None and not request.tools
         payload: dict = {
             "model": role.model,
             "messages": [
@@ -76,6 +78,10 @@ class OpenAICompatClient(ModelClient):
             payload["tools"] = request.tools
         if request.response_format is not None:
             payload["response_format"] = request.response_format
+        if streaming:
+            payload["stream"] = True
+            payload.pop("response_format", None)  # a streamed answer is plain text, not JSON
+            payload["stream_options"] = {"include_usage": True}
         headers = {"Authorization": f"Bearer {self._api_key()}"}
 
         started = time.monotonic()
@@ -83,6 +89,12 @@ class OpenAICompatClient(ModelClient):
         async with httpx.AsyncClient(timeout=self.provider.timeout_s, transport=self._transport) as client:
             for attempt in range(self.provider.max_retries + 1):
                 try:
+                    if streaming:
+                        response = await self._stream(
+                            client, f"{self.provider.base_url.rstrip('/')}/chat/completions",
+                            headers, payload, request.on_delta,
+                        )
+                        break
                     response = await client.post(
                         f"{self.provider.base_url.rstrip('/')}/chat/completions",
                         headers=headers,
@@ -117,3 +129,43 @@ class OpenAICompatClient(ModelClient):
             ),
             model=data.get("model", role.model),
         )
+
+    async def _stream(
+        self, client: httpx.AsyncClient, url: str, headers: dict, payload: dict, on_delta,
+    ) -> httpx.Response:
+        """Consume an SSE chat stream, handing text deltas to `on_delta`, and rebuild the response.
+
+        The caller keeps one code path afterwards: what is returned behaves like the non-streamed
+        HTTP response (status, json() with assembled content and usage).
+        """
+        text: list[str] = []
+        usage: dict = {}
+        finish: str | None = None
+        model = payload.get("model", "")
+        async with client.stream("POST", url, headers=headers, json=payload) as response:
+            if response.status_code >= 400:
+                await response.aread()
+                return response
+            async for line in response.aiter_lines():
+                if not line.startswith("data:"):
+                    continue
+                chunk = line[5:].strip()
+                if not chunk or chunk == "[DONE]":
+                    continue
+                try:
+                    event = json.loads(chunk)
+                except ValueError:
+                    continue
+                usage = event.get("usage") or usage
+                for choice in event.get("choices") or []:
+                    finish = choice.get("finish_reason") or finish
+                    delta = (choice.get("delta") or {}).get("content")
+                    if delta:
+                        text.append(delta)
+                        on_delta(delta)
+        body = {
+            "choices": [{"message": {"content": "".join(text)}, "finish_reason": finish or "stop"}],
+            "usage": usage,
+            "model": model,
+        }
+        return httpx.Response(200, json=body, request=httpx.Request("POST", url))

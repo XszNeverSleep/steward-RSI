@@ -27,9 +27,23 @@ from personal_agent.runtime.tracing.tracer import EventTracer
 
 ROUTE_MARK = "路由器"
 COORD_MARK = "跨领域的关系"
+ANSWER_MARK = "像一个了解他情况的助理在说话"  # prompts/answer.md: the fused reply
 CHAT_MARK = "日常闲聊"
 SUMMARY_MARK = "对话摘要器"
 MEMORY_SUMMARY_MARK = "长期记忆用简体中文总结"
+
+
+def _echo_sections(prompt: str) -> str:
+    """Default fused answer: the section texts as they came in, so a test can still find them."""
+    titles = {"financial": "【金融】", "health": "【健康】"}
+    blocks, current = [], None
+    for line in prompt.split("\n"):
+        if line.startswith("[") and line.endswith("]"):
+            current = titles.get(line[1:-1], "")
+            blocks.append(current)
+        elif current is not None:
+            blocks[-1] = blocks[-1] + line.strip()
+    return "\n\n".join(b for b in blocks if b)
 
 
 # -- fakes ---------------------------------------------------------------
@@ -41,12 +55,14 @@ class FakeModel:
         routes: list[dict] | None = None,
         coordinations: list[str] | None = None,
         chats: list[str] | None = None,
+        answers: list[str] | None = None,
         summaries: list[str] | None = None,
         memory_summaries: list[str] | None = None,
     ) -> None:
         self.routes = list(routes or [])
         self.coordinations = list(coordinations or [])
         self.chats = list(chats or [])
+        self.answers = list(answers or [])
         self.summaries = list(summaries or [])
         self.memory_summaries = list(memory_summaries or [])
         self.requests: list[Any] = []
@@ -58,6 +74,10 @@ class FakeModel:
             content = json.dumps(self.routes.pop(0), ensure_ascii=False)
         elif MEMORY_SUMMARY_MARK in text:
             content = self.memory_summaries.pop(0) if self.memory_summaries else "记忆总结。"
+        elif ANSWER_MARK in text:  # the fused reply: one answer, streamed in prod
+            content = self.answers.pop(0) if self.answers else _echo_sections(text)
+            if request.on_delta is not None:
+                request.on_delta(content)
         elif COORD_MARK in text:
             note = self.coordinations.pop(0) if self.coordinations else ""
             content = json.dumps({"note": note}, ensure_ascii=False)
@@ -1759,3 +1779,50 @@ async def test_approximate_number_is_remembered_with_the_stated_value(tmp_path):
     assert doc.facts["monthly_income"].approx is False
     cards = {c["key"]: c for c in result.structured_output["memory"]["saved"]}
     assert cards["monthly_surplus"]["approx"] is True
+
+
+async def test_multi_domain_reply_is_one_answer_and_the_reports_stay_as_process(tmp_path):
+    """The user gets a reply, not two reports: sections/note stay for the process view."""
+    reply = "建议先买一个月试课：BMI 21.3 属于正常，每月结余 7400 元也没超出储蓄目标。先测血压，避开 BODYCOMBAT。"
+    model = FakeModel(
+        routes=[plan(step("s1", "financial", "算预算"), step("s2", "health", "给建议"))],
+        coordinations=["两边都指向先试一个月。"], answers=[reply],
+    )
+    _, steward = build(tmp_path, model,
+                       FakeAgent("financial", [product(explanation="每月结余 7400 元。")]),
+                       FakeAgent("health", [product(explanation="BMI 21.3，正常。")]))
+    out = (await turn(steward, make_ctx("适不适合先买一个月", model))).structured_output
+
+    assert out["explanation"] == reply and out["answer"] == reply
+    assert "【金融】" not in out["explanation"] and "健康侧" not in out["answer"]
+    # the material the answer was built from is still there for the folded process view
+    assert [s["title"] for s in out["sections"]] == ["金融", "健康"]
+    assert out["note"] == "两边都指向先试一个月。"
+
+
+async def test_single_domain_keeps_its_own_text_and_needs_no_fusion_call(tmp_path):
+    model = FakeModel(routes=[plan(step("s1", "health", "算 BMI"))])
+    _, steward = build(tmp_path, model, FakeAgent("health", [product(explanation="BMI 21.3，正常。")]))
+    out = (await turn(steward, make_ctx("我 BMI 多少", model))).structured_output
+
+    assert out["answer"] == "" and out["explanation"] == "BMI 21.3，正常。"
+    assert not any(ANSWER_MARK in r.messages[0].content for r in model.requests)
+
+
+async def test_the_answer_streams_and_an_invented_number_retracts_it(tmp_path):
+    deltas: list[str] = []
+    model = FakeModel(
+        routes=[plan(step("s1", "financial", "算预算"), step("s2", "health", "给建议"))],
+        answers=["每月能省 99999 元，建议先买。"],
+    )
+    _, steward = build(tmp_path, model,
+                       FakeAgent("financial", [product(explanation="每月结余 7400 元。")]),
+                       FakeAgent("health", [product(explanation="BMI 21.3。")]))
+    ctx = make_ctx("适不适合", model)
+    ctx.stream = deltas.append
+    out = (await turn(steward, ctx)).structured_output
+
+    assert deltas and "99999" in "".join(deltas)  # streamed as written
+    assert deltas[-1] == ""  # ...then retracted: the UI drops what it showed
+    assert "99999" not in out["explanation"] and out["answer"] == ""
+    assert "【金融】" in out["explanation"]  # falls back to the reports

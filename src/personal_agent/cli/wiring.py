@@ -216,6 +216,7 @@ def build_context(
     tracer: Tracer | None = None,
     media: InMemoryMediaStore | None = None,
     tools: ToolExecutor | None = None,
+    stream=None,
 ) -> ExecutionContext:
     return ExecutionContext(
         request=request,
@@ -227,4 +228,5 @@ def build_context(
         media=media if media is not None else InMemoryMediaStore(),
         profiles=None,
         policy=None,
+        stream=stream,
     )

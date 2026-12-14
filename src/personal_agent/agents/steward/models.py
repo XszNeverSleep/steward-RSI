@@ -224,6 +224,9 @@ class StewardOutput(BaseModel):
     safety_level: str = "L0"
     sub_function: str = "none"
     explanation: str = ""
+    # The user-facing answer. Several domains answering at once used to leave the two reports side
+    # by side; now the Steward writes one reply to the user and keeps the reports as the process.
+    answer: str = ""
     sections: list[dict[str, Any]] = Field(default_factory=list)
     note: str = ""  # cross-domain conclusion when several sections answered
     charts: list[dict[str, Any]] = Field(default_factory=list)

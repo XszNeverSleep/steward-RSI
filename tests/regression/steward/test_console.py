@@ -503,3 +503,80 @@ def test_console_restart_requires_same_origin_and_refuses_a_busy_turn(tmp_path, 
     finally:
         server.shutdown()
         server.server_close()
+
+
+class _DualAgent:
+    """Health + finance both answerable, so the Steward has to fuse their reports."""
+
+    package_dir = Path(".")
+
+    def __init__(self, agent_id: str, text: str) -> None:
+        self.agent_id = agent_id
+        self.text = text
+
+    def capabilities(self) -> list[CapabilitySpec]:
+        return [CapabilitySpec(capability_id=f"{self.agent_id}.x", owner_agent=self.agent_id,
+                               owner="t", description="d")]
+
+    def stages(self) -> list:
+        return []
+
+    async def run(self, ctx):
+        return AgentResult(status=AgentStatus.SUCCESS,
+                           structured_output={"status": "success", "safety_level": "L0", "explanation": self.text},
+                           summary=self.text, trace_id=ctx.request.trace_id)
+
+
+class _FusingModel:
+    """Streams the fused answer the way the real client does: through request.on_delta."""
+
+    ANSWER = "建议先买一个月：BMI 21.3 正常，每月结余 7400 元也在储蓄目标内。先测血压再开课。"
+
+    def __init__(self) -> None:
+        self.routes = [{"intent": "task", "steps": [
+            {"id": "s1", "domain": "financial", "goal": "算预算"},
+            {"id": "s2", "domain": "health", "goal": "给建议"},
+        ]}]
+
+    async def complete(self, request):
+        system = request.messages[0].content
+        if "路由器" in system:
+            return ModelResponse(content=json.dumps(self.routes.pop(0), ensure_ascii=False),
+                                 model="fake", usage=Usage(model_calls=1))
+        if "跨领域的关系" in system:
+            return ModelResponse(content=json.dumps({"note": "两边都指向先试一个月。"}, ensure_ascii=False),
+                                 model="fake", usage=Usage(model_calls=1))
+        assert "像一个了解他情况的助理在说话" in system
+        for piece in (self.ANSWER[:6], self.ANSWER[6:]):
+            request.on_delta(piece)
+        return ModelResponse(content=self.ANSWER, model="fake", usage=Usage(model_calls=1))
+
+
+def test_console_streams_the_fused_answer_and_keeps_reports_for_the_process_view(tmp_path):
+    registry = AgentRegistry()
+    registry.register(_DualAgent("financial", "每月结余 7400 元。"))
+    registry.register(_DualAgent("health", "BMI 21.3，正常。"))
+    registry.register(StewardAgent(registry, memory=JsonMemoryStore(tmp_path, owner="local")))
+    server = make_server("127.0.0.1", 0, ConsoleRuntime(models=_FusingModel(), registry=registry,
+                                                       record_models=False))
+    port = server.server_address[1]
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    try:
+        accepted = _post(port, "/api/chat", {"session_id": "s1", "text": "适不适合先买一个月"})
+        items = _stream(port, accepted["request_id"])
+
+        deltas = [i for i in items if i["type"] == "answer_delta"]
+        assert len(deltas) >= 2 and deltas[0]["text"][:2] == _FusingModel.ANSWER[:2]
+        payload = next(i for i in items if i["type"] == "result")["payload"]
+        assert payload["text"] == _FusingModel.ANSWER and payload["answer"] == _FusingModel.ANSWER
+        assert [s["domain"] for s in payload["sections"]] == ["financial", "health"]
+
+        # what a reload redraws: the reply plus the folded process, not the two reports as text
+        conn = HTTPConnection("127.0.0.1", port, timeout=10)
+        conn.request("GET", "/api/sessions/s1")
+        reply = json.loads(conn.getresponse().read())["messages"][-1]
+        assert reply["text"] == _FusingModel.ANSWER
+        assert [s["domain"] for s in reply["sections"]] == ["financial", "health"]
+    finally:
+        server.shutdown()
+        server.server_close()

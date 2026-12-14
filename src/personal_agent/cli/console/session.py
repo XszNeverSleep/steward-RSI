@@ -272,8 +272,18 @@ class ConsoleRuntime:
             models_by_role={name: role.model for name, role in roles.items()} if roles is not None else None,
         )
         token = activate(recorder)
+        sent = {"any": False}
+
+        def on_delta(chunk: str) -> None:
+            # A UI showing the answer as it is written: the process boxes appear first, then the
+            # reply streams underneath. The final "result" event still carries the whole text.
+            if chunk:
+                sent["any"] = True
+            emit({"type": "answer_delta", "text": chunk, "reset": not chunk})
+
         try:
-            ctx = build_context(request, models=models, tracer=tracer, tools=tools, media=media)
+            ctx = build_context(request, models=models, tracer=tracer, tools=tools, media=media,
+                                stream=on_delta)
             try:
                 result = await self.registry.get("steward").run(ctx)
             except Exception as exc:
@@ -295,9 +305,11 @@ class ConsoleRuntime:
             session.state = output.get("session") or session.state
             session.messages.append({"role": "user", "text": turn.text or _answers_text(turn)})
             reply = {"role": "steward", "text": output.get("explanation") or result.summary}
-            # Several domains are drawn side by side; keep the columns so a reload redraws them.
-            if len(output.get("sections") or []) > 1:
-                reply["sections"] = output["sections"]
+            # Keep the process (one box per domain) so a reload redraws it; several domains also
+            # keep the cross-domain note.
+            sections = output.get("sections") or []
+            if sections:
+                reply["sections"] = sections
                 reply["note"] = output.get("note") or ""
             # Keep the visuals with the message so a reload can redraw them.
             visuals = {"charts": output.get("charts") or [], "tables": output.get("tables") or []}
@@ -313,6 +325,7 @@ class ConsoleRuntime:
             "memory": output.get("memory"),
             "sections": output.get("sections"),
             "note": output.get("note") or "",
+            "answer": output.get("answer") or "",
             "charts": output.get("charts"),
             "tables": output.get("tables"),
             "steps": output.get("steps"),
