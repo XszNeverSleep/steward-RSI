@@ -874,6 +874,69 @@ async def test_router_memories_become_chinese_events(tmp_path):
     assert "密码" not in json.dumps([event.model_dump() for event in doc.events], ensure_ascii=False)
 
 
+REMEMBER_THIS = "请你记住我的信息：月均到手收入 20000 元，每半月定投 1000 元到纳指"
+REMEMBERED = {
+    "mentioned_facts": [{"key": "monthly_income", "value": 20000, "quote": "月均到手收入 20000 元"}],
+    "memories": [{"domain": "financial", "kind": "commitment", "text": "用户每半月定投 1000 元到纳指",
+                  "fields": {"label": "纳指定投", "amount": 1000, "period": "half_month"},
+                  "quote": "每半月定投 1000 元到纳指", "confidence": 0.9}],
+}
+
+
+async def test_remember_this_read_as_a_memory_view_still_keeps_what_the_user_said(tmp_path):
+    """A "请你记住…" message misrouted to a memory view must not silently drop the content."""
+    model = FakeModel(
+        routes=[{"intent": "memory", "memory_op": "view", "memory_scope": "all", **REMEMBERED}],
+        memory_summaries=["已记住：月收入 20000 元、纳指定投。"],
+    )
+    _, steward = build(tmp_path, model)
+    await turn(steward, make_ctx(REMEMBER_THIS, model))
+
+    doc = JsonMemoryStore(tmp_path, owner="tester").load()
+    assert doc.facts["monthly_income"].value == 20000
+    assert [event.text for event in doc.events] == ["用户每半月定投 1000 元到纳指"]
+
+
+async def test_restated_commitment_replaces_the_old_event_instead_of_stacking(tmp_path):
+    """Two events for one 纳指定投 would be deducted twice; the router points at the old id."""
+    store = JsonMemoryStore(tmp_path, owner="tester")
+    old = store.remember_events([MemoryEvent(
+        domain="financial", kind="commitment", text="用户每半月定投 1000 元到纳指",
+        fields={"label": "纳指定投", "amount": 1000, "period": "half_month"}, quote="每半月定投 1000 元到纳指")])[0]
+    model = FakeModel(routes=[{"intent": "chitchat", "memories": [{
+        "domain": "financial", "kind": "commitment", "text": "用户每半月投资 1000 元至纳斯达克相关标的",
+        "fields": {"label": "纳斯达克定投", "amount": 1000, "period": "half_month"},
+        "quote": "每半月投资 1,000 元至纳斯达克相关投资标的", "confidence": 0.9, "replaces": old.id}]}],
+        chats=["记下了。"])
+    _, steward = build(tmp_path, model)
+    await turn(steward, make_ctx("投资计划：每半月投资 1,000 元至纳斯达克相关投资标的", model))
+
+    events = JsonMemoryStore(tmp_path, owner="tester").load().events
+    assert [e.fields["label"] for e in events if e.kind == "commitment"] == ["纳斯达克定投"]
+    assert "replaces" not in json.dumps([e.model_dump() for e in events], ensure_ascii=False)
+
+
+async def test_forget_turn_does_not_store_what_it_deletes(tmp_path):
+    model = FakeModel(routes=[
+        {"intent": "memory", "memory_op": "forget", "memory_key": "monthly_income", **REMEMBERED},
+    ])
+    _, steward = build(tmp_path, model)
+    await turn(steward, make_ctx(REMEMBER_THIS, model))
+
+    doc = JsonMemoryStore(tmp_path, owner="tester").load()
+    assert "monthly_income" not in doc.facts and not doc.events
+
+
+async def test_remember_reply_is_told_exactly_what_was_saved(tmp_path):
+    model = FakeModel(routes=[{"intent": "chitchat", **REMEMBERED}], chats=["好的，记下了。"])
+    _, steward = build(tmp_path, model)
+    await turn(steward, make_ctx(REMEMBER_THIS, model))
+
+    chat = next(r for r in model.requests if CHAT_MARK in r.messages[0].content)
+    saved = next(m.content for m in chat.messages if str(m.content).startswith("本轮已写入长期记忆"))
+    assert "月收入 20000元" in saved and "用户每半月定投 1000 元到纳指" in saved
+
+
 def test_memory_text_labels_events_in_chinese():
     from personal_agent.agents.steward.agent import _memory_text
 
@@ -1738,7 +1801,9 @@ def test_commitment_amount_is_monthized_in_code():
                        fields={"label": "重疾险", "amount": 12000, "period": "year"})
     month = MemoryEvent(domain="financial", kind="commitment", text="房租 3000",
                         fields={"label": "房租", "amount": 3000, "period": "month"})
-    items = {item["label"]: item["amount"] for item in _commitments([half, year, month])}
+    goal = MemoryEvent(domain="financial", kind="goal", text="每月存 8000 元",
+                       fields={"amount": 8000, "period": "month"})  # a goal is not money spent
+    items = {item["label"]: item["amount"] for item in _commitments([half, year, month, goal])}
     assert items == {"纳指定投": 2000.0, "重疾险": 1000.0, "房租": 3000.0}
 
 

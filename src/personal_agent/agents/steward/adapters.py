@@ -467,7 +467,7 @@ def memory_events(decision: RouteDecision, user_text: str) -> list[MemoryEvent]:
         accepted.append(
             MemoryEvent(
                 domain=item.domain, kind=item.kind, text=text[:300], fields=fields,
-                quote=quote[:300], confidence=item.confidence,
+                quote=quote[:300], confidence=item.confidence, replaces=item.replaces.strip(),
             )
         )
     return accepted

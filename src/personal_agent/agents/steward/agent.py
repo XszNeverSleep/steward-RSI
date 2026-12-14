@@ -180,7 +180,10 @@ class StewardAgent:
             {"intent": decision.intent, "steps": [s.domain for s in decision.steps]},
             agent_id=self.agent_id,
         )
-        if decision.intent not in {"memory", "cancel"}:
+        stored_events: list[MemoryEvent] = []
+        # A "remember this" message the router reads as a memory view must still keep what the
+        # user said; only cancel and forget turns write nothing.
+        if decision.intent != "cancel" and decision.memory_op != "forget":
             events = adapters.memory_events(decision, goal)
             stored_events = self._remember_events(ctx, store, events)
             if stored_events:
@@ -190,6 +193,10 @@ class StewardAgent:
                     agent_id=self.agent_id,
                 )
         if decision.intent == "memory":
+            if decision.memory_op != "forget":
+                facts, _ = adapters.mentioned_facts(decision, goal)
+                if self._remember(ctx, store, facts):
+                    doc = store.load()
             return await self._memory_turn(ctx, session, store, doc, decision)
         if decision.intent == "cancel":
             session.pending, session.pending_plan = [], None
@@ -213,7 +220,9 @@ class StewardAgent:
                 ctx.tracer.emit("memory_rejected", {"keys": [r.key for r in rejected]}, agent_id=self.agent_id)
             if stored:
                 doc = store.load()
-            text, chat_usage = await self._chat(ctx, message, session, doc=doc)
+            text, chat_usage = await self._chat(
+                ctx, message, session, doc=doc, saved=_saved_lines(stored, stored_events),
+            )
             return self._reply(
                 ctx, session, text, store, usage=_merge_usage(usage, chat_usage),
                 stored=stored, doc=doc,
@@ -1083,7 +1092,7 @@ class StewardAgent:
 
     async def _chat(
         self, ctx: ExecutionContext, message: Message, session: SessionState | None = None,
-        *, doc: MemoryDoc | None = None,
+        *, doc: MemoryDoc | None = None, saved: list[str] | None = None,
     ) -> tuple[str, Usage]:
         """Handle casual conversation and direct image questions without delegation."""
         prompt = _render("chat.md")
@@ -1093,6 +1102,12 @@ class StewardAgent:
                 role="system",
                 content="已记录的长期记忆（只能引用这里确实存在的记录；未列出的一律视为不知道）：\n"
                         + _memory_text(doc, include_insights=True),
+            ))
+        if saved:
+            messages.append(Message(
+                role="system",
+                content="本轮已写入长期记忆（系统已实际保存，可以如实告诉用户记下了这些）：\n"
+                        + "\n".join(f"- {line}" for line in saved),
             ))
         if session is not None:
             history = _history_text(session)
@@ -1235,6 +1250,8 @@ def _commitments(events: list[MemoryEvent]) -> list[dict[str, Any]]:
     """Recurring monthly commitments remembered as events with a structured amount."""
     items: list[dict[str, Any]] = []
     for event in events:
+        if event.kind != "commitment":
+            continue  # a savings goal may carry amount/period too, but it is not money spent
         fields = event.fields
         amount = fields.get("amount_monthly")
         if not isinstance(amount, int | float) or amount <= 0:
@@ -1857,6 +1874,15 @@ def _collect_visuals(outcomes: list[StepOutcome]) -> tuple[list[dict[str, Any]],
                 seen_tables.add(title)
                 tables.append(table)
     return charts, tables
+
+
+def _saved_lines(facts: list[MemoryFact], events: list[MemoryEvent]) -> list[str]:
+    """What this turn actually wrote, so the reply can confirm it without guessing."""
+    lines = [
+        f"{STORED_FIELDS[f.key][0]} {'约 ' if f.approx else ''}{f.value:g}{STORED_FIELDS[f.key][1] or ''}"
+        for f in facts if f.key in STORED_FIELDS
+    ]
+    return lines + [event.text for event in events]
 
 
 def _domain_label(outcomes: list[StepOutcome]) -> str | None:
