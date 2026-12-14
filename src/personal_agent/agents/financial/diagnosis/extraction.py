@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import re
 from pathlib import Path
 from typing import Any
 
@@ -52,6 +53,37 @@ def parse_extraction(content: str | None) -> ExtractionResult:
     if isinstance(data, dict) and isinstance(data.get("extraction"), dict):
         data = data["extraction"]
     return ExtractionResult.model_validate(data)
+
+
+NUMBER = re.compile(r"(\d+(?:\.\d+)?)\s*(万|[wW]|千|[kK])?")
+MONTHLY_PRICE = re.compile(
+    r"(\d+(?:\.\d+)?)\s*元?\s*(?:/|每)\s*月|每月\s*(\d+(?:\.\d+)?)\s*元|月费\s*(\d+(?:\.\d+)?)"
+)
+SCALE = {"万": 10000, "w": 10000, "W": 10000, "千": 1000, "k": 1000, "K": 1000}
+
+
+def _stated_amounts(text: str) -> set[float]:
+    return {float(m.group(1)) * SCALE.get(m.group(2) or "", 1) for m in NUMBER.finditer(text)}
+
+
+def ground_added_expense(extraction: ExtractionResult, user_input: str) -> ExtractionResult:
+    """Undo a price the extractor multiplied by the sessions it includes.
+
+    "月课 600 元/月、每月 2 节" is already a monthly price, but the model sometimes adds 1200. The
+    extractor must not compute, so an added amount that appears nowhere in the text and is a whole
+    multiple of exactly one stated monthly price is taken back to that price.
+    """
+    added = extraction.add_values.get("monthly_expense")
+    if not added or added in _stated_amounts(user_input):
+        return extraction
+    prices = {float(next(g for g in m.groups() if g)) for m in MONTHLY_PRICE.finditer(user_input)}
+    multiples = [p for p in prices if p > 0 and added > p and (added / p).is_integer()]
+    if len(multiples) != 1:
+        return extraction
+    return extraction.model_copy(update={
+        "add_values": extraction.add_values | {"monthly_expense": multiples[0]},
+        "notes": [*extraction.notes, f"新增月支出按标价 {multiples[0]:g} 元/月计，不按节数相乘"],
+    })
 
 
 def _intent_from_any(value: Any) -> Intent:

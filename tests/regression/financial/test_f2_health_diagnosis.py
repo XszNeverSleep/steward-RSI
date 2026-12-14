@@ -1465,3 +1465,21 @@ async def test_new_expense_adds_on_top_of_the_derived_base(
     assert state["monthly_expense"] == 10600
     assert any("基础月支出 10000 元" in note and "新增支出 600 元" in note
                for note in result.structured_output["data"]["notes"])
+
+
+def test_monthly_price_is_not_multiplied_by_the_sessions_it_includes():
+    from personal_agent.agents.financial.diagnosis.extraction import ground_added_expense
+
+    goal = ("我月收入 20000 元，每月结余 10000 元；私教月课 600 元/月、每月 2 节、可单月购买，"
+            "储蓄目标为每月8000元，每半月投资1000元，判断是否适合先买一个月")
+    doubled = ExtractionResult(intent=Intent.DIAGNOSE, add_values={"monthly_expense": 1200})
+    fixed = ground_added_expense(doubled, goal)
+    assert fixed.add_values["monthly_expense"] == 600
+    assert any("600" in note for note in fixed.notes)
+
+    stated = ExtractionResult(intent=Intent.DIAGNOSE, add_values={"monthly_expense": 600})
+    assert ground_added_expense(stated, goal).add_values["monthly_expense"] == 600
+    # An amount the user actually wrote is kept, even if it is a multiple of a monthly price.
+    both = ExtractionResult(intent=Intent.DIAGNOSE, add_values={"monthly_expense": 1200})
+    assert ground_added_expense(both, "课程 600 元/月，两门一共 1200 元").add_values["monthly_expense"] == 1200
+    assert ground_added_expense(both, "房租涨了 1.2k").add_values["monthly_expense"] == 1200

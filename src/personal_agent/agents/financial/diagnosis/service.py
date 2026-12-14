@@ -25,6 +25,7 @@ from personal_agent.agents.financial.diagnosis.explain import (
 from personal_agent.agents.financial.diagnosis.extraction import (
     build_extraction_messages,
     extraction_from_structured_inputs,
+    ground_added_expense,
     parse_extraction,
 )
 from personal_agent.agents.financial.diagnosis.models import (
@@ -551,7 +552,7 @@ async def _run_f2(
             extraction = extraction_from_structured_inputs(structured)
             mode = "structured"
         else:
-            extraction = await _extract_with_retry(ctx, prior, goal, usages)
+            extraction = ground_added_expense(await _extract_with_retry(ctx, prior, goal, usages), goal)
             mode = "llm"
         ctx.tracer.emit(
             EventType.INTENT_PARSED,
