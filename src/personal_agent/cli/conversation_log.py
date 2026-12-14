@@ -109,12 +109,16 @@ class ConversationLog(EncryptedJsonStore):
 
     def delete_units(self, unit_ids: list[str]) -> int:
         """Permanently remove question units by id (any owner); returns how many rows went."""
-        if not unit_ids:
+        return self.delete_records(UNIT, unit_ids)
+
+    def delete_records(self, kind: str, record_ids: list[str]) -> int:
+        """Permanently remove records of one kind by id (any owner); returns how many rows went."""
+        if not record_ids:
             return 0
         with self._connection() as db:
             return sum(
-                db.execute("DELETE FROM records WHERE kind = ? AND id = ?", (UNIT, unit_id)).rowcount
-                for unit_id in unit_ids
+                db.execute("DELETE FROM records WHERE kind = ? AND id = ?", (kind, record_id)).rowcount
+                for record_id in record_ids
             )
 
     def memory_before(self, unit: dict) -> dict | None:

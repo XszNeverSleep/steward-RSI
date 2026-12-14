@@ -137,15 +137,28 @@ const ADMIN = (() => {
   async function deletePicked() {
     if (!st.picked.size) return toast("请先勾选要清空的问题", true);
     const n = st.picked.size;
-    if (!window.confirm(`永久删除勾选的 ${n} 个问题记录？删除后不可恢复。\n已被审定单引用的问题会保留，不会删除。`)) return;
+    if (!window.confirm(`永久删除勾选的 ${n} 个问题记录？删除后不可恢复。\n已被审定单引用的问题会保留，下一步可选择连同审定单一起删除。`)) return;
     try {
-      const d = await api("/api/admin/units/delete", { unit_ids: [...st.picked], confirm: true });
+      const ids = [...st.picked];
+      let d = await api("/api/admin/units/delete", { unit_ids: ids, confirm: true });
+      let deleted = d.deleted, deletedReviews = 0;
+      const refs = (d.reviews || []).length;
+      if ((d.kept || []).length && refs && window.confirm(
+        `还有 ${d.kept.length} 个问题被 ${refs} 个审定单引用。\n连同这些审定单（含人工结论与备注）一起永久删除？不可恢复。`)) {
+        d = await api("/api/admin/units/delete", { unit_ids: d.kept, confirm: true, with_reviews: true });
+        deleted += d.deleted;
+        deletedReviews = (d.deleted_reviews || []).length;
+      }
       st.picked.clear();
+      if (deletedReviews && (d.deleted_reviews || []).includes(st.review?.review_id)) closeReview();
       for (const id of d.kept || []) st.picked.add(id);
       st.sig = "";
       await load();
       const kept = (d.kept || []).length;
-      toast(kept ? `已删除 ${d.deleted} 个；${kept} 个被审定单引用，已保留（仍勾选）` : `已删除 ${d.deleted} 个问题`);
+      const reviewsNote = deletedReviews ? `，并删除 ${deletedReviews} 个审定单` : "";
+      const busy = (d.busy_reviews || []).length ? `（${d.busy_reviews.length} 个审定单正在判分/优化，暂不能删）` : "";
+      toast(kept ? `已删除 ${deleted} 个${reviewsNote}；${kept} 个仍被审定单引用，已保留${busy}`
+                 : `已删除 ${deleted} 个问题${reviewsNote}`);
     } catch (e) { toast(e.message, true); }
   }
 
@@ -173,20 +186,22 @@ const ADMIN = (() => {
     if (!window.confirm(`归档审定单 ${review.review_id}？仅从列表移除，全部判定、备注、目标和任务仍保留，可从审定历史恢复。`)) return;
     try {
       await api(`/api/admin/reviews/${review.review_id}/archive`, { confirm: true });
-      if (st.review?.review_id === review.review_id) {
-        st.review = null;
-        st.taskId = null;
-        st.picked.clear();
-        clearTimeout(st.judgePoll);
-        clearTimeout(st.poll);
-        clearTimeout(st.nextPoll);
-        history.replaceState(null, "", "#admin");
-        renderLeft();
-        renderWelcome();
-      }
+      if (st.review?.review_id === review.review_id) closeReview();
       await load();
       toast("已归档，已保存的审定数据未删除");
     } catch (e) { toast(e.message, true); }
+  }
+
+  function closeReview() {
+    st.review = null;
+    st.taskId = null;
+    st.picked.clear();
+    clearTimeout(st.judgePoll);
+    clearTimeout(st.poll);
+    clearTimeout(st.nextPoll);
+    history.replaceState(null, "", "#admin");
+    renderLeft();
+    renderWelcome();
   }
 
   async function reviewHistory() {

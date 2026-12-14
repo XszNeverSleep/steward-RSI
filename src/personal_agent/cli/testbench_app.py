@@ -77,6 +77,9 @@ class TestbenchExtension:
             review_loader=self.admin.summary_for if self.admin else None,
             review_replay=self.admin.replay if self.admin else None,
         )
+        if self.admin is not None:
+            # A review the Optimizer is working on must not be deleted under it.
+            self.admin.optimizer_running = lambda: self.optimizer.running
 
     # ------------------------------------------------------------------ adapters
     def _options(self, config: RunConfig) -> dict:
@@ -276,7 +279,8 @@ class TestbenchExtension:
         if route == "/api/admin/units/delete":
             if body.get("confirm") is not True:
                 raise ValueError("删除对话记录需要在弹窗中确认")
-            return self._admin().delete_units(body.get("unit_ids") or [])
+            return self._admin().delete_units(body.get("unit_ids") or [],
+                                              with_reviews=body.get("with_reviews") is True)
         if m := re.fullmatch(r"/api/admin/reviews/(r-[a-f0-9]+)/units/(q-[a-f0-9]+)", route):
             return self._admin().set_unit(m.group(1), m.group(2), body)
         if m := re.fullmatch(r"/api/admin/reviews/(r-[a-f0-9]+)/target", route):

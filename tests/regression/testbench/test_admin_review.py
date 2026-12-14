@@ -593,7 +593,8 @@ def test_delete_units_removes_picked_questions_but_keeps_reviewed_ones(tmp_path,
     admin.archive(review_id)  # an archived review still protects its questions
 
     result = admin.delete_units([ids[0], ids[1]])
-    assert result == {"deleted": 1, "kept": [ids[0]]}
+    assert result["deleted"] == 1 and result["kept"] == [ids[0]]
+    assert result["reviews"] == [review_id] and result["deleted_reviews"] == []
     remaining = {u["unit_id"] for u in log.units()}
     assert remaining == {ids[0], ids[2]}
     assert admin.readable(review_id)["units"]  # the review still reads its question back
@@ -603,11 +604,38 @@ def test_delete_units_removes_picked_questions_but_keeps_reviewed_ones(tmp_path,
         admin.delete_units(["../x"])
 
 
+def test_delete_units_with_reviews_also_removes_the_reviews_unless_busy(tmp_path, monkeypatch):
+    log = _log(tmp_path, monkeypatch)
+    admin = AdminReview(tmp_path, log, None, None)
+    monkeypatch.setattr(admin, "_start_judging", lambda _review_id: None)
+    ids = [log.record_turn(owner="u1", label="测试用户", source="console", session_id="s1",
+                           unit_id=None, user_text=f"问题 {i}", answers={}, outcome={"status": "success"})
+           for i in range(3)]
+    plain = admin.create([ids[0]])["review_id"]
+    optimizing = admin.create([ids[1]])["review_id"]
+    admin._update(optimizing, lambda r: r.update(state="optimizing"))
+    admin.optimizer_running = lambda: True
+
+    result = admin.delete_units([ids[0], ids[1]], with_reviews=True)
+    assert result["deleted"] == 1 and result["deleted_reviews"] == [plain]
+    assert result["kept"] == [ids[1]] and result["busy_reviews"] == [optimizing]
+    assert {u["unit_id"] for u in log.units()} == {ids[1], ids[2]}
+    assert [r["review_id"] for r in admin.list()] == [optimizing]
+
+    admin.optimizer_running = lambda: False  # the Optimizer finished: now it can go
+    result = admin.delete_units([ids[1]], with_reviews=True)
+    assert result["deleted"] == 1 and result["deleted_reviews"] == [optimizing]
+    assert {u["unit_id"] for u in log.units()} == {ids[2]} and admin.list() == []
+
+
 def test_delete_units_route_requires_confirmation(tmp_path, monkeypatch):
-    app = SimpleNamespace(admin=SimpleNamespace(delete_units=lambda ids: {"deleted": len(ids), "kept": []}))
+    app = SimpleNamespace(admin=SimpleNamespace(
+        delete_units=lambda ids, with_reviews=False: {"deleted": len(ids), "kept": [], "cascade": with_reviews}))
     app._admin = lambda: app.admin
     post = testbench_app.TestbenchExtension._post
     with pytest.raises(ValueError, match="确认"):
         post(app, "/api/admin/units/delete", {"unit_ids": ["q-000000000000"]})
     assert post(app, "/api/admin/units/delete", {"unit_ids": ["q-000000000000"], "confirm": True}) == {
-        "deleted": 1, "kept": []}
+        "deleted": 1, "kept": [], "cascade": False}
+    assert post(app, "/api/admin/units/delete",
+                {"unit_ids": ["q-000000000000"], "confirm": True, "with_reviews": True})["cascade"] is True
