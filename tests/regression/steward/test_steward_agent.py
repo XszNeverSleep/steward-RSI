@@ -37,10 +37,12 @@ def _echo_sections(prompt: str) -> str:
     """Default fused answer: the section texts as they came in, so a test can still find them."""
     titles = {"financial": "【金融】", "health": "【健康】"}
     blocks, current = [], None
-    for line in prompt.split("\n"):
+    body = prompt.split("各领域结果：", 1)[-1].split("\n\n用户这一轮的原话：", 1)[0]
+    for line in body.split("\n"):
         if line.startswith("[") and line.endswith("]"):
-            current = titles.get(line[1:-1], "")
-            blocks.append(current)
+            current = titles.get(line[1:-1])  # other blocks (e.g. the cross-domain note) are not the reply
+            if current is not None:
+                blocks.append(current)
         elif current is not None:
             blocks[-1] = blocks[-1] + line.strip()
     return "\n\n".join(b for b in blocks if b)
@@ -459,8 +461,10 @@ async def test_multi_domain_sections_and_coordination(tmp_path):
     )
     result = await turn(steward, make_ctx("预算 900，想减脂", model))
     explanation = result.structured_output["explanation"]
+    # The visible text is one thing only: without a fused reply it is the reports themselves.
     assert explanation.startswith("【金融】") and "【健康】" in explanation
-    assert "可以一起执行" in explanation
+    assert result.structured_output["answer"] == ""
+    assert "可以一起执行" in result.structured_output["note"]
     assert result.structured_output["sub_function"] == "financial+health"
 
 
@@ -1761,7 +1765,9 @@ async def test_multi_domain_output_keeps_the_note_apart_for_columns(tmp_path):
     out = (await turn(steward, make_ctx("预算和饮食", model))).structured_output
     assert [s["title"] for s in out["sections"]] == ["金融", "健康"]
     assert out["note"] == "预算 900 元和饮食方案可以一起执行。"
-    assert "预算 900 元。" in out["explanation"] and "少油少盐。" in out["explanation"]
+    # Each report keeps its own section; the visible text is the reply, not the two reports.
+    assert [s["text"] for s in out["sections"]] == ["预算 900 元。", "少油少盐。"]
+    assert "【健康】" not in out["explanation"] or out["answer"] == ""
 
 
 async def test_chitchat_still_stores_numbers_the_user_asks_to_remember(tmp_path):
@@ -1863,6 +1869,23 @@ async def test_multi_domain_reply_is_one_answer_and_the_reports_stay_as_process(
     # the material the answer was built from is still there for the folded process view
     assert [s["title"] for s in out["sections"]] == ["金融", "健康"]
     assert out["note"] == "两边都指向先试一个月。"
+
+
+async def test_numbered_fused_answer_is_kept_and_the_reports_ride_along(tmp_path):
+    """ "1. 2. 3." are list markers, not claimed numbers; the unaired reports stay in `reports`."""
+    reply = "建议先买一个月。\n1. BMI 21.3 属于正常。\n2. 每月结余 7400 元。\n3. 先测血压。"
+    model = FakeModel(
+        routes=[plan(step("s1", "financial", "算预算"), step("s2", "health", "给建议"))],
+        answers=[reply],
+    )
+    _, steward = build(tmp_path, model,
+                       FakeAgent("financial", [product(explanation="每月结余 7400 元。")]),
+                       FakeAgent("health", [product(explanation="BMI 21.3，正常。")]))
+    out = (await turn(steward, make_ctx("适不适合先买一个月", model))).structured_output
+
+    assert out["explanation"] == reply and out["answer"] == reply
+    # The reports the reply was fused from stay available as the folded process material.
+    assert [s["title"] for s in out["sections"]] == ["金融", "健康"]
 
 
 async def test_single_domain_keeps_its_own_text_and_needs_no_fusion_call(tmp_path):

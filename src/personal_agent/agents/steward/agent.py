@@ -527,11 +527,12 @@ class StewardAgent:
             if section["safety_level"] == "L2" and review.needs_risk_notice("L2", section["text"]):
                 section["text"] = review.append_risk_notice(section["text"])
         body = review.compose(sections, coordination)
+        reports = body  # every domain report, kept below the reply as the process it came from
         if not body:
             body = OUT_OF_SCOPE_TEXT
         elif len(sections) > 1:
             # Several domains reported: what the user gets is one reply, not two reports.
-            answer, answer_usage = await self._answer(ctx, sections, coordination)
+            answer, answer_usage = await self._answer(ctx, sections, coordination, reports)
             if answer:
                 body = answer
                 coord_usage = _merge_usage(coord_usage, answer_usage)
@@ -563,8 +564,9 @@ class StewardAgent:
             status=status,
             safety_level=_max_safety([o.safety_level for o in outcomes]),
             sub_function="+".join(o.step.domain for o in outcomes) or "none",
+            # The one user-visible text: the fused reply when there is one, the reports otherwise.
+            # History, the conversation log and the Verifier all read this, so it must be the answer.
             explanation=body,
-            # The reply the user reads; the sections below stay as the process it was built from.
             answer=answer,
             sections=sections,
             # Cross-domain note on its own, so a UI can lay the sections out side by side.
@@ -1163,11 +1165,11 @@ class StewardAgent:
 
     async def _answer(
         self, ctx: ExecutionContext, sections: list[dict[str, Any]], coordination: str | None,
+        reports: str,
     ) -> tuple[str, Usage]:
         """One reply to the user, fusing the domain reports; streamed when the caller wants it."""
-        listing = "\n\n".join(f"[{s['domain']}]\n{s['text']}" for s in sections)
-        if coordination:
-            listing = f"{listing}\n\n[跨领域关系]\n{coordination}"
+        # `reports` already ends with the cross-domain note, so the material is the composed text.
+        listing = reports
         prompt = _render("answer.md", sections=listing, goal=_goal_text(ctx.request))
         sink = getattr(ctx, "stream", None)
         response = await ctx.models.complete(
@@ -1886,10 +1888,17 @@ def _merge_usage(*usages: Usage) -> Usage:
     )
 
 
+SMALL_INT_LIMIT = 10  # same rule as the financial summary: bare counts are structure, not claims
+
+
 def _invented_numbers(text: str, sources: str) -> bool:
-    """True when the coordination text cites a number that is not in the sub-agent results."""
+    """True when generated text cites a number that is not in the sub-agent results."""
     allowed = set(re.findall(r"\d+(?:\.\d+)?", sources))
-    return any(raw not in allowed for raw in re.findall(r"\d+(?:\.\d+)?", text))
+    for raw in re.findall(r"\d+(?:\.\d+)?", text):
+        if raw in allowed or (raw.isdigit() and int(raw) < SMALL_INT_LIMIT):
+            continue
+        return True
+    return False
 
 
 def _collect_visuals(outcomes: list[StepOutcome]) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:

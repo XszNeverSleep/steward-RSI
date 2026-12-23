@@ -36,7 +36,7 @@ uv run python -m personal_agent.cli.account_console --help   # 账号控制台 /
 uv run python -m personal_agent.agents.financial.devtools.server --port 8767 --open  # 旧金融测试台（8765 已给 RSI 测试台）
 ```
 
-- CI 目前只跑 `uv run lint-imports`；`pytest` / `ruff` 需要本地跑。确定性测试 1510 条，跑完约 60s；live 测试 24 条。
+- CI 目前只跑 `uv run lint-imports`；`pytest` / `ruff` 需要本地跑。确定性测试 1522 条，跑完约 60s；live 测试 24 条。
 - `live` 测试从 `.env` 的 `TOKENLINK_API_KEY` 读取凭证；`.env` 已被 gitignore。
 - tokenlink 与模型绑定在 `configs/models.yaml`：`sub_agent` → `hy4-flash`；`steward` / `judge` / `verifier` → `hy4`。Optimizer 不走 tokenlink，而是调用本机已登录的 `tclaude`，模型固定为 tclaude 网关的 `claude-hy4[1m]`（`configs/models.yaml` 里的 `optimizer` 角色已不再使用）。各 provider 的 key 由 `cli/wiring._load_provider_keys` 从 `.env` 补进进程，不会静默降级到别的 key。
 - 控制台和测试台都只绑 `127.0.0.1`；局域网入口（`cli/lan*.py`、`cli/console/account_server.py`）是另外启动的 HTTPS 服务，只放行私网段，凭证用 `STEWARD_LAN_PASSWORD` 和账号密码；注册不再需要邀请码，管理员/审核员由命令授予。
@@ -182,7 +182,7 @@ artifacts/traces/<trace_id>.calls.jsonl  每次模型调用的完整 prompt 与�
 
 ## 当前开发状态（2026-12-08，基线版本）
 
-**当前开发分支是 `steward/dev`**（从 `steward/tclaude-optimizer` 继续；该分支已合入 `main` 的 `82b844c`，`jollyFin` 于 12-08 把 `steward/fenhe` 与本分支合并进 `main`）。它包含 `steward/fenhe` 的全部内容，再加上 tclaude(HY4) Optimizer、RSI 自动迭代、样本预置状态、`cases_v5`、模型判断的请求审核、个股行情、控制台图片上传和化验单逐项解读。全量确定性测试 1510 条通过，ruff 与 import-linter 干净。
+**当前开发分支是 `steward/dev`**（从 `steward/tclaude-optimizer` 继续；该分支已合入 `main` 的 `82b844c`，`jollyFin` 于 12-08 把 `steward/fenhe` 与本分支合并进 `main`）。它包含 `steward/fenhe` 的全部内容，再加上 tclaude(HY4) Optimizer、RSI 自动迭代、样本预置状态、`cases_v5`、模型判断的请求审核、个股行情、控制台图片上传和化验单逐项解读。全量确定性测试 1522 条通过，ruff 与 import-linter 干净。
 
 分支关系：`main` 已合并 `fin/sub-agent`、`health/sub-agent`、`steward/fenhe` 与 `steward/tclaude-optimizer`；**本分支已快进到 `steward/fenhe` 的 `4b7c05b`（含 `main` 的 `82b844c`），之后的修补提交继续在分支上，没有开 MR。** 金融后续开发仍走 `fin/sub-agent`，健康走 `health/sub-agent`。新 session 先读这张表 + `git status`，再决定从哪个能力继续。
 
@@ -352,7 +352,7 @@ artifacts/traces/<trace_id>.calls.jsonl  每次模型调用的完整 prompt 与�
 - 可负担性：F2 收到 `budget_user_inputs` 时按储蓄目标和容忍度做确定性对照，把“月收入 − 月支出 = 结余；再扣除每月既定支出（逐项列名称和金额），可结余 Z 元、是否在目标区间内”写进结果；两步都写出来，读者才能复算（只写扣后的数会被当成算错）。“买不买得起某笔月度支出”走 F2 而不是 F1 记账或 F4 人生大事。
 - 约数记忆：用户说“月盈余 1 万左右”这类单个约数时，路由仍抽成数字并标 `approx`（`MemoryFact.approx`，记忆面板显示“约”），不猜上下限；区间（“1.5–2 万左右”）仍不抽。`monthly_surplus` 是新的长期字段：F2 在用户没给月支出时，用 `收入 − 月结余` 推出基础月支出，再把本轮新增支出加上去，并在 notes 里写明“推算”，用户给出准确支出时以准确值为准。
 - 固定月度承诺走结构化通道：记忆事件 `kind=commitment`，`fields={label, amount, period}`（`MEMORY_SYSTEM_FIELDS` 里登记；模型只填原话金额和周期 week/half_month/month/quarter/year，月化换算由 Python 做，见 `COMMITMENT_PERIODS`）；旧事件的 `amount_monthly` 仍兼容；Steward 在金融 handoff 里以 `constraints["committed_monthly"]` 传给编排器，和编排器自己抽的 `budget_inputs.committed_monthly` 按 `label` 去重合并（`handoff.merge_budget_inputs`）。不再有只给“投资”用的单值字段（旧值 `committed_investment_monthly` 仍兼容）。健康问“某减重目标/课程是否适合”时用 BMI only（`no_energy=true`），不追问年龄、性别、活动量。
-- 多域展示：`StewardOutput.sections` 每项带 `title`，`note` 单独放跨域协调结论；`explanation` 仍是完整拼接文本（会话历史、对话日志、Verifier 都读它）。控制台在 sections ≥2 时把健康/金融并排成两栏、协调结论放在下方，会话快照保存 sections/note，刷新后仍是两栏。协调输出是 JSON `{"note": …}`，空串表示无需补充。
+- 多域展示：多域时 Steward 用 `prompts/answer.md` 写**一段面向用户的回答**（可流式），`explanation` 就是这段回答——会话历史、对话日志、Verifier 都读它，用户可见的正文只有这一个来源；各领域报告留在 `StewardOutput.sections`（每项带 `title`）作为「整合过程」折叠展示，`note` 单独放跨域协调结论。融合回答里的数字由 `_invented_numbers` 对照各领域报告校验（小于 10 的裸整数算列表编号），不合格就整段撤回、退回显示各领域报告。控制台按“本轮有没有流式输出过回答”决定复用气泡，最终文本覆盖流式内容，不再按文字相等判断。会话快照保存 sections/note，刷新后过程块仍在。协调输出是 JSON `{"note": …}`，空串表示无需补充。
 - 适合性问题：健康 H2 收到减重总量+期限时标 `suitability_question`，走回复模型（`reply.md` 的评估题规则）直接回答适不适合、结合 `[已记住]` 健康事件和课程项目给建议；路由把海报里与身体相关的课程信息（频次、项目、强度）写进健康步骤 goal，价格只给金融。
 - 记忆展示：回答气泡不塞记忆；右侧「本轮用到的记忆」只列本轮传给对应子 Agent 的金融事实/风险测评或健康档案字段，未运行领域的记忆不出现；完整记忆仍只在「记忆」面板。
 - **路由器的 `goal` 是转述，不是原话**。转述可能改变请求的性质（把“给我确诊一下”写成“说明不能确诊”），也可能把一件事写成两件事（“先评估是否适合运动并给出计划”），后者会让健康规划器返回多个动作而整单被拒。约定：给健康 Agent 的交接带 `[用户原话：…]`（`adapters.health_goal` 的 `user_text`），审核以它为准；每个 health 步骤的 goal 只写一件事，安全提醒和红旗检查由健康能力自己做。

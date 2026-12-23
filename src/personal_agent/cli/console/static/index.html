@@ -677,13 +677,16 @@ function renderResult(payload) {
 
   const mem = payload.memory || {};
   const text = payload.text || "（没有返回内容）";
-  // The answer may already be on screen from streaming: reuse that bubble, do not draw it twice.
-  const streamed = liveAnswer && liveAnswer.text.trim() === text.trim() ? liveAnswer : null;
+  // The answer may already be on screen from streaming: this turn's bubble is the answer's home,
+  // so the final text replaces what streamed instead of deciding by text equality whether to
+  // draw the message a second time.
+  const streamed = liveAnswer;
   liveAnswer = null;
   let bubble;
   if (streamed) {
     bubble = streamed.bubble;
     streamed.body.classList.remove("streaming");
+    streamed.body.innerHTML = formatText(text);
     if (metaParts.length) {
       const meta = document.createElement("div");
       meta.className = "meta";
@@ -979,7 +982,7 @@ function clearTrace() {
 }
 
 /* The fused answer arrives word by word: the bubble is created on the first delta (process cards
-   appear with the result event) and the whole text is kept to compare with the final payload. */
+   appear with the result event). The final payload's text wins; a reset means it will not be shown. */
 let liveAnswer = null;
 
 function streamAnswer(item) {
