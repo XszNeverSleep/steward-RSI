@@ -3,7 +3,7 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>steward-RSI Testbench</title>
+  <title>大内总管 · Testbench</title>
   <link rel="stylesheet" href="/static/app.css">
   <link rel="stylesheet" href="/static/rsi.css">
   <link rel="stylesheet" href="/static/admin.css">
@@ -11,10 +11,10 @@
 <body>
   <header class="topbar">
     <div class="brand">
-      <span class="logo">◆</span>
-      <div>
-        <div class="brand-title">steward-RSI Testbench</div>
-        <div class="brand-sub">Steward E2E · HY4 Verifier · tclaude(HY4) Optimizer · Versions / Rollback</div>
+      <span class="logo">测</span>
+      <div class="brand-text">
+        <div class="brand-title">大内总管 · Testbench</div>
+        <div class="brand-sub"></div>
       </div>
     </div>
     <div id="env" class="env"></div>
@@ -22,10 +22,9 @@
       <a class="btn ghost nav-link" id="btn-console" href="/console/" target="_blank" rel="noopener" title="在新标签页打开 Console，和 steward-agent 对话">控制台 ↗</a>
       <button class="btn ghost compact" id="btn-thinking" type="button" data-thinking-toggle aria-pressed="true" title="用于新建测试；不影响已在执行的请求">思考</button>
       <button class="btn ghost" id="btn-admin" aria-controls="admin-panel" aria-expanded="false">对话审定</button>
-      <button class="btn ghost" id="btn-restart" type="button" title="重启测试台进程；正在运行的评测或优化任务会中断">重启服务</button>
       <button class="btn primary" id="btn-new">＋ 新建测试</button>
       <div class="more-wrap">
-        <button class="btn ghost" id="btn-more" aria-haspopup="menu" aria-expanded="false">更多 <span class="caret">▾</span></button>
+        <button class="btn ghost compact" id="btn-more" aria-haspopup="menu" aria-expanded="false" title="更多功能" aria-label="更多功能">⋯</button>
         <div id="more-menu" class="more-menu hidden" role="menu">
           <button class="menu-item" id="btn-optimizer" role="menuitem"><strong>Optimizer 迭代</strong><span>查看问题簇、补丁、测试与候选</span></button>
           <button class="menu-item" id="btn-versions" role="menuitem"><strong>版本 / 回滚</strong><span>迭代树、批准版、实验版与回滚</span></button>
@@ -35,6 +34,8 @@
           <button class="menu-item" id="btn-audit" role="menuitem"><strong>数据审计</strong><span>检查数据集与预期是否需要修复</span></button>
           <button class="menu-item" id="btn-import" role="menuitem"><strong>导入数据集</strong><span>导入新的评测用例</span></button>
           <button class="menu-item" id="btn-state" role="menuitem"><strong>记忆与健康档案</strong><span>查看与校准真实存储</span></button>
+          <div class="menu-sep" role="separator"></div>
+          <button class="menu-item" id="btn-restart" type="button" role="menuitem" title="重启测试台进程；正在运行的评测或优化任务会中断"><strong>重启服务</strong><span>原地重启测试台与本机控制台</span></button>
         </div>
       </div>
     </nav>
@@ -54,9 +55,11 @@
 
     <main id="main" class="main">
       <div class="empty">
-        <div class="empty-icon">🧪</div>
+        <div class="empty-icon" aria-hidden="true">
+          <svg width="28" height="28" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M9 3h6"/><path d="M10 3v6.5L5.2 18.2A2 2 0 0 0 7 21h10a2 2 0 0 0 1.8-2.8L14 9.5V3"/><path d="M8.5 14h7"/></svg>
+        </div>
         <h2>还没有选择运行</h2>
-        <p>先“导入数据集”，再“新建测试”。运行过程中可实时查看每条用例的模型输入、输出与工具调用。</p>
+        <p>选择左侧一次运行，或点击右上角“新建测试”开始评测。运行中可实时查看模型输入、输出与工具调用。</p>
       </div>
     </main>
   </div>
@@ -98,7 +101,7 @@
       <span class="admin-sub">真实对话 → Verify → 人工改判 → 迭代目标 → Optimizer → 看 diff 决定</span>
       <div id="admin-reviews" class="admin-actions"></div>
       <button id="admin-refresh" class="btn ghost compact" type="button">刷新</button>
-      <button id="admin-close" class="icon-btn" type="button" aria-label="关闭审定页">×</button>
+      <button id="admin-close" class="icon-btn" type="button" aria-label="关闭审定页">✕</button>
     </header>
     <div class="admin-cols">
       <div id="admin-left" class="admin-col"></div>
