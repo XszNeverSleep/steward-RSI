@@ -20,7 +20,7 @@ steward-RSI/site/
 ## 预览与内网访问
 
 ```bash
-cd /Users/finhe/大内总管/steward-RSI/site
+cd site   # 在仓库根目录下
 python3 serve.py               # 默认 0.0.0.0:8080，内网可访问
 python3 serve.py 8080 127.0.0.1   # 只在本机预览
 ```

@@ -7,7 +7,7 @@
 - 可测试、可回归；
 - 给 Codex 代码级优化留出清晰且安全的编辑边界。
 
-**状态**：骨架已搭建（只有接口签名，没有实现）。`contracts/` 的字段是 **DRAFT**，到 P0 接口评审时才冻结。
+**状态**：这是项目初期的设计文档，保留作设计依据。很多“骨架/待实现”的描述已过时（Steward、子 Agent、Verifier、Optimizer、测试台均已实现；`benchmarks/` 的分领域目录、`experiments/`、`scripts/check_registry.py` 和 CLI 的 `trace/verify/eval/optimize/compare/review` 已删除）。当前实现以代码、[README](../README.md) 和 [CLAUDE.md](../CLAUDE.md) 为准。`contracts/` 的字段仍是 **DRAFT**。
 
 ## v0.2 变更记录（相对 v0.1）
 
