@@ -10,4 +10,4 @@ input_modalities: [text] # text | image | pdf
 input_schema: {}         # JSON Schema of structured inputs (MediaRef fields allowed)
 output_schema: {}        # JSON Schema of AgentResult.structured_output
 tools: []                # tool_ids, e.g. health.<tool>
-test_ids: []             # pytest node ids; must exist (scripts/check_registry.py)
+test_ids: []             # pytest node ids; must exist (checked by each capability test)

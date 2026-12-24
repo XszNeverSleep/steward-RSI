@@ -41,7 +41,7 @@ from personal_agent.runtime.storage.encrypted import EncryptedJsonStore, StoreEr
 
 STATIC_DIR = Path(__file__).resolve().parent / "static"
 PING_S = 15
-MAX_IMAGE_BYTES = 8 * 1024 * 1024  # same cap as the financial devtools
+MAX_IMAGE_BYTES = 8 * 1024 * 1024
 MAX_IMAGES_PER_TURN = 4
 # Several base64 pictures plus the text of one turn; base64 expands the bytes by a third.
 MAX_REQUEST_BYTES = MAX_IMAGES_PER_TURN * MAX_IMAGE_BYTES * 4 // 3 + 1024 * 1024

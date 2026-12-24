@@ -21,7 +21,6 @@ review_required:
   - src/personal_agent/agents/health/storage.py
   - src/personal_agent/agents/health/context.py
   - src/personal_agent/agents/health/phone_sharing.py
-  - src/personal_agent/agents/financial/devtools/**
 # Identity / authorization / encryption / deletion protection: touching these symbols in a diff
 # is flagged for security review.
 protected_symbols:

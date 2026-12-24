@@ -439,15 +439,9 @@ uv run pytest tests/regression/financial/test_f7_market.py -m live   # 真实 AK
 - **失败日志（给 Verifier）**：每次尝试都发 `tool_call` / `tool_retry` / `tool_result` 事件（不带原始参数），失败事件带 `fault`、`error_type`、`retryable`、`call_index`；`fault` 对齐 PRD 的归因标签：网络/超时 → `infra_or_api_error`，参数类 → `tool_argument_error`，未知工具 → `tool_selection_error`，其余 → `tool_execution_error`。`executor.audit` 另外保留一份失败记录，便于汇总。
 - 测试台里事件经 tracer 发送，带 `span_id` / `parent_span_id`，Verifier 可以直接作为 `evidence_span_ids` 使用。
 
-## 本地测试台（开发工具）
+## 本地调试
 
-`agents/financial/devtools/`：零依赖的本地网页，左边聊天、右边实时看调用了哪些原子能力。启动：
-
-```bash
-uv run python -m personal_agent.agents.financial.devtools.server --port 8765 --open
-```
-
-支持多轮（会话内自动带 `orchestrator_state` 或能力自己的 state 键）、截图上传、强制单能力调试、`today` 覆盖、示例账本。trace 写入 `artifacts/devtools/`。详见 `devtools/README.md`。不属于产品功能。
+旧的金融专用测试台已移除。调试金融能力请用 Steward 控制台（`uv run agent console --port 8766 --open`，右侧可看调用链），或直接 `uv run agent run financial "..."`。
 
 ## 已实现：金融 Agent 主干（Plan & Execute + ReAct）
 
