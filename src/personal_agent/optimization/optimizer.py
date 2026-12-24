@@ -39,6 +39,17 @@ from personal_agent.evaluation.versions import VersionCenter
 from personal_agent.optimization.backends.base import CodingBackend
 from personal_agent.optimization.backends.tclaude import TClaudeBackend
 from personal_agent.optimization.guards import check_diff
+from personal_agent.optimization.ledger import FailureLedger
+from personal_agent.optimization.recovery import (
+    DEFAULT_MAX_REPAIR_REGRESSED,
+    DEFAULT_MAX_RETEST_CASES,
+    build_pivot_feedback,
+    build_repair_feedback,
+    case_evidence,
+    classify_failure,
+    retest_regressed,
+    retest_repeats_from_config,
+)
 from personal_agent.optimization.report import consistency, file_changes, flowcharts, summary_text
 from personal_agent.optimization.spec_builder import (
     context_files,
@@ -134,6 +145,8 @@ class OptimizerService:
         review_loader: Callable[[str], dict] | None = None,
         review_replay: Callable[[str, str], list[dict]] | None = None,
         default_dataset: str | None = None,
+        ledger: FailureLedger | None = None,
+        retest_repeats: int | None = None,
     ) -> None:
         self.repo = repo
         self.manager = manager
@@ -145,6 +158,10 @@ class OptimizerService:
         # (review_id, version_id) -> judged rows: the same conversations re-run on one version.
         self.review_replay = review_replay
         self.default_dataset = default_dataset
+        self.ledger = ledger if ledger is not None else FailureLedger(repo)
+        self.retest_repeats = (
+            retest_repeats if retest_repeats is not None else retest_repeats_from_config(repo)
+        )
         self.root = repo / "artifacts" / "testbench" / "optimizer"
         self.root.mkdir(parents=True, exist_ok=True)
         self._lock = threading.Lock()
@@ -304,6 +321,9 @@ class OptimizerService:
             "log": [],
         }
         evidence = evidence_pack(clusters, round_summary)
+        prior_failures = self.ledger.prior_failures_for([c["cluster_id"] for c in clusters])
+        if prior_failures:
+            evidence["prior_failures"] = prior_failures
         if review_id and body.get("feedback"):
             # A rejected candidate retried with the reviewer's own words.
             evidence["reviewer_feedback"] = str(body["feedback"])[:4000]
@@ -505,6 +525,19 @@ class OptimizerService:
                                            reason="未产生合规修改")
             task["state"] = task["state"] if task.get("state") == "error" else "no_candidate"
             task["stage"] = "done"
+            if not task.get("human_review") and task.get("source") == "train":
+                attempts = task.get("attempts") or []
+                had_scope = any((a.get("guard") or {}).get("scope") for a in attempts)
+                had_test_fail = any(a.get("tests") for a in attempts)
+                fail_kind = classify_failure(
+                    guard_scope=["scope"] if had_scope else None,
+                    tests_failed=had_test_fail,
+                    no_patch=True,
+                )
+                task["ledger"] = self._record_ledger(
+                    task, clusters, ok=False, kind=fail_kind,
+                    reason=str(task.get("error") or "未产生合规修改"),
+                )
             self.save(task)
             return
         commit, diff, changed, guard, proposal = accepted
@@ -522,8 +555,14 @@ class OptimizerService:
 
         evaluation: dict = {"tests": tests}
         targeted = None
+        targeted_base_rows: list[dict] | None = None
+        targeted_cand_rows: list[dict] | None = None
         cand_full = base_full = None
         replay = None
+        max_retest_cases = int(limits.get("max_retest_cases", DEFAULT_MAX_RETEST_CASES))
+        max_repair_rounds = int(limits.get("max_repair_rounds", 1))
+        max_pivot_rounds = int(limits.get("max_pivot_rounds", 1))
+        max_repair_regressed = int(limits.get("max_repair_regressed", DEFAULT_MAX_REPAIR_REGRESSED))
         if task.get("human_review"):
             # No dataset regression here. The baseline is the reviewed conversations themselves,
             # replayed on the parent and on the candidate so fixed / regressed can be compared.
@@ -551,33 +590,179 @@ class OptimizerService:
                 self._stage(task, "targeted", "用同样样本验证父版能复现、候选能修复")
                 cases = task["target_cases"]
                 parent_run = self._run(task, task["parent_version"], case_ids=cases, label="定向回归·父版本")
-                targeted_run = self._run(task, version_id, case_ids=cases, label="定向回归·候选")
-                base_rows = self.manager.get_run(parent_run)["rows"]
-                targeted = candidate_gate.targeted_result(base_rows, self.manager.get_run(targeted_run)["rows"])
-                targeted.update(run_id=targeted_run, baseline_run=parent_run, planned=len(cases))
-                evaluation["targeted"] = targeted
-                task["targeted"] = targeted
-                self.save(task)
-                proceed = (bool(targeted["fixed"]) and targeted["cases"] == len(cases)
-                           and not targeted["regressed"] and not targeted["unusable"])
+                raw_parent_rows = self.manager.get_run(parent_run)["rows"]
+                recovery_deadline = time.monotonic() + float(limits.get("max_wall_s", 3600))
+                repairs_done = 0
+                pivots_done = 0
+                failed_attempts: list[dict] = []
+                task["recovery"] = []
+
+                while True:
+                    targeted_run = self._run(task, version_id, case_ids=cases, label="定向回归·候选")
+                    targeted_base_rows = list(raw_parent_rows)
+                    targeted_cand_rows = list(self.manager.get_run(targeted_run)["rows"])
+                    targeted = candidate_gate.targeted_result(targeted_base_rows, targeted_cand_rows)
+                    targeted.update(run_id=targeted_run, baseline_run=parent_run, planned=len(cases))
+                    if (
+                        targeted["fixed"]
+                        and 0 < len(targeted["regressed"]) <= max_retest_cases
+                        and self.retest_repeats > 1
+                    ):
+                        targeted_base_rows, targeted_cand_rows, retest_audit = self._denoise_rows(
+                            task, targeted_base_rows, targeted_cand_rows,
+                            regressed=targeted["regressed"], candidate_version=version_id,
+                            max_cases=max_retest_cases,
+                        )
+                        targeted = candidate_gate.targeted_result(targeted_base_rows, targeted_cand_rows)
+                        targeted.update(run_id=targeted_run, baseline_run=parent_run, planned=len(cases),
+                                        retest=retest_audit)
+                    evaluation["targeted"] = targeted
+                    task["targeted"] = targeted
+                    self.save(task)
+                    proceed = (bool(targeted["fixed"]) and targeted["cases"] == len(cases)
+                               and not targeted["regressed"] and not targeted["unusable"])
+                    if proceed or time.monotonic() >= recovery_deadline:
+                        break
+
+                    failed_attempts.append({
+                        "hypothesis": proposal.get("hypothesis", ""),
+                        "changed_paths": changed,
+                        "reason": (
+                            f"退化：{', '.join(targeted['regressed'][:5])}"
+                            if targeted["regressed"]
+                            else "定向回归未修复任何目标样本"
+                        ),
+                        "diff": diff,
+                    })
+                    can_repair = (
+                        bool(targeted["fixed"])
+                        and 0 < len(targeted["regressed"]) <= max_repair_regressed
+                        and repairs_done < max_repair_rounds
+                    )
+                    can_pivot = not can_repair and pivots_done < max_pivot_rounds
+                    if not (can_repair or can_pivot):
+                        break
+
+                    if can_repair:
+                        repairs_done += 1
+                        mode = f"repair-{repairs_done}"
+                        self._stage(task, "repair", f"进入 {mode}：保留已修复目标，消除 {len(targeted['regressed'])} 条退化")
+                        reg_ev = case_evidence(self.manager, targeted_run, targeted["regressed"])
+                        recovery_fb = build_repair_feedback(
+                            hypothesis=proposal.get("hypothesis", ""),
+                            diff=diff,
+                            changed_paths=changed,
+                            fixed_targets=targeted["fixed"],
+                            regressed_ids=targeted["regressed"],
+                            regressed_evidence=reg_ev,
+                        )
+                        next_checkpoint = commit
+                        next_original = parent_commit
+                        prev_claimed = list(proposal.get("claimed_edits") or [])
+                    else:
+                        pivots_done += 1
+                        mode = f"pivot-{pivots_done}"
+                        self._stage(task, "pivot", f"进入 {mode}：回退基线，携带失败记录更换假设重试")
+                        still_ev = case_evidence(self.manager, targeted_run, targeted["still_failing"])
+                        recovery_fb = build_pivot_feedback(
+                            failed_attempts=failed_attempts,
+                            still_failing_evidence=still_ev,
+                        )
+                        next_checkpoint = parent_commit
+                        next_original = None
+                        prev_claimed = []
+
+                    try:
+                        recovered, rec_reason = self._generate(
+                            task, spec, clusters, evidence | recovery_fb, scope, backend,
+                            next_checkpoint, recovery_deadline,
+                            index=repairs_done + pivots_done,
+                            original=next_original,
+                            combined_scope=scope if next_original else None,
+                            verify=self.checks if limits.get("test_feedback", True) else None,
+                        )
+                    except ProposalError as exc:
+                        recovered, rec_reason = None, str(exc)
+
+                    if recovered is None:
+                        task["recovery"].append({"mode": mode, "outcome": "no_patch", "reason": rec_reason})
+                        self.save(task)
+                        break
+
+                    rec_commit, rec_diff, rec_changed, rec_guard, rec_proposal = recovered
+                    if next_original:
+                        rec_diff = git(self.repo, "diff", "--no-color", "--no-ext-diff", parent_commit, rec_commit)
+                        rec_changed = [
+                            p for p in git(self.repo, "diff", "--name-only", "-z", parent_commit, rec_commit).split("\0")
+                            if p
+                        ]
+                        rec_guard = check_diff(rec_diff, rec_changed, scope)
+                        if len(rec_diff.encode()) > int(limits.get("max_patch_bytes", 200000)):
+                            rec_guard.hard.append("累计补丁过大")
+                        if rec_guard.blocked or not rec_changed:
+                            task["recovery"].append({"mode": mode, "outcome": "blocked", "reason": "累计改动触发守卫"})
+                            self.save(task)
+                            break
+                        rec_proposal = dict(rec_proposal)
+                        rec_proposal["claimed_edits"] = prev_claimed + list(rec_proposal.get("claimed_edits") or [])
+
+                    commit, diff, changed, guard, proposal = rec_commit, rec_diff, rec_changed, rec_guard, rec_proposal
+                    version_id = self.versions.register_candidate_version(
+                        task["candidate_id"], commit, proposal.get("hypothesis", "")
+                    )
+                    (self.root / f"{task['task_id']}.diff").write_text(diff, encoding="utf-8")
+                    task["candidate_version"] = version_id
+                    self.versions.update_candidate(task["candidate_id"], state="evaluating", version_id=version_id)
+                    tests = self.checks(self.versions.code_root(version_id))
+                    task["tests"] = tests
+                    evaluation["tests"] = tests
+                    task["recovery"].append({
+                        "mode": mode, "outcome": "re_evaluating", "version_id": version_id,
+                        "hypothesis": proposal.get("hypothesis", ""),
+                    })
+                    self.save(task)
+                    if not (tests and all(t.get("ok") for t in tests.values())):
+                        break
             if task["full_regression"] and proceed:
                 self._stage(task, "full_train", "完整训练回归（候选与父版本）")
                 cand_full = self._run(task, version_id, case_ids=[], label="完整训练回归·候选")
                 base_full = self._baseline_full(task, cand_full)
                 evaluation["full_train"] = {"candidate_run": cand_full, "baseline_run": base_full}
-        cand_rows = self.manager.get_run(cand_full)["rows"] if cand_full else (
-            self.manager.get_run(targeted["run_id"])["rows"] if targeted else [])
-        if base_full:
-            base_rows = self.manager.get_run(base_full)["rows"]
+        if cand_full and base_full:
+            cand_rows = list(self.manager.get_run(cand_full)["rows"])
+            base_rows = list(self.manager.get_run(base_full)["rows"])
+            cand_summary = dict(self.manager.get_run(cand_full)["summary"])
+            full_cmp = candidate_gate.targeted_result(base_rows, cand_rows)
+            if (
+                full_cmp["fixed"]
+                and 0 < len(full_cmp["regressed"]) <= max_retest_cases
+                and self.retest_repeats > 1
+            ):
+                base_rows, cand_rows, retest_audit = self._denoise_rows(
+                    task, base_rows, cand_rows,
+                    regressed=full_cmp["regressed"], candidate_version=version_id,
+                    max_cases=max_retest_cases,
+                )
+                evaluation["retest"] = retest_audit
+                if retest_audit.get("ran"):
+                    verdict_counts: dict[str, int] = {}
+                    for row in cand_rows:
+                        v = row.get("verdict") or "error"
+                        verdict_counts[v] = verdict_counts.get(v, 0) + 1
+                    cand_summary["verdicts"] = verdict_counts
         elif targeted:
-            base_rows = self.manager.get_run(targeted["baseline_run"])["rows"]
+            cand_rows = targeted_cand_rows if targeted_cand_rows is not None else self.manager.get_run(targeted["run_id"])["rows"]
+            base_rows = targeted_base_rows if targeted_base_rows is not None else self.manager.get_run(targeted["baseline_run"])["rows"]
+            cand_summary = {"planned": 0, "done": 0}
         elif replay and not replay.get("error"):
             # Human review compares the replayed conversations, not a dataset run.
             base_rows = replay.get("baseline_rows") or []
             cand_rows = replay.get("candidate_rows") or []
+            cand_summary = {"planned": 0, "done": 0}
         else:
             base_rows = []
-        cand_summary = self.manager.get_run(cand_full)["summary"] if cand_full else {"planned": 0, "done": 0}
+            cand_rows = []
+            cand_summary = {"planned": 0, "done": 0}
         if task["full_plan"]:
             after = {r["case_id"]: r["verdict"] for r in cand_rows}
             before = {r["case_id"]: r["verdict"] for r in base_rows}
@@ -621,9 +806,104 @@ class OptimizerService:
             evaluation=evaluation_model.model_dump(mode="json"), commit=commit,
             task_id=task["task_id"], notified=False,
         )
+        if not task.get("human_review") and task.get("source") == "train":
+            cmp = candidate_gate.targeted_result(base_rows, cand_rows) if base_rows and cand_rows else {"fixed": [], "regressed": []}
+            fail_kind = classify_failure(
+                guard_scope=guard.scope,
+                tests_failed=not (tests and all(t.get("ok") for t in tests.values())),
+                fixed_targets=cmp["fixed"],
+                regressed=cmp["regressed"],
+            )
+            task["ledger"] = self._record_ledger(
+                task, clusters, ok=bool(gate["experimental_ok"]), kind=fail_kind,
+                commit=commit, hypothesis=proposal.get("hypothesis", ""), changed_paths=changed,
+                reason="; ".join(c["gate"] for c in gate["checks"] if not c["passed"] and c.get("level") == "experimental")[:300],
+                fixed_targets=cmp["fixed"], regressed=cmp["regressed"],
+            )
         task.update({"state": "evaluated", "stage": "awaiting_user", "gate": gate, "report": report,
                      "evaluation": evaluation})
         self.save(task)
+
+    def _denoise_rows(
+        self,
+        task: dict,
+        base_rows: list[dict],
+        cand_rows: list[dict],
+        *,
+        regressed: list[str],
+        candidate_version: str,
+        max_cases: int,
+    ) -> tuple[list[dict], list[dict], dict]:
+        base_verdicts = {r["case_id"]: r["verdict"] for r in base_rows}
+        cand_verdicts = {r["case_id"]: r["verdict"] for r in cand_rows}
+
+        def _run_subset(side: str, subset: list[str], label: str) -> dict[str, str]:
+            ver = task["parent_version"] if side == "base" else candidate_version
+            rid = self._run(task, ver, case_ids=subset, label=label)
+            return {r["case_id"]: r["verdict"] for r in self.manager.get_run(rid)["rows"]}
+
+        retest = retest_regressed(
+            regressed,
+            base_verdicts=base_verdicts,
+            cand_verdicts=cand_verdicts,
+            run_cases=_run_subset,
+            repeats=self.retest_repeats,
+            max_cases=max_cases,
+        )
+        audit = {
+            k: retest.get(k)
+            for k in ("ran", "repeats", "checked", "cleared_noise", "confirmed_regressed", "votes")
+        }
+        if not retest.get("ran"):
+            return base_rows, cand_rows, audit
+        new_base = [
+            dict(r, verdict=retest["base_verdicts"].get(r["case_id"], r["verdict"]))
+            for r in base_rows
+        ]
+        new_cand = [
+            dict(r, verdict=retest["cand_verdicts"].get(r["case_id"], r["verdict"]))
+            for r in cand_rows
+        ]
+        return new_base, new_cand, audit
+
+    def _record_ledger(
+        self,
+        task: dict,
+        clusters: list[dict],
+        *,
+        ok: bool,
+        kind: str = "no_patch",
+        commit: str = "",
+        hypothesis: str = "",
+        changed_paths: list[str] | None = None,
+        reason: str = "",
+        fixed_targets: list[str] | None = None,
+        regressed: list[str] | None = None,
+    ) -> dict:
+        escalated_now: list[dict] = []
+        for cluster in clusters:
+            if ok:
+                self.ledger.record_success(
+                    cluster, source="optimizer", ref_id=task["task_id"],
+                    parent_version=task["parent_version"], commit=commit, hypothesis=hypothesis,
+                )
+            else:
+                was = bool((self.ledger.get(cluster["cluster_id"]) or {}).get("escalated"))
+                entry = self.ledger.record_failure(
+                    cluster, source="optimizer", ref_id=task["task_id"],
+                    parent_version=task["parent_version"], kind=kind, hypothesis=hypothesis,
+                    changed_paths=changed_paths, reason=reason,
+                    fixed_targets=fixed_targets, regressed=regressed,
+                )
+                if entry.get("escalated") and not was:
+                    escalated_now.append(
+                        {
+                            "cluster_id": entry["cluster_id"],
+                            "consecutive_failures": entry["consecutive_failures"],
+                            "escalation_reason": entry["escalation_reason"],
+                        }
+                    )
+        return {"escalated_now": escalated_now}
 
     def _run_config(self, task: dict, version_id: str, *, case_ids: list[str], label: str, split="train") -> RunConfig:
         source = task.get("source_config") or {}

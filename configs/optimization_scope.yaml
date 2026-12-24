@@ -62,3 +62,7 @@ limits:
   full_plan_max_changed_files: 40
   full_plan_max_patch_bytes: 800000
   regression_timeout_s: 172800  # per full/targeted regression run
+  max_repair_rounds: 1          # repair passes on top of a partially-successful candidate
+  max_pivot_rounds: 1           # pivot passes from baseline when target fixes == 0
+  max_repair_regressed: 5       # max regressed cases eligible for in-place repair
+  max_retest_cases: 8           # max regressed cases eligible for majority-vote denoising
